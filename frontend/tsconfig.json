@@ -25,10 +25,9 @@
       "@testing-library/jest-dom",
       "node"
     ],
-    "baseUrl": ".",
     "paths": {
       "@/*": [
-        "src/*"
+        "./src/*"
       ]
     }
   },
