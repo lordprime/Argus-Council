@@ -74,9 +74,12 @@ LABEL org.opencontainers.image.title="argus-council-browser" \
 # Chrome's shared libraries, from the dependency list that ships inside the Chrome for Testing zip
 # (deb.deps, the list Puppeteer's --install-deps uses), minus wget and xdg-utils, which only the
 # desktop install script needs. Fails the build if any library Chrome links against is missing.
+# The slim base is rebuilt upstream for CVEs, but often days after Debian ships the fix, so pending
+# security updates are pulled in here too (as in the API image).
 COPY --from=fetch /opt/chrome/deb.deps /tmp/chrome.deb.deps
 RUN set -eu; \
     apt-get update; \
+    apt-get upgrade -y --no-install-recommends; \
     apt-get satisfy -y --no-install-recommends \
       "$(grep -vE '^(wget|xdg-utils)( |$)|^[[:space:]]*$' /tmp/chrome.deb.deps | paste -sd, -)"; \
     rm -rf /var/lib/apt/lists/* /tmp/chrome.deb.deps

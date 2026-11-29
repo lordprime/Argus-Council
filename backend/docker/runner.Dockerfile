@@ -85,7 +85,11 @@ ENV PATH="/opt/venv/bin:/opt/clis/bin:/opt/clis/node_modules/.bin:/opt/vibe/bin:
     COPILOT_AUTO_UPDATE=false \
     OPENCODE_DISABLE_AUTOUPDATE=1
 
-RUN groupadd --system --gid 10002 runner \
+# Pending Debian security updates, as in the API image: upstream rebuilds the slim base days late.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10002 runner \
  && useradd --system --uid 10002 --gid runner --home-dir /home/runner --shell /usr/sbin/nologin runner \
  && mkdir -p /home/runner/users /etc/gemini-cli/policies /etc/kiro /etc/qwen-code /etc/opencode /run/argus-runner \
  && chown runner:runner /home/runner /home/runner/users /run/argus-runner && chmod 0700 /home/runner/users \

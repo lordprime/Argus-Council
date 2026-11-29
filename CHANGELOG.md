@@ -16,9 +16,10 @@ brought up to date. Nothing changes in how Argus looks or behaves.
 
 ### Security
 
-- The API image now installs pending Debian security updates when it is built, instead of waiting
-  for the upstream `python:3.12-slim-bookworm` image to be rebuilt. This fixes CVE-2025-6020
-  (linux-pam) and CVE-2026-124851 (zstd), which failed the CI image scan.
+- The API, browser and runner images now install pending Debian security updates when they are
+  built, instead of waiting for the upstream `python:3.12-slim-bookworm` image to be rebuilt. This
+  fixes CVE-2025-6020 (linux-pam) and CVE-2026-124851 (zstd), which failed the CI image scan of the
+  API image and the release scan of the browser image.
 - The web image is built on `nginx-unprivileged:mainline-alpine` (nginx 1.31.7) instead of
   `stable-alpine`. The stable image was still on nginx 1.30.6, with CVE-2026-113425,
   CVE-2026-121810, CVE-2026-123007 and CVE-2026-123633 (critical) and CVE-2026-118899 and
