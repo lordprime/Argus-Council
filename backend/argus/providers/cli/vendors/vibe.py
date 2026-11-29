@@ -1,4 +1,4 @@
-"""Mistral Vibe 3.1.0 headless events (``vibe -p --output streaming --output-dir D``).
+"""Mistral Vibe 3.1.5 headless events (``vibe -p --output streaming --output-dir D``).
 
 stdout carries completed history entries, one JSON object per line (``headless_output.rs``):
 ``{"id", "turnId", "type": "message"|"reasoning"|"effect"|"callback"|"checkpoint"|"notice",
@@ -9,7 +9,9 @@ A draft a hook discarded (``outcome.type == "discarded"``) is never part of the 
 The session id, usage, cost and the error are only in ``D/export.json``, which the runner reads
 after exit and passes on as ``{"type": "argus.result_file", "data": <export>}``
 (``run_export/model.rs``): ``outcome``, ``error: {message, code}``, ``session_id``,
-``usage: {input_tokens, output_tokens, cached_input_tokens, total_tokens}``, ``cost_usd``.
+``usage: {input_tokens, output_tokens, cached_input_tokens, total_tokens}``, ``cost_usd`` and
+``warnings: [{message, source}]``, which since 3.1.1 also lists each denied tool call. The entry and
+export formats are the same in 3.1.0 and 3.1.5; 3.1.5 adds three error codes.
 """
 
 from __future__ import annotations
@@ -24,12 +26,18 @@ from argus.providers.types import StreamEvent, Usage
 # export.json error.code: the app server's TurnErrorCode values plus the RPC ``unauthorized``.
 CODE_CATEGORIES: dict[str, Category] = {
     "rate_limit": "rate_limit",
+    # 3.1.5: the provider refused the request because the account has no credit left.
+    "usage_limit": "quota",
     "unauthorized": "auth",
     "invalid_api_key": "auth",
     "backend_error": "unavailable",
     "incomplete_stream": "unavailable",
     "internal_error": "unavailable",
+    # 3.1.5: the sign-in could not be checked (no request was sent); the same request may pass later.
+    "credential_unavailable": "unavailable",
     "invalid_model": "invalid",
+    # 3.1.5: a price budget is set but the model has no price (Argus sets no --max-price).
+    "pricing_unavailable": "invalid",
     "context_too_long": "invalid",
     "invalid_image_attachment": "invalid",
     "images_not_supported": "invalid",

@@ -8,6 +8,44 @@ All notable changes to this project are documented here. The format follows
 (`overrides/main.html`), the tip on the docs home page (`docs/index.md`) and the `copyright` line in
 `mkdocs.yml`, and runs `scripts/gen-openapi.sh`.
 
+## [0.1.6] - Unreleased
+
+### Security
+
+- **Mistral Vibe 3.1.5** in the runner image (was 3.1.0). This closes the Dependabot alerts on
+  `backend/docker/runner/vibe-requirements.txt`: soupsieve moves from 2.9.2 to 4.0
+  (CVE-2026-126190), and opentelemetry-api from 1.45.1 to 1.45.2 (CVE-2026-126360).
+  `mistral-vibe` 3.1.5 still pins opentelemetry 1.45.1 exactly, so Argus overrides the whole
+  OpenTelemetry family to the 1.45.2 / 0.66b2 patch release in the new
+  `backend/docker/runner/vibe-overrides.txt`. The family moves together and its packages still
+  match each other; only Vibe's own pins are bypassed, which the image's `pip --no-deps` install
+  allows. Vibe's telemetry and tracing are off in Argus anyway.
+
+### Changed
+
+- The Vibe seat's lockdown was checked again against the 3.1.5 source, and the runner follows the
+  changes since 3.1.0:
+  - Vibe 3.1.4 split the agent from the approval policy. The runner now passes
+    `--agent default --approval-policy ask` instead of `--agent ask`, which is only a compatibility
+    alias now. Naming both means neither the user's config nor Vibe's remote GrowthBook rollout
+    chooses them.
+  - `VIBE_ENABLE_PR_MONITORING=false`. Since 3.1.1 Vibe watches pull requests by default, running
+    `gh` and `glab` itself, outside its tool system.
+  - `VIBE_EXPERIMENTAL_ENABLE_REMOTE_PLUGINS=false`. The 3.1.5 remote plugins are off by default,
+    and the runner keeps them off.
+  - Unchanged and confirmed: `--disabled-tools '*'` is still final and also covers the new
+    provided tools (`enter_worktree`, `list_projects`, `move_to_project`, the goal tools). Hooks
+    (including the new `session_start`, `session_end` and `notification` hooks) load only from
+    `$VIBE_HOME`, a trusted project or a plugin, so none run. The new default "Session API" engine
+    carries the same tool modes. `run_typescript` reaches tools only through the same per-call
+    admission. The `export.json` and streaming formats are the same.
+  - The parser maps the three new `export.json` error codes: `usage_limit` (`quota`),
+    `credential_unavailable` (`unavailable`) and `pricing_unavailable` (`invalid`). Denied tool
+    calls, which 3.1.1 and later list in the export's `warnings`, become turn warnings.
+- 3.1.5 brings in `mistralai-vibe-harness` 0.1.22, a separate wheel under a proprietary licence.
+  Vibe imports it only for its "target runtime", which 3.1.5 refuses to run, so turns still run on
+  the Apache-2.0 harness bundled in `mistral-vibe`.
+
 ## [0.1.5] - 2026-11-29
 
 A maintenance and security release: the API and web images pick up security fixes, the web UI moves

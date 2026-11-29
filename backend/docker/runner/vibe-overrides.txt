@@ -1,0 +1,17 @@
+# Pins that replace mistral-vibe's own exact pins when vibe-requirements.txt is compiled.
+#
+# OpenTelemetry: mistral-vibe 3.1.5 pins the 1.45.1 / 0.66b1 family, and opentelemetry-api 1.45.1
+# has CVE-2026-126360 (quadratic-time traceparent parsing). The whole family is moved to the
+# 1.45.2 / 0.66b2 patch release together, so the OpenTelemetry packages still match each other
+# exactly; only mistral-vibe's own pins are bypassed. The image installs with pip --no-deps, so
+# pip does not object. Vibe's telemetry and tracing are off in Argus anyway
+# (VIBE_ENABLE_TELEMETRY=false, enable_otel defaults to false). Drop these lines once a Vibe
+# release pins 1.45.2 or later itself.
+opentelemetry-api==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-proto==1.45.2
+opentelemetry-exporter-otlp-proto-common==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+opentelemetry-semantic-conventions==0.66b2
+opentelemetry-exporter-http-transport==0.66b2
+opentelemetry-exporter-otlp-common==0.66b2

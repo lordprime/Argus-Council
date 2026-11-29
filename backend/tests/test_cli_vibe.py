@@ -1,4 +1,4 @@
-"""Mistral Vibe (``vibe`` 3.1.0) as a council seat: argv, environment, the export.json result file,
+"""Mistral Vibe (``vibe`` 3.1.5) as a council seat: argv, environment, the export.json result file,
 session read-back, the executed-tool check and fallback categories.
 
 Vibe itself is replaced by a small fake executable that prints completed history entries the way
@@ -31,6 +31,8 @@ FORBIDDEN = {
     "--enabled-tools",
     "--add-dir",
     "--worktree",
+    "--thinking",
+    "--max-price",
 }
 TURN = TurnContext(
     home="/home/runner/users/u",
@@ -62,6 +64,8 @@ def test_new_session_argv_turns_every_tool_off_and_reads_the_prompt_from_stdin()
         "--output",
         "streaming",
         "--agent",
+        "default",
+        "--approval-policy",
         "ask",
         "--disabled-tools",
         "*",
@@ -78,6 +82,8 @@ def test_new_session_argv_turns_every_tool_off_and_reads_the_prompt_from_stdin()
         "VIBE_ENABLE_SUBAGENTS": "false",
         "VIBE_ENABLE_BACKGROUND_PROCESSES": "false",
         "VIBE_ENABLE_TELEMETRY": "false",
+        "VIBE_ENABLE_PR_MONITORING": "false",
+        "VIBE_EXPERIMENTAL_ENABLE_REMOTE_PLUGINS": "false",
     }
 
 
@@ -95,11 +101,32 @@ def test_tools_off_flags_always_present_and_forbidden_flags_never(kw):
     cmd = _cmd(**kw)
     i = cmd.argv.index("--disabled-tools")
     assert cmd.argv[i + 1] == "*"
-    assert cmd.argv[cmd.argv.index("--agent") + 1] == "ask"
+    # The approval policy is its own flag since 3.1.4; the agent is named so no config picks it.
+    assert cmd.argv[cmd.argv.index("--approval-policy") + 1] == "ask"
+    assert cmd.argv[cmd.argv.index("--agent") + 1] == "default"
+    assert cmd.argv.count("--agent") == 1 and cmd.argv.count("--approval-policy") == 1
     assert not FORBIDDEN & set(cmd.argv)
-    assert cmd.env["VIBE_ENABLE_SUBAGENTS"] == "false"
-    assert cmd.env["VIBE_ENABLE_BACKGROUND_PROCESSES"] == "false"
-    assert cmd.env["VIBE_ENABLE_TELEMETRY"] == "false"
+    for name in (
+        "VIBE_ENABLE_SUBAGENTS",
+        "VIBE_ENABLE_BACKGROUND_PROCESSES",
+        "VIBE_ENABLE_TELEMETRY",
+        "VIBE_ENABLE_PR_MONITORING",
+        "VIBE_EXPERIMENTAL_ENABLE_REMOTE_PLUGINS",
+    ):
+        assert cmd.env[name] == "false", name
+
+
+def test_a_model_name_that_looks_like_a_flag_is_refused():
+    with pytest.raises(ValueError):
+        _cmd(model="--trust")
+    with pytest.raises(ValueError):
+        _cmd(model="a b")
+
+
+def test_a_session_id_that_is_not_vibes_is_refused():
+    for bad in ("../../etc", "--trust", "", "not-a-uuid"):
+        with pytest.raises(ValueError):
+            _cmd(session_id=bad, resume=True)
 
 
 def test_model_only_on_a_new_session_and_resume_by_id():
@@ -210,7 +237,7 @@ def _export(**kw) -> dict:
         "steps": 1,
         "config": {"active_model": "mistral-medium-3.5"},
         "schema_version": 1,
-        "vibe_version": "3.1.0",
+        "vibe_version": "3.1.5",
         "exit_code": 0,
     }
     return {"type": "argus.result_file", "data": data | kw}
@@ -271,6 +298,33 @@ def test_usage_session_cost_and_model_come_from_the_export():
     assert r.usage.input_tokens == 100 and r.usage.cache_read_tokens == 20 and r.usage.output_tokens == 30
     assert r.reported_cost_usd == pytest.approx(0.0042)
     assert r.model == "mistral-medium-3.5"
+
+
+def test_denied_tool_calls_in_the_export_become_warnings_not_failures():
+    p = Parser()
+    p.feed(_msg("a1", "I could not run that"))
+    denied = {
+        "message": "Tool call denied: bash (needs approval, which a headless run cannot give)",
+        "source": "bash",
+    }
+    p.feed(_export(warnings=[denied, {"message": None}, "not a dict"]))
+    r = p.finish(OK_EXIT)
+    assert r.failure is None and r.text == "I could not run that"
+    assert denied["message"] in r.warnings
+    assert len(r.warnings) == 1
+
+
+def test_a_denied_effect_is_not_an_executed_tool():
+    # The shape 3.1.5 gives a call the ask policy denied (headless_output.rs denied_tool_warning).
+    hook = plugin("vibe").tools_reported
+    denied = _effect(
+        "bash",
+        status="failed",
+        error={"code": "tool_denied", "message": "Tool execution denied by approval callback"},
+        approvalSource="user",
+    )
+    assert hook(denied) is None
+    assert hook(_effect("enter_worktree", status="completed", decision="execute")) == ["enter_worktree"]
 
 
 def _failed(data: dict, exit_code: int = 2):
@@ -334,6 +388,27 @@ def _failed(data: dict, exit_code: int = 2):
         ),
         ({"outcome": "length", "error": {"message": "too long", "code": "context_too_long"}}, "invalid"),
         ({"outcome": "terminated", "error": None}, "unavailable"),
+        # Codes new in 3.1.5.
+        (
+            {
+                "outcome": "infrastructure_failure",
+                "error": {"message": "No credit left on this account", "code": "usage_limit"},
+            },
+            "quota",
+        ),
+        (
+            {
+                "outcome": "infrastructure_failure",
+                "error": {"message": "sign-in could not be checked", "code": "credential_unavailable"},
+            },
+            "unavailable",
+        ),
+        (
+            {"outcome": "config_error", "error": {"message": "no price", "code": "pricing_unavailable"}},
+            "invalid",
+        ),
+        # An unknown code from a later Vibe still falls back on the outcome or the text.
+        ({"outcome": "deadline", "error": {"message": "late", "code": "something_new"}}, "unavailable"),
     ],
 )
 def test_export_errors_map_to_fallback_categories(data, category):
@@ -366,6 +441,7 @@ stdin = sys.stdin.read()
 for bad in ("--auto-approve", "--yolo", "--smart-approve", "--trust"):
     assert bad not in argv, bad
 assert argv[argv.index("--disabled-tools") + 1] == "*"
+assert argv[argv.index("--approval-policy") + 1] == "ask"
 out = argv[argv.index("--output-dir") + 1]
 sid = argv[argv.index("--resume") + 1] if "--resume" in argv else str(uuid.uuid4())
 def emit(entry):
@@ -385,7 +461,7 @@ if stdin == "hit the limit":
 os.makedirs(out, exist_ok=True)
 export = {"outcome": outcome, "error": error, "session_id": sid,
           "usage": {"input_tokens": 10, "output_tokens": 5, "cached_input_tokens": 0, "total_tokens": 15},
-          "cost_usd": 0.001, "schema_version": 1, "vibe_version": "3.1.0",
+          "cost_usd": 0.001, "schema_version": 1, "vibe_version": "3.1.5",
           "argus_test": {"argv": argv, "env": {k: v for k, v in os.environ.items() if k.startswith(("VIBE_", "MISTRAL_"))}}}
 with open(os.path.join(out, "export.json"), "w") as f:
     json.dump(export, f)

@@ -80,7 +80,7 @@ flowchart LR
 
 | Concern | What Argus does |
 | --- | --- |
-| The CLIs' own tools (shell, file edits, web, MCP) | Turned off. Claude Code: `--tools ""`, `--disallowedTools "*"`, `--permission-mode dontAsk`, `--permission-prompts none`, `--strict-mcp-config` with no MCP config. Codex: `--sandbox read-only`, `approval_policy=never`, web search off, the shell, exec, plugin, browser, computer-use and multi-agent features disabled, `--ignore-user-config`. Gemini: never `--yolo`, and the image installs a root-owned admin policy that denies every tool. Copilot: `--available-tools=` plus `--deny-tool` for shell, write, read, url and memory (deny always wins), no built-in MCP servers, no custom instructions. Kiro: a root-owned `/etc/kiro/managed-settings.json` that denies every capability (Kiro fails closed if it is malformed), an agent with no tools, permission requests rejected. Qwen Code: a root-owned `/etc/qwen-code/settings.json` (highest precedence) that denies every built-in tool by name and every MCP tool, plus `--safe-mode` and `--max-tool-calls 0`. opencode: a root-owned `/etc/opencode/opencode.json` (loaded last) that denies every tool, plus `OPENCODE_PERMISSION={"*":"deny"}`; `run` rejects anything that asks. Goose: no extensions (`--no-profile`) and chat-only mode (`GOOSE_MODE=chat`). Vibe: `--disabled-tools '*'`, subagents and background processes off. Wherever a CLI reports its tool list at start, the runner stops the turn (`tools_not_disabled`) if the list is not empty. Each turn runs in an empty working directory. |
+| The CLIs' own tools (shell, file edits, web, MCP) | Turned off. Claude Code: `--tools ""`, `--disallowedTools "*"`, `--permission-mode dontAsk`, `--permission-prompts none`, `--strict-mcp-config` with no MCP config. Codex: `--sandbox read-only`, `approval_policy=never`, web search off, the shell, exec, plugin, browser, computer-use and multi-agent features disabled, `--ignore-user-config`. Gemini: never `--yolo`, and the image installs a root-owned admin policy that denies every tool. Copilot: `--available-tools=` plus `--deny-tool` for shell, write, read, url and memory (deny always wins), no built-in MCP servers, no custom instructions. Kiro: a root-owned `/etc/kiro/managed-settings.json` that denies every capability (Kiro fails closed if it is malformed), an agent with no tools, permission requests rejected. Qwen Code: a root-owned `/etc/qwen-code/settings.json` (highest precedence) that denies every built-in tool by name and every MCP tool, plus `--safe-mode` and `--max-tool-calls 0`. opencode: a root-owned `/etc/opencode/opencode.json` (loaded last) that denies every tool, plus `OPENCODE_PERMISSION={"*":"deny"}`; `run` rejects anything that asks. Goose: no extensions (`--no-profile`) and chat-only mode (`GOOSE_MODE=chat`). Vibe: `--disabled-tools '*'`, the `ask` approval policy, subagents, background processes, PR monitoring and remote plugins off. Wherever a CLI reports its tool list at start, the runner stops the turn (`tools_not_disabled`) if the list is not empty. Each turn runs in an empty working directory. |
 | Argus tools | Offered to the model as a tagged text protocol. Every call is parsed into a normal tool call and goes through the same guardrails, approvals and ledger as any other provider. |
 | Command injection | No shell. The runner builds the argv itself; model names, session ids, user ids and run keys must match strict patterns; the prompt goes through stdin and the system prompt through a file. |
 | One user using another's account | The user id always comes from the run's owner. Each user has their own HOME, so their own CLI login. Resuming a session is allowed only for sessions recorded for that user and CLI, checked in the database and again by the runner. There is no admin route to use, inspect or reset someone else's CLI. |
@@ -198,7 +198,7 @@ The runner image pins every CLI:
 | opencode | `opencode-ai` 1.19.5 (1.x line) | the same |
 | Kiro CLI | 3.1.0 | release zip and SHA-256 from Kiro's release manifest, in [`runner.Dockerfile`](https://github.com/lordprime/Argus-Council/blob/main/backend/docker/runner.Dockerfile) |
 | Goose | 1.57.0 | GitHub release tarball and SHA-256, in `runner.Dockerfile` |
-| Mistral Vibe | `mistral-vibe` 3.1.0 | hash-pinned [`vibe-requirements.txt`](https://github.com/lordprime/Argus-Council/blob/main/backend/docker/runner/vibe-requirements.txt), own venv `/opt/vibe` |
+| Mistral Vibe | `mistral-vibe` 3.1.5 | hash-pinned [`vibe-requirements.txt`](https://github.com/lordprime/Argus-Council/blob/main/backend/docker/runner/vibe-requirements.txt) (OpenTelemetry overridden to 1.45.2 in [`vibe-overrides.txt`](https://github.com/lordprime/Argus-Council/blob/main/backend/docker/runner/vibe-overrides.txt)), own venv `/opt/vibe` |
 
 The command lines for Claude Code, Codex and the Gemini CLI are in
 [`argus/runner/specs.py`](https://github.com/lordprime/Argus-Council/blob/main/backend/argus/runner/specs.py).
@@ -611,43 +611,70 @@ Argus treats it as a quota failure.
 
 ### Mistral Vibe
 
-**Version and install.** PyPI `mistral-vibe==3.1.0` (Apache-2.0, Python 3.12 or later). The wheel
+**Version and install.** PyPI `mistral-vibe==3.1.5` (Apache-2.0, Python 3.12 or later). The wheel
 is `cp312-abi3` for `manylinux_2_28_x86_64` and bundles a Rust CLI and a native harness. The runner
 image installs it into its own venv, `/opt/vibe`, from a hash-pinned requirements file
-(`pip install --require-hashes`), with `/opt/vibe/bin` on `PATH`. Binary: `vibe`.
+(`pip install --no-deps --require-hashes`), with `/opt/vibe/bin` on `PATH`. Binary: `vibe`.
+- 3.1.5 also pulls in `mistralai-vibe-harness` 0.1.22, a separate wheel under a proprietary
+  licence. Vibe imports it only for its "target runtime", which 3.1.5 refuses to run
+  (`experimental_target_runtime`, off by default). Turns run on the Apache-2.0 harness bundled in
+  the `mistral-vibe` wheel.
+- `mistral-vibe` pins every dependency exactly. Argus overrides one family: OpenTelemetry moves
+  from 1.45.1 / 0.66b1 to the 1.45.2 / 0.66b2 patch release (CVE-2026-126360 in
+  `opentelemetry-api` 1.45.1). The whole family moves together, so its packages still match each
+  other; only Vibe's own pins are bypassed, which `pip --no-deps` allows. Vibe's telemetry and
+  tracing are off in Argus anyway. The override lives in `backend/docker/runner/vibe-overrides.txt`,
+  and `vibe-requirements.in` has the `uv pip compile` command. Dependabot cannot regenerate this
+  file (it fails to resolve `agent-client-protocol`), so a Vibe upgrade is done by hand.
 
 **Command.** One turn runs, with the prompt on stdin and no shell:
 
 ```
-vibe -p --output streaming --agent ask --disabled-tools '*' \
+vibe -p --output streaming --agent default --approval-policy ask --disabled-tools '*' \
      [--system-prompt-file <turn prompt file>] --output-dir <turn dir>/vibe-out \
      [--model <alias>]        # new sessions only
      [--resume <session id>]  # resumed sessions only
 ```
 
 Environment: `VIBE_HOME=<user home>/.vibe`, `VIBE_ENABLE_SUBAGENTS=false`,
-`VIBE_ENABLE_BACKGROUND_PROCESSES=false`, `VIBE_ENABLE_TELEMETRY=false`, and `MISTRAL_API_KEY`
-when the user has saved a key. A one-shot turn also sets `VIBE_SESSION_LOGGING__ENABLED=false`.
+`VIBE_ENABLE_BACKGROUND_PROCESSES=false`, `VIBE_ENABLE_TELEMETRY=false`,
+`VIBE_ENABLE_PR_MONITORING=false`, `VIBE_EXPERIMENTAL_ENABLE_REMOTE_PLUGINS=false`, and
+`MISTRAL_API_KEY` when the user has saved a key. A one-shot turn also sets `VIBE_SESSION_LOGGING__ENABLED=false`.
 The `*` is passed as one argument.
 
 **Tools off, and how it is enforced.**
 - `--disabled-tools '*'` is an fnmatch denylist. Vibe's tool manager applies it last ("the
   denylist is always final"). It also filters MCP, connector and provided tools. Vibe merges
   `disabled_tools` by concatenation across config layers, so no user, agent-profile or admin
-  layer can remove the entry.
+  layer can remove the entry. The tools 3.1.x added (`enter_worktree`, `list_projects`,
+  `move_to_project`, the goal tools) go through the same filter.
 - With no tool left, the unified runtime sets each of its own builtins (file system, process,
   skill) to `deny`. Headless Vibe also always disables `ask_user_question` and `cron`.
-- `--agent ask` asks before any tool runs, and there is nobody to approve in headless mode.
-- The subagent and background-process switches are set in the environment, which sits above the
-  user's TOML.
+- `--approval-policy ask` asks before any tool runs, and there is nobody to approve in headless
+  mode, so such a call is denied (3.1.1 and later report it on stderr and in the export's
+  `warnings`). Since 3.1.4 the agent and the approval policy are separate: `--agent ask` still
+  works only as a compatibility alias. Argus names both (`--agent default`), so neither the user's
+  `default_agent` / `default_approval_policy` nor Vibe's remote GrowthBook rollout, which can set
+  `default_agent`, chooses them.
+- The subagent, background-process, PR-monitoring and remote-plugin switches are set in the
+  environment, which sits above the user's TOML and GrowthBook. PR monitoring (on by default since
+  3.1.1) runs `gh` and `glab` itself, outside the tool system. Remote plugins (3.1.5, off by
+  default) would sync plugins, with their hooks and MCP servers, from the Mistral account.
 - Argus never passes `--auto-approve`, `--yolo`, `--smart-approve` or `--trust`. Without `--trust`
-  the working folder's `.vibe/config.toml` is not loaded.
+  nothing in the working folder's `.vibe/` is loaded: config, agents, plugins or `hooks.toml`.
+- Hooks (`session_start`, `session_end` and `notification` since 3.1.1, plus the tool hooks) run
+  commands outside the tool system. They come only from `$VIBE_HOME/hooks.toml`, a trusted
+  project's `.vibe/hooks.toml` or a plugin. Argus writes none.
+- 3.1.4 made the "Session API" engine the default (`VIBE_EXPERIMENTAL_LOCAL_RUNTIME_SESSION_API`).
+  Argus leaves it on: it is the transport between Vibe's app server and the same Runtime session,
+  and the tool modes and denylist are part of the Runtime's configuration either way.
 - No Vibe event lists the tools on offer, so the runner cannot check an empty tool list at start.
   Instead it watches the stream: if a completed `effect` entry (a tool call) shows a tool other
   than `run_typescript` actually executing, it kills the turn with `tools_not_disabled`.
 
 **Residual: `run_typescript`.** The harness always offers its program tool (a deno_core sandbox).
-It reaches tools only through the same tool modes, which are all `deny` here. So it can compute,
+It reaches tools only through the same per-call admission and tool modes, which are all `deny`
+here (unchanged in 3.1.5). So it can compute,
 but it cannot touch files, the shell or the network. We could not confirm from the source that it
 can be removed. The runner check above ignores it on purpose. Verify on the first real run.
 
@@ -655,8 +682,8 @@ can be removed. The runner check above ignores it on purpose. Verify on the firs
 per line. There are no token deltas, so text arrives one whole message at a time. Argus emits the
 text of each completed assistant `message` once, `reasoning` entries as thinking, and skips
 drafts with `outcome.type == "discarded"`. The session id, usage (`input_tokens`,
-`output_tokens`, `cached_input_tokens`, `total_tokens`), `cost_usd`, `outcome` and
-`error.code` are only in `export.json`. Vibe writes that file to `--output-dir` on every exit.
+`output_tokens`, `cached_input_tokens`, `total_tokens`), `cost_usd`, `outcome`, `error.code` and
+`warnings` are only in `export.json`; Argus keeps the warnings, which include denied tool calls. Vibe writes that file to `--output-dir` on every exit.
 The runner reads it after exit and passes it on as one `argus.result_file` event.
 
 **Sessions.** Vibe assigns the session id (UUID-shaped); there is no flag to choose it. Argus reads
@@ -685,9 +712,10 @@ Connections shows "Uses an API key."
 | `export.json` | Category |
 | --- | --- |
 | `error.code` `rate_limit` | `rate_limit` (`quota` when the message says usage limit, quota, billing or credit) |
+| `error.code` `usage_limit` (3.1.5: no credit left) | `quota` |
 | `error.code` `unauthorized`, `invalid_api_key`; "Missing MISTRAL_API_KEY ..." | `auth` |
-| `error.code` `backend_error`, `incomplete_stream`, `internal_error` | `unavailable` |
-| `error.code` `invalid_model`, `context_too_long`, image errors | `invalid` |
+| `error.code` `backend_error`, `incomplete_stream`, `internal_error`, `credential_unavailable` | `unavailable` |
+| `error.code` `invalid_model`, `pricing_unavailable`, `context_too_long`, image errors | `invalid` |
 | `outcome` `turn_limit`, `token_limit`, `price_limit` | `quota` |
 | `outcome` `deadline`, `terminated`, `infrastructure_failure` | `unavailable` |
 
@@ -708,20 +736,28 @@ out of a plan's monthly budget has no documented code. It probably shows up as `
 - The model alias must be in Vibe's model list. An unknown alias is a usage error (`invalid`).
 
 **Sources.**
-- https://pypi.org/project/mistral-vibe/3.1.0/
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/README.md (Programmatic Mode, Exit Codes,
+- https://pypi.org/project/mistral-vibe/3.1.5/
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/README.md (Programmatic Mode, Exit Codes,
   Session Management, Tool Management)
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/cli-rust/src/cli.rs
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/cli-rust/src/headless_output.rs
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/cli-rust/src/run_export/model.rs
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/cli-rust/src/headless/drive.rs
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/app_server/models.py (`TurnErrorCode`)
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/core/tools/manager.py
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/core/config/vibe_schema.py
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/core/config/layers/environment.py
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/app_server/_runtime.py
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/setup/auth/browser_sign_in.py
-- https://github.com/mistralai/mistral-vibe/blob/v3.1.0/vibe/setup/auth/api_key_persistence.py
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/cli-rust/src/cli.rs
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/cli-rust/src/headless_output.rs
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/cli-rust/src/run_export/model.rs
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/cli-rust/src/headless/drive.rs
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/app_server/models.py (`TurnErrorCode`)
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/core/tools/manager.py
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/core/config/vibe_schema.py
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/core/agents/manager.py (agent and
+  approval policy)
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/app_server/_provided_tools.py
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/app_server/_unified_permissions.py
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/core/config/harness_files/_harness_manager.py
+  (hook files)
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/core/config/layers/growthbook.py
+- https://raw.githubusercontent.com/mistralai/mistral-vibe/main/CHANGELOG.md
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/core/config/layers/environment.py
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/app_server/_runtime.py
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/setup/auth/browser_sign_in.py
+- https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/setup/auth/api_key_persistence.py
 - https://help.mistral.ai/en/articles/698531-why-am-i-hitting-api-rate-limits-and-how-do-i-increase-them
 - https://mistral.ai/en/pricing
 
