@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 
 const control =
   "w-full rounded-md border border-border-strong bg-surface px-3 text-base text-fg placeholder:text-fg-subtle " +
-  "disabled:opacity-60 aria-[invalid=true]:border-danger";
+  "disabled:opacity-60 aria-invalid:border-danger";
 
 function Help({ id, hint, error }: { id: string; hint?: ReactNode; error?: string }) {
   if (error) return <p id={`${id}-err`} className="text-xs text-danger" role="alert">{error}</p>;
@@ -150,7 +150,7 @@ export function TagInput({ label, value, onChange, placeholder, hint, className 
       {/* Clicking the padding focuses the input; keyboard users reach the input directly. */}
       {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
       <div
-        className="flex flex-wrap items-center gap-1.5 min-h-9 rounded-md border border-border-strong bg-surface px-1.5 py-1 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[rgb(var(--focus-ring))]"
+        className="flex flex-wrap items-center gap-1.5 min-h-9 rounded-md border border-border-strong bg-surface px-1.5 py-1 focus-within:outline-solid focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[rgb(var(--focus-ring))]"
         onClick={() => inputRef.current?.focus()}
       >
         {value.length > 0 && (
@@ -170,7 +170,7 @@ export function TagInput({ label, value, onChange, placeholder, hint, className 
         <input
           ref={inputRef}
           id={id}
-          className="flex-1 min-w-24 h-7 bg-transparent px-1.5 text-base text-fg placeholder:text-fg-subtle focus-visible:outline-none"
+          className="flex-1 min-w-24 h-7 bg-transparent px-1.5 text-base text-fg placeholder:text-fg-subtle focus-visible:outline-hidden"
           value={text}
           placeholder={placeholder}
           aria-describedby={hint ? `${id}-hint` : undefined}

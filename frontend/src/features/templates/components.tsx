@@ -56,7 +56,7 @@ export function RunTemplateForm({ template, onDone }: { template: RunTemplate; o
       })}
       <div className="rounded-md bg-surface-2 p-3 text-sm">
         <p className="text-xs text-fg-subtle mb-1">Topic preview</p>
-        <p className="break-words" data-testid="template-preview">{fillTemplate(template.topic, values)}</p>
+        <p className="wrap-break-word" data-testid="template-preview">{fillTemplate(template.topic, values)}</p>
       </div>
       {run.error && <Callout tone="danger" title="Could not start the run">{errorMessage(run.error)}</Callout>}
       <div className="flex justify-end">
@@ -110,7 +110,7 @@ export function SaveTemplateButton({ getConfig, disabled }: { getConfig: () => T
               hint="Optional: when to use this template." />
             <div className="text-sm">
               <p className="text-xs text-fg-subtle">Topic</p>
-              <p className="break-words">{config.topic}</p>
+              <p className="wrap-break-word">{config.topic}</p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-sm">
               <span className="text-xs text-fg-subtle">Variables:</span>

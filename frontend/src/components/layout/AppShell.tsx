@@ -75,8 +75,8 @@ const THEMES: { v: Theme; label: string; icon: LucideIcon }[] = [
   { v: "dark", label: "Dark", icon: Moon },
 ];
 
-const menuItem = cn("flex items-center gap-2 rounded-md px-2 h-8 text-sm outline-none data-[highlighted]:bg-surface-2 cursor-pointer",
-  "[@media(pointer:coarse)]:h-11");
+const menuItem = cn("flex items-center gap-2 rounded-md px-2 h-8 text-sm outline-hidden data-highlighted:bg-surface-2 cursor-pointer",
+  "pointer-coarse:h-11");
 const menuPanel = "pop-fx z-popover min-w-52 rounded-lg border border-border bg-surface shadow-2 p-1";
 
 function ThemeItems() {
@@ -201,18 +201,18 @@ export function CommandPalette() {
     setOpen(false);
     navigate(to);
   };
-  const item = "flex items-center gap-2 rounded-md px-2 h-9 text-sm cursor-pointer data-[selected=true]:bg-surface-2 [@media(pointer:coarse)]:h-11";
+  const item = "flex items-center gap-2 rounded-md px-2 h-9 text-sm cursor-pointer data-[selected=true]:bg-surface-2 pointer-coarse:h-11";
   return (
     <Command.Dialog open={open} onOpenChange={setOpen} label="Command palette"
       overlayClassName="fixed inset-0 bg-black/40 z-palette"
       contentClassName="fixed left-1/2 top-[15vh] -translate-x-1/2 z-palette w-[min(36rem,calc(100vw-2rem))] rounded-xl border border-border bg-surface shadow-3 overflow-hidden">
       <div className="flex items-center gap-2 px-3 border-b border-border">
         <Search className="size-4 text-fg-subtle" aria-hidden />
-        <Command.Input placeholder="Search pages, runs, actions…" className="h-11 flex-1 bg-transparent outline-none text-base" />
+        <Command.Input placeholder="Search pages, runs, actions…" className="h-11 flex-1 bg-transparent outline-hidden text-base" />
       </div>
       <Command.List className="max-h-80 overflow-auto p-1">
         <Command.Empty className="p-4 text-sm text-fg-muted">No results.</Command.Empty>
-        <Command.Group heading="Navigate" className="text-2xs text-fg-subtle px-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
+        <Command.Group heading="Navigate" className="text-2xs text-fg-subtle px-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1">
           {[...NAV, { to: "/connections/cli-agents", label: "CLI agents", icon: Plug }, { to: "/connections/mcp", label: "MCP servers", icon: Plug }, { to: "/connections/agents", label: "Remote agents", icon: LayoutGrid },
             { to: "/connections/ledger", label: "Protocol ledger", icon: ScrollText }, { to: "/settings/api-keys", label: "API keys", icon: KeyRound }].map((n) => (
             <Command.Item key={n.to} value={`go ${n.label}`} onSelect={() => go(n.to)} className={item}>
@@ -221,7 +221,7 @@ export function CommandPalette() {
           ))}
         </Command.Group>
         {runs.data && runs.data.length > 0 && (
-          <Command.Group heading="Recent runs" className="text-2xs text-fg-subtle px-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
+          <Command.Group heading="Recent runs" className="text-2xs text-fg-subtle px-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1">
             {runs.data.slice(0, 8).map((r) => (
               <Command.Item key={r.id} value={`run ${r.topic} ${r.id}`} onSelect={() => go(`/runs/${r.id}`)} className={item}>
                 <Activity className="size-4" aria-hidden /> <span className="truncate">{r.topic}</span>
@@ -230,7 +230,7 @@ export function CommandPalette() {
             ))}
           </Command.Group>
         )}
-        <Command.Group heading="Actions" className="text-2xs text-fg-subtle px-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1">
+        <Command.Group heading="Actions" className="text-2xs text-fg-subtle px-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1">
           {/* Plus marks every "New …" action; Sparkles stays reserved for Skills (audit C-31). */}
           <Command.Item value="new run" onSelect={() => go("/")} className={item}><Plus className="size-4" aria-hidden /> New run</Command.Item>
           <Command.Item value="new council" onSelect={() => go("/councils/new")} className={item}><Plus className="size-4" aria-hidden /> New council</Command.Item>
@@ -382,7 +382,7 @@ export function AppShell({ children }: { children?: ReactNode }) {
       </a>
       <SideNav />
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-header h-12 flex items-center gap-2 px-3 md:px-4 border-b border-border bg-surface/90 backdrop-blur">
+        <header className="sticky top-0 z-header h-12 flex items-center gap-2 px-3 md:px-4 border-b border-border bg-surface/90 backdrop-blur-sm">
           <Link to="/" className="md:hidden inline-flex items-center justify-center rounded-md size-8 shrink-0">
             <img src="/favicon.svg" alt="Argus Council home" className="size-6" />
           </Link>

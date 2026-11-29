@@ -144,7 +144,7 @@ function AppearanceSection() {
   return (
     <SettingsSection id="appearance" title="Appearance" description="Saved in this browser.">
       {/* Keep the segmented controls at their natural width instead of stretching across the card. */}
-      <div className="flex flex-col gap-4 [&_[role=radiogroup]]:self-start">
+      <div className="flex flex-col gap-4 **:[[role=radiogroup]]:self-start">
         <Segmented label="Theme" value={theme} onChange={setTheme} options={THEMES} />
         <PalettePicker />
         <Segmented label="Density" value={density} onChange={setDensity} options={DENSITIES} />

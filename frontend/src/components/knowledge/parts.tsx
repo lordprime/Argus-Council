@@ -56,7 +56,7 @@ export function DocumentsTable({ kbId }: { kbId: string }) {
           <tbody>
             {docs.data.map((d) => (
               <tr key={d.id} className="border-t border-border">
-                <td className="px-3 py-2 max-w-[10rem] sm:max-w-none">
+                <td className="px-3 py-2 max-w-40 sm:max-w-none">
                   <span className="block truncate font-medium" title={d.title || d.filename}>{d.title || d.filename}</span>
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-subtle">
                     {d.origin && <Badge>{ORIGIN[d.origin]}</Badge>}
@@ -120,7 +120,7 @@ export function SearchPanel({ kbId }: { kbId: string }) {
                   <span className="font-medium text-fg break-all">{i + 1}. {r.filename} <span className="text-fg-subtle">· chunk {r.chunk_index}</span></span>
                   <span className="tabular-nums">score {r.score.toFixed(2)}</span>
                 </div>
-                <p className="mt-1.5 text-sm leading-relaxed break-words"><Highlighted text={r.snippet} terms={data.terms} /></p>
+                <p className="mt-1.5 text-sm leading-relaxed wrap-break-word"><Highlighted text={r.snippet} terms={data.terms} /></p>
                 <p className="mt-1 font-mono text-2xs text-fg-subtle break-all">{r.citation}</p>
               </li>
             ))}

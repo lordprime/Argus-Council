@@ -44,7 +44,7 @@ function Summary({ errors, verb, wait, summaryRef }: {
   const fields = (Object.keys(LABELS) as AuthField[]).filter((k) => errors[k]);
   if (!fields.length && !errors._form && !wait) return null;
   return (
-    <div ref={summaryRef} tabIndex={-1} className="focus-visible:outline-none">
+    <div ref={summaryRef} tabIndex={-1} className="focus-visible:outline-hidden">
       {wait > 0 ? (
         <Callout tone="danger" title="Too many attempts">
           Wait <span className="tabular">{wait}</span> s, then try again.

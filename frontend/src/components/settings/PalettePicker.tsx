@@ -29,7 +29,7 @@ export function PalettePicker() {
           return (
             <label key={p.v}
               className={cn("group relative flex items-center gap-3 rounded-lg border p-2.5 pr-8 cursor-pointer transition-colors duration-fast",
-                "has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[rgb(var(--focus-ring))]",
+                "has-focus-visible:outline-solid has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[rgb(var(--focus-ring))]",
                 on ? "border-accent bg-accent-subtle/60" : "border-border hover:border-border-strong hover:bg-surface-2")}>
               <input type="radio" name="palette" value={p.v} checked={on} onChange={() => setPalette(p.v)} className="sr-only" />
               <PaletteSwatch swatch={p.swatch} className="size-9 shrink-0" />

@@ -159,7 +159,7 @@ function Header({ run, runId }: { run: RunDetail; runId: string }) {
           <ModeLabel mode={run.mode} variant="badge" />
           <span className="text-xs text-fg-subtle truncate min-w-0">{run.council_snapshot.name}</span>
         </div>
-        <h1 className="text-xl mt-1 break-words line-clamp-2 sm:line-clamp-1" title={run.topic}>{run.topic}</h1>
+        <h1 className="text-xl mt-1 wrap-break-word line-clamp-2 sm:line-clamp-1" title={run.topic}>{run.topic}</h1>
       </div>
       <div className="flex flex-col gap-0.5">
         <BudgetMeter budget={budget} />

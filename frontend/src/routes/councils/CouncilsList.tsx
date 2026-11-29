@@ -26,13 +26,13 @@ function CouncilCard({ council, lastRun, onDelete }: { council: Council; lastRun
         <div className="min-w-0">
           <CardTitle as="h2" id={`council-${council.id}`} className="truncate">
             {/* Stretched link: the whole card is the click target, actions sit above it. */}
-            <Link to={`/councils/${council.id}`} className="after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-[rgb(var(--focus-ring))]">
+            <Link to={`/councils/${council.id}`} className="after:absolute after:inset-0 after:rounded-lg focus-visible:outline-hidden focus-visible:after:outline-solid focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-[rgb(var(--focus-ring))]">
               {council.name}
             </Link>
           </CardTitle>
           <div className="mt-1"><ModeBadge mode={council.mode} /></div>
         </div>
-        <IconButton label={`Delete ${council.name}`} icon={Trash2} variant="danger-ghost" className="relative z-[1] -mr-1 -mt-1"
+        <IconButton label={`Delete ${council.name}`} icon={Trash2} variant="danger-ghost" className="relative z-1 -mr-1 -mt-1"
           onClick={onDelete} />
       </div>
       <p className="text-sm text-fg-muted line-clamp-2 min-h-10">

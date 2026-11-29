@@ -150,7 +150,7 @@ export default function CouncilBuilder() {
 
       <form onSubmit={submit} noValidate className="flex flex-col gap-6" aria-label="New council">
         {errorList.length > 0 && (
-          <div ref={summaryRef} tabIndex={-1} className="focus-visible:outline-none">
+          <div ref={summaryRef} tabIndex={-1} className="focus-visible:outline-hidden">
             <Callout tone="danger" title={`Fix ${errorList.length} problem${errorList.length === 1 ? "" : "s"} to create this council`}>
               <ul className="list-disc pl-5">
                 {errorList.map(([k, msg]) => <li key={k}><span className="font-medium">{LABELS[k] ?? k}:</span> {msg}</li>)}

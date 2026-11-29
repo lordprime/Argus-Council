@@ -34,7 +34,7 @@ export function FileViewer({ files }: { files: Record<string, string> }) {
           <span className="tabular shrink-0">{lines} lines</span>
         </div>
         <pre tabIndex={0} role="region" aria-label={`Contents of ${current}`}
-          className="p-3 overflow-auto max-h-[28rem] font-mono text-xs leading-5 whitespace-pre">{content}</pre>
+          className="p-3 overflow-auto max-h-112 font-mono text-xs leading-5 whitespace-pre">{content}</pre>
       </div>
     </div>
   );

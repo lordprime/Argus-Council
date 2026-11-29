@@ -25,7 +25,7 @@ export function Drawer({ open, onOpenChange, title, description, side = "right",
         <RDialog.Overlay className="overlay-fx fixed inset-0 z-drawer bg-black/40" />
         <RDialog.Content
           {...(description ? {} : { "aria-describedby": undefined })}
-          className={cn("fixed z-drawer flex flex-col bg-surface border-border shadow-3 focus-visible:outline-none",
+          className={cn("fixed z-drawer flex flex-col bg-surface border-border shadow-3 focus-visible:outline-hidden",
             side === "right"
               ? "drawer-fx-right inset-y-0 right-0 w-full sm:w-[480px] sm:border-l"
               : "drawer-fx-bottom inset-x-0 bottom-0 max-h-[85dvh] rounded-t-xl border-t pb-[env(safe-area-inset-bottom)]",

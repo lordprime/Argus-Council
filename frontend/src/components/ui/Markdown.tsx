@@ -39,7 +39,7 @@ const HEADINGS = [0, 1, 2, 3, 4, 5].map(headingComponents);
 export function Markdown({ children, className, headingOffset = 1 }: { children: string; className?: string; headingOffset?: number }) {
   const headings = HEADINGS[Math.max(0, Math.min(5, Math.trunc(headingOffset)))]!;
   return (
-    <div className={cn("prose-argus break-words", className)}>
+    <div className={cn("prose-argus wrap-break-word", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeSanitize]}

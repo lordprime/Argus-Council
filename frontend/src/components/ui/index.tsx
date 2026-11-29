@@ -61,8 +61,8 @@ const sizes: Record<Size, string> = { sm: "h-8 px-2.5 text-sm gap-1.5", md: "h-9
  * Touch-size variants (spec §7.6): on a coarse pointer every control grows to a 44px target. Desktop
  * sizes are untouched. `touchTarget` is for anything with a height, `touchSquare` for icon-only controls.
  */
-export const touchTarget = "[@media(pointer:coarse)]:min-h-11";
-export const touchSquare = "[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11";
+export const touchTarget = "pointer-coarse:min-h-11";
+export const touchSquare = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
@@ -137,7 +137,7 @@ function Shell({ id, label, hint, error, className, children }: FieldShell & { i
 /** Shared look of text inputs and selects (exported so area-specific fields stay identical). */
 export const control =
   "w-full rounded-md border border-border-strong bg-surface px-3 text-base text-fg placeholder:text-fg-subtle " +
-  "disabled:opacity-60 aria-[invalid=true]:border-danger " + touchTarget;
+  "disabled:opacity-60 aria-invalid:border-danger " + touchTarget;
 
 export function TextField({ label, hint, error, className, ...rest }: FieldShell & InputHTMLAttributes<HTMLInputElement>) {
   const id = useId();
@@ -163,7 +163,7 @@ export function PasswordField({ label, hint, error, className, ...rest }: FieldS
           aria-describedby={error ? `${id}-err` : hint ? `${id}-hint` : undefined} spellCheck={false} autoCapitalize="off" {...rest} />
         <button type="button" aria-controls={id} onClick={() => setVisible((v) => !v)}
           className={cn("absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 h-7 px-2 rounded-sm text-xs font-medium",
-            "text-fg-muted hover:bg-surface-2 hover:text-fg", "[@media(pointer:coarse)]:h-10")}>
+            "text-fg-muted hover:bg-surface-2 hover:text-fg", "pointer-coarse:h-10")}>
           {visible ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
           {visible ? "Hide" : "Show"} <span className="sr-only">{label.toLowerCase()}</span>
         </button>
@@ -205,7 +205,7 @@ export function SwitchTrack({ checked }: { checked: boolean }) {
     <span aria-hidden className={cn("relative inline-block h-5 w-9 shrink-0 rounded-full border transition-colors duration-fast",
       checked ? "bg-accent border-accent" : "bg-surface-3 border-border-strong")}>
       <span className={cn("absolute left-0 top-0.5 size-3.5 rounded-full shadow-1 transition-transform duration-fast",
-        checked ? "translate-x-[1.125rem] bg-accent-fg" : "translate-x-0.5 bg-fg-muted")} />
+        checked ? "translate-x-4.5 bg-accent-fg" : "translate-x-0.5 bg-fg-muted")} />
     </span>
   );
 }
@@ -216,7 +216,7 @@ export function SwitchTrack({ checked }: { checked: boolean }) {
  */
 export const switchHit =
   "inline-flex items-center justify-center min-h-6 rounded-full disabled:opacity-50 disabled:cursor-not-allowed " +
-  "[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11";
+  "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
 export function Toggle({ label, checked, onChange, hint, disabled }: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string; disabled?: boolean }) {
   const id = useId();
@@ -224,7 +224,7 @@ export function Toggle({ label, checked, onChange, hint, disabled }: { label: st
     <div className="flex items-start gap-3">
       <button id={id} type="button" role="switch" aria-checked={checked} disabled={disabled}
         aria-describedby={hint ? `${id}-hint` : undefined} onClick={() => onChange(!checked)}
-        className={cn(switchHit, "-my-0.5 [@media(pointer:coarse)]:-my-3")}>
+        className={cn(switchHit, "-my-0.5 pointer-coarse:-my-3")}>
         <SwitchTrack checked={checked} />
       </button>
       <div className="text-sm">
@@ -548,7 +548,7 @@ export function PageHeader({ title, description, actions, eyebrow, meta, badge, 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-nowrap sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h1 className="text-xl font-display break-words min-w-0">{title}</h1>
+            <h1 className="text-xl font-display wrap-break-word min-w-0">{title}</h1>
             {badge}
           </div>
           {description && <div className="text-sm text-fg-muted mt-1 max-w-prose">{description}</div>}
@@ -577,7 +577,7 @@ export function SectionNav({ label, links, className }: { label: string; links: 
   return (
     // The rule under the tabs is an inset shadow on the list, not a border the links overlap with -1px:
     // that overlap made the scroller overflow vertically and grow a stray scrollbar.
-    <nav aria-label={label} className={cn("mb-6 -mx-4 md:mx-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}>
+    <nav aria-label={label} className={cn("mb-6 -mx-4 md:mx-0 overflow-x-auto overflow-y-hidden scrollbar-none [&::-webkit-scrollbar]:hidden", className)}>
       <ul className="flex gap-1 px-4 md:px-0 w-max min-w-full shadow-[inset_0_-1px_0_rgb(var(--border))]">
         {links.map((l) => (
           <li key={l.to}>
@@ -653,7 +653,7 @@ export function Tabs({ value, onValueChange, tabs, className }: {
         ))}
       </RTabs.List>
       {tabs.map((t) => (
-        <RTabs.Content key={t.value} value={t.value} className="flex-1 min-h-0 overflow-auto focus-visible:outline-none">
+        <RTabs.Content key={t.value} value={t.value} className="flex-1 min-h-0 overflow-auto focus-visible:outline-hidden">
           {t.content}
         </RTabs.Content>
       ))}

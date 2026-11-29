@@ -122,7 +122,7 @@ export default function SkillDetail() {
           <details className="rounded-lg border border-border bg-surface">
             <summary className="cursor-pointer px-4 py-3 text-sm font-medium">SKILL.md source</summary>
             <pre tabIndex={0} role="region" aria-label="SKILL.md source"
-              className="px-4 pb-4 overflow-auto max-h-[32rem] font-mono text-xs leading-5 whitespace-pre-wrap break-words">{s.skill_md}</pre>
+              className="px-4 pb-4 overflow-auto max-h-128 font-mono text-xs leading-5 whitespace-pre-wrap wrap-break-word">{s.skill_md}</pre>
           </details>
         </div>
 

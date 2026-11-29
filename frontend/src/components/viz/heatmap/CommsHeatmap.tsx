@@ -219,7 +219,7 @@ export default function CommsHeatmap({ run, onSelect }: CommsHeatmapProps) {
                             data-cell={`${r}-${c}`}
                             data-level={lv}
                             tabIndex={isActive ? 0 : -1}
-                            className="cursor-pointer outline-none group"
+                            className="cursor-pointer outline-hidden group"
                             onClick={(e) => { setActive({ r, c }); onSelect?.({ nodeId: row.node.id }); e.currentTarget.focus(); }}
                             onKeyDown={(e) => onKeyDown(e, r, c)}
                             onFocus={(e) => { setActive({ r, c }); setFocused(tipFor(r, c, e.currentTarget)); }}

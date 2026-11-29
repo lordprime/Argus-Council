@@ -63,14 +63,14 @@ function RevealKey({ created, onDone }: { created: ApiKeyCreated; onDone: () => 
         <p className="text-sm font-medium" id={`${ackId}-cc`}>Use with Claude Code</p>
         <div className="flex items-start gap-2">
           <pre role="region" aria-labelledby={`${ackId}-cc`} tabIndex={0}
-            className="flex-1 min-w-0 overflow-x-auto rounded-md bg-surface-2 border border-border p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+            className="flex-1 min-w-0 overflow-x-auto rounded-md bg-surface-2 border border-border p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere">
             {cmd}
           </pre>
           <CopyButton text={cmd} label="Copy Claude Code command" />
         </div>
         <p className="text-xs text-fg-subtle">Adds Argus as an MCP server so Claude Code can start and steer councils.</p>
       </div>
-      <label htmlFor={ackId} className="flex items-start gap-2.5 rounded-md border border-border-strong p-3 cursor-pointer has-[:checked]:border-accent has-[:checked]:bg-accent-subtle">
+      <label htmlFor={ackId} className="flex items-start gap-2.5 rounded-md border border-border-strong p-3 cursor-pointer has-checked:border-accent has-checked:bg-accent-subtle">
         <input id={ackId} type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)}
           className="mt-0.5 size-4 accent-[rgb(var(--accent))]" />
         <span className="text-sm font-medium">

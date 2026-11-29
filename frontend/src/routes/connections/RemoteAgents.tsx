@@ -146,7 +146,7 @@ function AgentCardView({ card, label }: { card: Record<string, unknown>; label: 
           <p className="text-xs text-fg-subtle mb-1">Skills</p>
           <ul aria-label={`${label} skills`} className="flex flex-col gap-1">
             {skills.slice(0, 12).map((s) => (
-              <li key={s.id} className="text-sm break-words">
+              <li key={s.id} className="text-sm wrap-break-word">
                 <span className="font-medium">{s.name}</span>
                 {s.description && <span className="text-fg-muted"> · {s.description}</span>}
               </li>

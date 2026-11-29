@@ -75,7 +75,7 @@ export function RunStackedBody({ run, names }: { run: Run; names: Map<string, st
         <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-subtle">
           <RunModeCell run={run} className="text-fg-muted" />
           <span aria-hidden>·</span>
-          <RunCouncilCell run={run} names={names} className="max-w-[12rem]" />
+          <RunCouncilCell run={run} names={names} className="max-w-48" />
           <span aria-hidden>·</span>
           <RunCreatedCell run={run} />
           <span aria-hidden>·</span>

@@ -1,13 +1,205 @@
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/jetbrains-mono";
+@import '@fontsource-variable/inter' layer(base);
+@import '@fontsource-variable/jetbrains-mono' layer(base);
 /* The "standard" cut only (variable weight + optical size), not the full axis set (soft/wonk/italic),
    which the UI never uses — keeps the extra font request small. */
-@import "@fontsource-variable/fraunces/standard.css";
-@import "./tokens.css";
+@import '@fontsource-variable/fraunces/standard.css' layer(base);
+@import './tokens.css' layer(base);
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Colours, fonts, shadows and durations point at the runtime tokens in tokens.css, so they are
+   inlined: utilities read the token directly and follow data-theme / data-palette like v3 did. */
+@theme inline {
+  --color-canvas: rgb(var(--canvas));
+
+  --color-surface-2: rgb(var(--surface-2));
+  --color-surface-3: rgb(var(--surface-3));
+  --color-surface: rgb(var(--surface));
+
+  --color-border: rgb(var(--border));
+  --color-border-strong: rgb(var(--border-strong));
+
+  --color-fg: rgb(var(--text));
+  --color-fg-muted: rgb(var(--text-muted));
+  --color-fg-subtle: rgb(var(--text-subtle));
+
+  --color-accent: rgb(var(--accent));
+  --color-accent-hover: rgb(var(--accent-hover));
+  --color-accent-fg: rgb(var(--accent-fg));
+  --color-accent-subtle: rgb(var(--accent-subtle));
+
+  --color-success: rgb(var(--success));
+  --color-success-subtle: rgb(var(--success-subtle));
+
+  --color-warning: rgb(var(--warning));
+  --color-warning-subtle: rgb(var(--warning-subtle));
+
+  --color-danger: rgb(var(--danger));
+  --color-danger-fg: rgb(var(--danger-fg));
+  --color-danger-subtle: rgb(var(--danger-subtle));
+
+  --color-info: rgb(var(--info));
+  --color-info-subtle: rgb(var(--info-subtle));
+
+  --color-neutral: rgb(var(--neutral));
+  --color-neutral-subtle: rgb(var(--neutral-subtle));
+
+  --font-sans: var(--font-sans);
+  --font-display: var(--font-display);
+  --font-mono: var(--font-mono);
+
+  --shadow-1: var(--shadow-1);
+  --shadow-2: var(--shadow-2);
+  --shadow-3: var(--shadow-3);
+
+  --transition-duration-fast: var(--dur-fast);
+  --transition-duration-base: var(--dur-base);
+  --transition-duration-slow: var(--dur-slow);
+}
+
+@theme {
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-2xs--font-weight: 500;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-md: 1rem;
+  --text-md--line-height: 1.625rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5rem;
+  --text-lg--font-weight: 600;
+  --text-lg--letter-spacing: -0.006em;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem;
+  --text-xl--font-weight: 600;
+  --text-xl--letter-spacing: -0.01em;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.125rem;
+  --text-2xl--font-weight: 600;
+  --text-2xl--letter-spacing: -0.014em;
+  --text-3xl: 2.25rem;
+  --text-3xl--line-height: 2.625rem;
+  --text-3xl--font-weight: 600;
+  --text-3xl--letter-spacing: -0.018em;
+
+  --radius-sm: 3px;
+  --radius-md: 5px;
+  --radius-lg: 7px;
+  --radius-xl: 10px;
+
+  --z-index-sticky: 10;
+  --z-index-rail: 20;
+  --z-index-header: 30;
+  --z-index-drawer: 40;
+  --z-index-popover: 50;
+  --z-index-dialog: 60;
+  --z-index-toast: 70;
+  --z-index-palette: 80;
+}
+
+/*
+  The default border color has changed to `currentcolor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+
+  /* v4 also dropped the pointer cursor on buttons and greyed placeholders by default; keep v3's. */
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@utility pb-tabbar {
+  /* App-shell geometry (C-04): the main region clears the fixed mobile tab bar, and the run workspace
+     fills exactly the space between the 48px header and that bar (dvh so mobile browser chrome and
+     the on-screen keyboard do not push the composer out of view). */
+  padding-bottom: var(--tabbar-h);
+  @media (min-width: 768px) {
+    padding-bottom: 0;
+  }
+}
+
+@utility h-workspace {
+  height: calc(100vh - 3rem - var(--tabbar-h));
+  height: calc(100dvh - 3rem - var(--tabbar-h));
+  @media (min-width: 768px) {
+    height: calc(100vh - 3rem);
+    height: calc(100dvh - 3rem);
+  }
+}
+
+@utility prose-argus {
+  @apply text-md leading-relaxed;
+  /* :where() keeps these at class specificity so the size class Markdown puts on each heading (from its
+     source level, after the heading offset) wins over the tag default. */
+  & :where(h1) {
+    @apply text-2xl font-display mt-6 mb-3;
+  }
+  & :where(h2) {
+    @apply text-xl font-display mt-6 mb-2;
+  }
+  & :where(h3) {
+    @apply text-lg mt-4 mb-2;
+  }
+  & :where(h4, h5, h6) {
+    @apply mt-4 mb-1.5;
+  }
+  & p {
+    @apply my-3;
+  }
+  & ul {
+    @apply list-disc pl-6 my-3;
+  }
+  & ol {
+    @apply list-decimal pl-6 my-3;
+  }
+  & code {
+    @apply font-mono text-sm bg-surface-2 rounded-sm px-1;
+  }
+  & pre {
+    @apply bg-surface-2 rounded-lg p-3 overflow-auto my-3;
+  }
+  & pre code {
+    @apply bg-transparent p-0;
+  }
+  & a {
+    @apply text-accent underline underline-offset-2;
+  }
+  & blockquote {
+    @apply border-l-4 border-border pl-4 text-fg-muted my-3;
+  }
+  & table {
+    @apply border-collapse my-3 block overflow-x-auto;
+  }
+  & th {
+    @apply border border-border px-2 py-1 text-left;
+  }
+  & td {
+    @apply border border-border px-2 py-1 text-left;
+  }
+}
 
 @layer base {
   /* The root stays at the browser default (16px) so every rem token renders at its spec size.
@@ -37,43 +229,6 @@
       outline-color: Highlight;
     }
   }
-}
-
-@layer components {
-  /* App-shell geometry (C-04): the main region clears the fixed mobile tab bar, and the run workspace
-     fills exactly the space between the 48px header and that bar (dvh so mobile browser chrome and
-     the on-screen keyboard do not push the composer out of view). */
-  .pb-tabbar { padding-bottom: var(--tabbar-h); }
-  .h-workspace {
-    height: calc(100vh - 3rem - var(--tabbar-h));
-    height: calc(100dvh - 3rem - var(--tabbar-h));
-  }
-  @media (min-width: 768px) {
-    .pb-tabbar { padding-bottom: 0; }
-    .h-workspace {
-      height: calc(100vh - 3rem);
-      height: calc(100dvh - 3rem);
-    }
-  }
-  .prose-argus {
-    @apply text-md leading-relaxed;
-  }
-  /* :where() keeps these at class specificity so the size class Markdown puts on each heading (from its
-     source level, after the heading offset) wins over the tag default. */
-  .prose-argus :where(h1) { @apply text-2xl font-display mt-6 mb-3; }
-  .prose-argus :where(h2) { @apply text-xl font-display mt-6 mb-2; }
-  .prose-argus :where(h3) { @apply text-lg mt-4 mb-2; }
-  .prose-argus :where(h4, h5, h6) { @apply mt-4 mb-1.5; }
-  .prose-argus p { @apply my-3; }
-  .prose-argus ul { @apply list-disc pl-6 my-3; }
-  .prose-argus ol { @apply list-decimal pl-6 my-3; }
-  .prose-argus code { @apply font-mono text-sm bg-surface-2 rounded-sm px-1; }
-  .prose-argus pre { @apply bg-surface-2 rounded-lg p-3 overflow-auto my-3; }
-  .prose-argus pre code { @apply bg-transparent p-0; }
-  .prose-argus a { @apply text-accent underline underline-offset-2; }
-  .prose-argus blockquote { @apply border-l-4 border-border pl-4 text-fg-muted my-3; }
-  .prose-argus table { @apply border-collapse my-3 block overflow-x-auto; }
-  .prose-argus th, .prose-argus td { @apply border border-border px-2 py-1 text-left; }
 }
 
 @keyframes argus-enter {

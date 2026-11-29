@@ -50,7 +50,7 @@ export function RunStateBadge({ status, testId }: { status: string; testId?: str
       <span data-testid={testId} className="inline-flex">
         <Badge tone="success">
           <span aria-hidden className="relative flex size-2">
-            <span className="absolute inline-flex size-full rounded-full bg-success opacity-60 motion-safe:animate-ping [[data-motion=reduced]_&]:animate-none" />
+            <span className="absolute inline-flex size-full rounded-full bg-success opacity-60 motion-safe:animate-ping in-data-[motion=reduced]:animate-none" />
             <span className="relative inline-flex size-2 rounded-full bg-success" />
           </span>
           Live

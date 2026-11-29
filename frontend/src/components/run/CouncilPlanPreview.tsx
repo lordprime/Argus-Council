@@ -56,7 +56,7 @@ export function CouncilPlanPreview({ plan, stale }: { plan: CouncilPlan; stale?:
                   <span className="font-medium">{s.name}</span>
                   {s.overseer && <span className="text-xs text-fg-subtle">overseer</span>}
                 </p>
-                {s.focus && <p className="text-xs text-fg-muted break-words">{s.focus}</p>}
+                {s.focus && <p className="text-xs text-fg-muted wrap-break-word">{s.focus}</p>}
                 <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                   <Badge tone={tier.tone}><tier.icon className="size-3" aria-hidden />{tier.label}</Badge>
                   <span className="font-mono text-fg-subtle truncate" title={`${s.provider} · ${s.model}`}>{s.provider} · {s.model}</span>

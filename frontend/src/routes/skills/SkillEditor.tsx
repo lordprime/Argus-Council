@@ -72,7 +72,7 @@ function FrontmatterStatus({ checks }: { checks: FrontmatterCheck[] }) {
           return (
             <li key={c.field} className="flex items-start gap-2 min-w-0">
               <Icon className={cn("size-4 mt-0.5 shrink-0", CHECK_TONE[c.status])} aria-hidden />
-              <span className="min-w-0 break-words">
+              <span className="min-w-0 wrap-break-word">
                 <span className="sr-only">{CHECK_SR[c.status]}: </span>
                 <code className="font-mono text-xs">{c.field}</code> <span className="text-fg-muted">{c.message}</span>
               </span>
@@ -153,7 +153,7 @@ function EditorForm({ mode, initial, sourceName }: { mode: "new" | "edit" | "cus
   return (
     <form onSubmit={submit} noValidate className="flex flex-col gap-6">
       {((submitted && allErrors.length > 0) || (save.error && !(save.error instanceof ApiError && save.error.status === 409))) && (
-        <div ref={summaryRef} tabIndex={-1} className="focus-visible:outline-none">
+        <div ref={summaryRef} tabIndex={-1} className="focus-visible:outline-hidden">
           <Callout tone="danger" title={save.error && !allErrors.length ? "Could not save the skill" : `Fix ${allErrors.length} ${allErrors.length === 1 ? "problem" : "problems"} before saving`}>
             {allErrors.length ? (
               <ul className="list-disc pl-5">{allErrors.map((m) => <li key={m}>{m}</li>)}</ul>
@@ -211,12 +211,12 @@ function EditorForm({ mode, initial, sourceName }: { mode: "new" | "edit" | "cus
             </div>
             {previewMode === "rendered" ? (
               <div tabIndex={0} role="region" aria-label="Instructions preview"
-                className="flex-1 min-h-80 max-h-[36rem] overflow-auto rounded-md border border-border bg-surface-2 px-4 py-2">
+                className="flex-1 min-h-80 max-h-144 overflow-auto rounded-md border border-border bg-surface-2 px-4 py-2">
                 {body.trim() ? <Markdown className={SKILL_PROSE} headingOffset={0}>{preview}</Markdown> : <p className="text-sm text-fg-subtle py-2">Nothing to preview yet.</p>}
               </div>
             ) : (
               <pre tabIndex={0} role="region" aria-label="SKILL.md source preview"
-                className="flex-1 min-h-80 max-h-[36rem] overflow-auto rounded-md border border-border bg-surface-2 px-4 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-words">{skillMd}</pre>
+                className="flex-1 min-h-80 max-h-144 overflow-auto rounded-md border border-border bg-surface-2 px-4 py-2 font-mono text-xs leading-5 whitespace-pre-wrap wrap-break-word">{skillMd}</pre>
             )}
           </section>
         </div>
@@ -251,7 +251,7 @@ function EditorForm({ mode, initial, sourceName }: { mode: "new" | "edit" | "cus
       <details className="rounded-lg border border-border bg-surface">
         <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Generated SKILL.md</summary>
         <pre tabIndex={0} role="region" aria-label="Generated SKILL.md"
-          className="px-4 pb-4 overflow-auto max-h-96 font-mono text-xs leading-5 whitespace-pre-wrap break-words">{skillMd}</pre>
+          className="px-4 pb-4 overflow-auto max-h-96 font-mono text-xs leading-5 whitespace-pre-wrap wrap-break-word">{skillMd}</pre>
       </details>
 
       <div aria-live="polite">

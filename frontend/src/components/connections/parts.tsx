@@ -15,7 +15,7 @@ export function Meta({ label, children, mono }: { label: string; children: React
   return (
     <div className="min-w-0">
       <dt className="text-xs text-fg-subtle">{label}</dt>
-      <dd className={cn("text-sm text-fg break-words", mono && "font-mono text-xs leading-5")}>{children}</dd>
+      <dd className={cn("text-sm text-fg wrap-break-word", mono && "font-mono text-xs leading-5")}>{children}</dd>
     </div>
   );
 }

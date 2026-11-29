@@ -223,7 +223,7 @@ function HealthLine({ p }: { p: ProviderWithHealth }) {
         Checked <time dateTime={p.health_checked_at} title={new Date(p.health_checked_at).toLocaleString()}>{relTime(p.health_checked_at)}</time>
         {p.health_latency_ms != null && <span className="tabular"> · {Math.round(p.health_latency_ms)} ms</span>}
       </p>
-      {bad && p.health_detail && <p className={p.health_status === "rate_limited" ? "text-warning break-words" : "text-danger break-words"}>{p.health_detail}</p>}
+      {bad && p.health_detail && <p className={p.health_status === "rate_limited" ? "text-warning wrap-break-word" : "text-danger wrap-break-word"}>{p.health_detail}</p>}
     </div>
   );
 }
@@ -281,7 +281,7 @@ function ProviderCard({ p, kind, onEdit, onDelete }: { p: ProviderWithHealth; ki
           title={test.data.ok ? `Connected · ${test.data.latencyMs} ms` : `Test failed after ${test.data.latencyMs} ms`}>
           {test.data.model && <span className="font-mono text-xs">{test.data.model}</span>}
           {test.data.text && (
-            <span className="block break-words mt-0.5">
+            <span className="block wrap-break-word mt-0.5">
               {test.data.ok && test.data.source !== "server" ? `“${test.data.text}”` : test.data.text}
             </span>
           )}

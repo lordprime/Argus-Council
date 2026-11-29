@@ -285,7 +285,7 @@ function Composer() {
             <ChevronDown className={cn("ml-auto size-4 shrink-0 text-fg-muted transition-transform duration-fast", settingsOpen && "rotate-180")} aria-hidden />
           </button>
           <div className="flex items-center gap-2 ml-auto">
-            <span className="text-xs text-fg-subtle [@media(pointer:coarse)]:hidden">
+            <span className="text-xs text-fg-subtle pointer-coarse:hidden">
               {topic.trim() ? <><Kbd>⌘</Kbd> <Kbd>↵</Kbd></> : <span id="start-hint">Add a topic to start.</span>}
             </span>
             <SaveTemplateButton getConfig={buildConfig} disabled={!topic.trim()} />
@@ -385,8 +385,8 @@ function Composer() {
                   <p className="text-xs text-fg-subtle -mt-2">
                     Specialist agents outline, chart, draft and review the report in rounds until it passes its quality checks.
                   </p>
-                  <Toggle label="Let me check the outline" checked={checkins} onChange={setCheckins} disabled={autoMode}
-                    hint={autoMode ? "Auto mode approves the outline for you." : "The run pauses once the outline is ready so you can approve it or send it back with notes."} />
+                  <Toggle label="Let me check the outline-solid" checked={checkins} onChange={setCheckins} disabled={autoMode}
+                    hint={autoMode ? "Auto mode approves the outline-solid for you." : "The run pauses once the outline-solid is ready so you can approve it or send it back with notes."} />
                 </div>
               )}
             </div>

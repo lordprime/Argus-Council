@@ -181,7 +181,7 @@ function ToolTable({ data }: { data: InsightsData }) {
   if (!data.tools.length) return <p className="text-sm text-fg-muted">No tool calls in this window.</p>;
   return (
     <div className="-mx-4 overflow-x-auto">
-      <table className="w-full min-w-[44rem] text-sm">
+      <table className="w-full min-w-176 text-sm">
         <caption className="sr-only">Tool reliability, most error-prone first</caption>
         <thead className="text-left text-xs text-fg-subtle">
           <tr className="border-b border-border">
@@ -210,8 +210,8 @@ function ToolTable({ data }: { data: InsightsData }) {
                 <td className="px-2 py-2 text-right tabular">{fmtNum(t.calls)}</td>
                 <td className="whitespace-nowrap px-2 py-2 text-right tabular">{fmtNum(t.avg_ms)} ms</td>
                 <td className="px-2 py-2 text-right tabular">{t.blocked || "—"}</td>
-                <td className="max-w-[22rem] px-4 py-2 text-xs text-fg-muted">
-                  {top ? <span className="line-clamp-2 break-words" title={`${top.count} like this, for example: ${top.error}`}>{top.error} <span className="whitespace-nowrap text-fg-subtle">×{top.count}</span></span> : "—"}
+                <td className="max-w-88 px-4 py-2 text-xs text-fg-muted">
+                  {top ? <span className="line-clamp-2 wrap-break-word" title={`${top.count} like this, for example: ${top.error}`}>{top.error} <span className="whitespace-nowrap text-fg-subtle">×{top.count}</span></span> : "—"}
                 </td>
               </tr>
             );
@@ -310,7 +310,7 @@ function CostliestRuns({ runs, since }: { runs: Run[]; since: number }) {
   if (!top.length) return <p className="text-sm text-fg-muted">No spend in this window.</p>;
   return (
     <div className="-mx-4 overflow-x-auto">
-      <table className="w-full min-w-[40rem] text-sm">
+      <table className="w-full min-w-160 text-sm">
         <caption className="sr-only">The most expensive runs in this window</caption>
         <thead className="text-left text-xs text-fg-subtle">
           <tr className="border-b border-border">

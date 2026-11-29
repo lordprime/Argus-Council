@@ -51,7 +51,7 @@ function SecretReveal({ hook, onDone }: { hook: WebhookWithSecret; onDone: () =>
           className="flex-1 min-w-0 [&_input]:font-mono [&_input]:text-sm" onFocus={(e) => e.currentTarget.select()} />
         <CopyButton text={hook.secret} label="Copy signing secret" />
       </div>
-      <label htmlFor={ackId} className="flex items-start gap-2.5 rounded-md border border-border-strong p-3 cursor-pointer has-[:checked]:border-accent has-[:checked]:bg-accent-subtle">
+      <label htmlFor={ackId} className="flex items-start gap-2.5 rounded-md border border-border-strong p-3 cursor-pointer has-checked:border-accent has-checked:bg-accent-subtle">
         <input id={ackId} type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)}
           className="mt-0.5 size-4 accent-[rgb(var(--accent))]" />
         <span className="text-sm font-medium">
@@ -130,7 +130,7 @@ function CreateForm({ onCreated, onCancel }: { onCreated: (h: WebhookWithSecret)
         ) : (
           <div className="grid gap-2 sm:grid-cols-2">
             {(eventsQ.data ?? []).map((ev) => (
-              <label key={ev} className="flex items-center gap-2 rounded-md border border-border-strong px-3 h-9 cursor-pointer has-[:checked]:border-accent has-[:checked]:bg-accent-subtle">
+              <label key={ev} className="flex items-center gap-2 rounded-md border border-border-strong px-3 h-9 cursor-pointer has-checked:border-accent has-checked:bg-accent-subtle">
                 <input type="checkbox" checked={events.includes(ev)} onChange={(e) => toggle(ev, e.target.checked)}
                   className="size-4 accent-[rgb(var(--accent))]" />
                 <span className="font-mono text-xs">{ev}</span>
@@ -265,7 +265,7 @@ export function DeliveriesDrawer({ hook, onClose }: { hook: Webhook | null; onCl
                               <DeliveryOutcome ok={d.ok} />
                               <span className="tabular text-xs text-fg-muted">{d.status_code != null ? `HTTP ${d.status_code}` : "No response"}</span>
                             </span>
-                            {d.error && <span className="text-xs text-danger break-words">{d.error}</span>}
+                            {d.error && <span className="text-xs text-danger wrap-break-word">{d.error}</span>}
                           </div>
                         </td>
                         <td className={cn("py-2 pr-3 text-right tabular whitespace-nowrap", d.duration_ms == null && "text-fg-subtle")}>

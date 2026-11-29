@@ -193,11 +193,11 @@ export default function RunRoute({ run, onSelect }: RunRouteProps) {
             role="group"
             aria-label={`Route map: ${model.steps} plan steps from start to deliverable, ${pct}% covered`}
             viewBox={`${VB_X} 0 ${VB_W} ${VH}`}
-            className="block h-auto w-full max-h-[32rem]"
+            className="block h-auto w-full max-h-128"
           >
             <g aria-hidden className="fill-none">
               {[0, 1, 2, 3, 4].map((k) => (
-                <path key={k} d={contour(k)} className={cn("stroke-border-strong/50", k === 4 ? "fill-accent/[0.06]" : "fill-none")} strokeWidth={1} />
+                <path key={k} d={contour(k)} className={cn("stroke-border-strong/50", k === 4 ? "fill-accent/6" : "fill-none")} strokeWidth={1} />
               ))}
             </g>
             <g aria-hidden className="fill-none">
@@ -209,7 +209,7 @@ export default function RunRoute({ run, onSelect }: RunRouteProps) {
             </g>
 
             <g aria-hidden data-testid="current-marker">
-              <circle cx={cur.x} cy={cur.y} r={9} className="fill-accent/40 origin-center [transform-box:fill-box] animate-ping motion-reduce:animate-none [[data-motion=reduced]_&]:animate-none" />
+              <circle cx={cur.x} cy={cur.y} r={9} className="fill-accent/40 origin-center transform-fill animate-ping motion-reduce:animate-none in-data-[motion=reduced]:animate-none" />
               <circle cx={cur.x} cy={cur.y} r={5} className="fill-accent stroke-surface" strokeWidth={2} />
             </g>
 
@@ -229,7 +229,7 @@ export default function RunRoute({ run, onSelect }: RunRouteProps) {
                   aria-label={pinLabel(m)}
                   aria-pressed={isSel}
                   data-pin={m.id}
-                  className="group cursor-pointer outline-none"
+                  className="group cursor-pointer outline-hidden"
                   onClick={() => select(m, true)}
                   onKeyDown={(e) => onPinKey(e, m)}
                   onMouseEnter={() => setHot(m.id)}
@@ -272,7 +272,7 @@ export default function RunRoute({ run, onSelect }: RunRouteProps) {
           <ol
             ref={logRef}
             aria-labelledby={`${uid}-log`}
-            className="relative max-h-[32rem] space-y-2 overflow-y-auto pr-1 before:absolute before:bottom-3 before:left-3 before:top-3 before:w-px before:bg-border"
+            className="relative max-h-128 space-y-2 overflow-y-auto pr-1 before:absolute before:bottom-3 before:left-3 before:top-3 before:w-px before:bg-border"
           >
             {model.milestones.map((m) => {
               const Icon = ICONS[m.kind];
@@ -288,7 +288,7 @@ export default function RunRoute({ run, onSelect }: RunRouteProps) {
                     onClick={() => select(m, false)}
                     className={cn(
                       "w-full rounded-lg border bg-surface p-2 text-left transition-colors duration-fast hover:bg-surface-2",
-                      "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring",
+                      "focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring",
                       isSel ? "border-accent" : hot === m.id ? "border-border-strong" : "border-border",
                     )}
                   >

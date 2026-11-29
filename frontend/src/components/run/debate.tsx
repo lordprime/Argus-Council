@@ -199,7 +199,7 @@ function EvidenceList({ evidence }: { evidence: Evidence[] }) {
   return (
     <ul aria-label="Evidence" className="mt-1 flex flex-col gap-0.5 text-xs text-fg-muted">
       {evidence.map((e, i) => (
-        <li key={i} className="break-words">
+        <li key={i} className="wrap-break-word">
           {/^https?:\/\//.test(e.source)
             ? <a href={e.source} target="_blank" rel="noopener noreferrer nofollow" className="text-accent underline break-all">{e.source}</a>
             : <span className="font-mono">{e.source}</span>}
@@ -259,7 +259,7 @@ function ChallengeThread({ c, runId, members, debate, live }: { c: Challenge; ru
         <Badge tone={st.tone}>{st.label}</Badge>
         {c.round != null && <span className="tabular">round {c.round}</span>}
       </p>
-      <p className="mt-0.5 text-sm whitespace-pre-wrap break-words">{c.objection}</p>
+      <p className="mt-0.5 text-sm whitespace-pre-wrap wrap-break-word">{c.objection}</p>
       {c.responses.length > 0 && (
         <ol aria-label="Responses" className="mt-1.5 flex flex-col gap-1.5">
           {c.responses.map((r, i) => (
@@ -270,7 +270,7 @@ function ChallengeThread({ c, runId, members, debate, live }: { c: Challenge; ru
                 <Badge tone={r.stance === "concede" ? "neutral" : r.stance === "revise" ? "info" : "accent"}>{STANCE_LABEL[r.stance] ?? r.stance}</Badge>
                 {r.unsupported && <UnsupportedMarker />}
               </p>
-              <p className="mt-0.5 text-sm whitespace-pre-wrap break-words">{r.argument}</p>
+              <p className="mt-0.5 text-sm whitespace-pre-wrap wrap-break-word">{r.argument}</p>
               <EvidenceList evidence={r.evidence} />
             </li>
           ))}
@@ -305,7 +305,7 @@ function ClaimCard({ claim, runId, members, debate, live }: { claim: Claim; runI
         {claim.confidence != null && <span className="tabular">confidence {Math.round(claim.confidence * (claim.confidence <= 1 ? 100 : 1))}%</span>}
         {threads.length > 0 && <span className="ml-auto">{threads.length} challenge{threads.length === 1 ? "" : "s"}</span>}
       </div>
-      <p className="mt-1 text-sm whitespace-pre-wrap break-words">{claim.statement}</p>
+      <p className="mt-1 text-sm whitespace-pre-wrap wrap-break-word">{claim.statement}</p>
       <EvidenceList evidence={claim.evidence} />
       {live && <div className="mt-1"><MessageMember runId={runId} member={author} about={`About claim #${claim.n}`} /></div>}
       {threads.length > 0 && (
@@ -383,7 +383,7 @@ function PositionsMatrix({ debate, members }: { debate: DebateState; members: Me
             <li key={p.memberId}>
               <MemberLabel id={p.memberId} members={members} debate={debate} />
               <span className="text-fg-subtle text-xs"> · round {p.round}</span>
-              <p className="whitespace-pre-wrap break-words">{p.conclusion}</p>
+              <p className="whitespace-pre-wrap wrap-break-word">{p.conclusion}</p>
             </li>
           ))}
         </ul>

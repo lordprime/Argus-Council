@@ -150,7 +150,7 @@ export const MapNode = memo(function MapNode(props: Props) {
             tabIndex: 0,
             "aria-label": describeNode({ node, cost, ledger, sub }),
             "aria-current": selected ? ("true" as const) : undefined,
-            className: "cursor-pointer outline-none",
+            className: "cursor-pointer outline-hidden",
             onClick: () => onActivate(node.id),
             onKeyDown: onKey,
             onFocus: () => onFocusChange(node.id),

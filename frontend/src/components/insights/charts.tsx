@@ -82,7 +82,7 @@ function Explorer({ label, n, i, valueText, onKeyDown, onFocus, onBlur, onPointe
     <div role="slider" tabIndex={n ? 0 : -1} aria-label={label} aria-valuemin={0} aria-valuemax={Math.max(0, n - 1)}
       aria-valuenow={i ?? 0} aria-valuetext={valueText}
       onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur} onPointerMove={onPointerMove} onPointerLeave={onPointerLeave}
-      className="absolute inset-0 rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2" />
+      className="absolute inset-0 rounded-md focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2" />
   );
 }
 

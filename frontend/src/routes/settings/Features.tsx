@@ -57,7 +57,7 @@ function FeatureSwitch({ f }: { f: FeatureOut }) {
       <div className="flex items-start gap-3">
         <button id={id} type="button" role="switch" aria-checked={f.enabled} disabled={set.isPending}
           aria-invalid={error ? true : undefined} aria-describedby={describedBy} onClick={() => toggle(!f.enabled)}
-          className={cn(switchHit, "-my-0.5 [@media(pointer:coarse)]:-my-3")}>
+          className={cn(switchHit, "-my-0.5 pointer-coarse:-my-3")}>
           <SwitchTrack checked={f.enabled} />
         </button>
         <div className="text-sm min-w-0">

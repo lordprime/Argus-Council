@@ -81,7 +81,7 @@ export function UploadZone({ kbId }: { kbId: string }) {
                 <progress className="mt-1.5 w-full h-1.5 accent-accent" max={100} value={i.progress}
                   aria-label={`Uploading ${i.name}`} />
               )}
-              {i.status === "error" && i.message && <p role="alert" className="mt-1 text-xs text-danger break-words">{i.message}</p>}
+              {i.status === "error" && i.message && <p role="alert" className="mt-1 text-xs text-danger wrap-break-word">{i.message}</p>}
             </li>
           ))}
         </ul>

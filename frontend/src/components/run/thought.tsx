@@ -34,7 +34,7 @@ function Clamp({ text, lines = 3, className }: { text: string; lines?: 2 | 3; cl
   const long = text.length > (lines === 2 ? 140 : 220) || text.split("\n").length > lines;
   return (
     <div className={className}>
-      <p id={id} className={cn("whitespace-pre-wrap break-words", long && !open && (lines === 2 ? "line-clamp-2" : "line-clamp-3"))}>{text}</p>
+      <p id={id} className={cn("whitespace-pre-wrap wrap-break-word", long && !open && (lines === 2 ? "line-clamp-2" : "line-clamp-3"))}>{text}</p>
       {long && (
         <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}
           className={cn("min-h-6 text-xs font-medium text-accent hover:underline underline-offset-2", touchTarget)}>
@@ -86,7 +86,7 @@ function Evidence({ items }: { items: unknown }) {
         return (
           <li key={i} className="flex items-start gap-1 min-w-0">
             <Link2 className="size-3 mt-0.5 shrink-0 text-fg-subtle" aria-hidden />
-            <span className="min-w-0 break-words">
+            <span className="min-w-0 wrap-break-word">
               {href ? <ExternalLink href={href}>{e.source}</ExternalLink> : e.source && <span className="font-mono">{e.source}</span>}
               {e.quote && <q className="ml-1 text-fg-muted italic">{e.quote}</q>}
             </span>
@@ -442,7 +442,7 @@ export function JsonBlock({ part, members = [] }: { part: JsonPart; members?: Me
       <div className="px-2.5 py-2">
         {raw ? (
           <pre tabIndex={0} role="region" aria-label="Raw JSON"
-            className="max-h-96 overflow-auto font-mono text-xs leading-5 text-fg whitespace-pre-wrap break-words">{part.raw}</pre>
+            className="max-h-96 overflow-auto font-mono text-xs leading-5 text-fg whitespace-pre-wrap wrap-break-word">{part.raw}</pre>
         ) : <View kind={kind} v={part.value} members={members} />}
       </div>
     </div>

@@ -100,7 +100,7 @@ export function KnowledgePicker({ bases, value, onChange, legend = "Knowledge", 
             const fixed = disabledIds.includes(kb.id);
             return (
               <li key={kb.id}>
-                <label className="flex items-start gap-2 rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-2 has-[:checked]:border-accent has-[:checked]:bg-accent-subtle">
+                <label className="flex items-start gap-2 rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-2 has-checked:border-accent has-checked:bg-accent-subtle">
                   <input type="checkbox" className="size-4 mt-0.5 accent-[rgb(var(--accent))]" checked={fixed || value.includes(kb.id)} disabled={fixed}
                     onChange={(e) => toggle(kb.id, e.target.checked)} />
                   <span className="min-w-0">

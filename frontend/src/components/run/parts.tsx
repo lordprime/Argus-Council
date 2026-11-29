@@ -77,7 +77,7 @@ function Meter({ label, noun, used, cap, fmt }: { label: string; noun: string; u
       <span className="w-12 shrink-0 text-xs text-fg-subtle">{label}</span>
       <div role="meter" aria-label={`${noun[0]!.toUpperCase()}${noun.slice(1)} budget`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}
         aria-valuetext={cap ? `${pct} percent of ${noun} budget, ${fmt(used)} of ${fmt(cap)}` : `${fmt(used)} used, no ${noun} cap`}
-        className="h-1 w-20 sm:w-[7.5rem] shrink-0 rounded-full bg-surface-3 overflow-hidden">
+        className="h-1 w-20 sm:w-30 shrink-0 rounded-full bg-surface-3 overflow-hidden">
         <div className={cn("h-full", tone)} style={{ width: `${pct}%` }} />
       </div>
       <span className={cn("inline-flex items-center gap-1 whitespace-nowrap", pct >= 90 ? "text-danger" : pct >= 70 ? "text-warning" : "text-fg-muted")}>
@@ -234,11 +234,11 @@ function ViolationRow({ d }: { d: Record<string, any> }) { // eslint-disable-lin
       </summary>
       <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 pl-6 text-xs">
         {details.map(([k, v]) => (
-          <div key={k} className="contents"><dt className="text-fg-subtle">{k}</dt><dd className="min-w-0 break-words">{v}</dd></div>
+          <div key={k} className="contents"><dt className="text-fg-subtle">{k}</dt><dd className="min-w-0 wrap-break-word">{v}</dd></div>
         ))}
       </dl>
       {d.excerpt && (
-        <blockquote className="mt-2 ml-6 border-l-2 border-border-strong pl-2 text-xs text-fg-muted break-words">{d.excerpt}</blockquote>
+        <blockquote className="mt-2 ml-6 border-l-2 border-border-strong pl-2 text-xs text-fg-muted wrap-break-word">{d.excerpt}</blockquote>
       )}
     </details>
     </div>
@@ -276,7 +276,7 @@ function SkillRow({ runId, type, d }: { runId?: string; type: string; d: SkillLo
       {open && saved && (err ? <p role="alert" className="text-xs text-danger mt-1">{errorMessage(err)}</p>
         : content == null ? <p className="text-xs text-fg-subtle mt-1">Loading</p>
         : <pre tabIndex={0} role="region" aria-label={`Content of ${d.name}`}
-            className="font-mono text-xs whitespace-pre-wrap break-words max-h-80 overflow-auto bg-surface-2 rounded-md p-2 mt-1">{content}</pre>)}
+            className="font-mono text-xs whitespace-pre-wrap wrap-break-word max-h-80 overflow-auto bg-surface-2 rounded-md p-2 mt-1">{content}</pre>)}
     </Row>
   );
 }
@@ -415,7 +415,7 @@ export function ThoughtCard({ runId, t, live, selected, onSelect }: {
   const long = !vote && !json && (t.text.length > 400 || t.text.split("\n").length > 4);
   const reasoning = showReasoning && t.reasoning ? t.reasoning : "";
   return (
-    <div className={cn("rounded-lg border bg-surface border-l-[3px] p-3", selected ? "outline outline-2 outline-accent" : "",
+    <div className={cn("rounded-lg border bg-surface border-l-[3px] p-3", selected ? "outline-solid outline-2 outline-accent" : "",
       held ? "border-warning" : "border-border", s.border)}>
       <div className="flex items-center gap-2">
         <RoleAvatar role={t.actor.role} overseer={t.actor.overseer} />
@@ -821,7 +821,7 @@ export function InterventionBar({ runId, members, disabled, status, followUp }: 
         <Popover.Root>
           <Popover.Trigger asChild>
             {/* Visible text (the target) starts the name, then what the button does. */}
-            <Button type="button" className="shrink-0 max-w-[8rem]"
+            <Button type="button" className="shrink-0 max-w-32"
               aria-label={`${targetName}, ${kind === "message" ? "message" : "standing order"}: change recipient or type`}>
               <AtSign className="size-4 shrink-0" aria-hidden />
               <span className="truncate">{targetName}</span>

@@ -194,7 +194,7 @@ function McpDialog({ open, onOpenChange, existing, stdioAllowed, stdioDisabledNo
 
         <section aria-labelledby="mcp-dialog-tools" className="flex flex-col gap-2 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 id="mcp-dialog-tools" ref={toolsHeadingRef} tabIndex={-1} className="text-sm font-medium outline-none">
+            <h3 id="mcp-dialog-tools" ref={toolsHeadingRef} tabIndex={-1} className="text-sm font-medium outline-hidden">
               Tools {server && <span className="text-fg-subtle font-normal">({tools.length})</span>}
             </h3>
             {server && (

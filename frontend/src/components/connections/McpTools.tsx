@@ -44,7 +44,7 @@ export function ToolTable({ server, tools, settings, onChange }: {
         <caption className="sr-only">
           Tools discovered on {server}. {blocked ? "The server is blocked, so none are attached to runs." : ""}
         </caption>
-        <thead className="bg-surface-2 text-left text-xs text-fg-subtle sticky top-0 z-[1]">
+        <thead className="bg-surface-2 text-left text-xs text-fg-subtle sticky top-0 z-1">
           <tr>
             <th scope="col" className="px-2 sm:px-3 py-1.5 font-medium">Tool</th>
             <th scope="col" className="hidden sm:table-cell px-3 py-1.5 font-medium">Description</th>
@@ -62,9 +62,9 @@ export function ToolTable({ server, tools, settings, onChange }: {
               <tr key={t.name} className={cn(!allowed && "text-fg-subtle")}>
                 <td className="px-2 sm:px-3 py-1.5 align-top min-w-0">
                   <span className="font-mono text-xs break-all">{t.name}</span>
-                  {t.description && <span aria-hidden className="sm:hidden block text-xs text-fg-muted break-words">{t.description}</span>}
+                  {t.description && <span aria-hidden className="sm:hidden block text-xs text-fg-muted wrap-break-word">{t.description}</span>}
                 </td>
-                <td className="hidden sm:table-cell px-3 py-1.5 text-fg-muted align-top break-words">{t.description || "—"}</td>
+                <td className="hidden sm:table-cell px-3 py-1.5 text-fg-muted align-top wrap-break-word">{t.description || "—"}</td>
                 <td className="px-2 sm:px-3 py-1.5 align-top">
                   {onChange ? (
                     <input type="checkbox" checked={allowed} aria-label={`Allow ${t.name}`}

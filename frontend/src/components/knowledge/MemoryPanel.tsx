@@ -43,7 +43,7 @@ export function MemoryPanel() {
                       <span>· {relTime(m.updated_at)}</span>
                       {m.tags.map((t) => <Badge key={t}>{t}</Badge>)}
                     </div>
-                    <p className="mt-1 text-sm whitespace-pre-wrap break-words">{m.text}</p>
+                    <p className="mt-1 text-sm whitespace-pre-wrap wrap-break-word">{m.text}</p>
                   </div>
                   <IconButton label={`Delete memory ${m.key || m.text.slice(0, 30)}`} icon={Trash2} variant="danger-ghost" onClick={() => setTarget(m)} />
                 </div>

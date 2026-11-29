@@ -43,7 +43,7 @@ export function TrustControl({ value, onChange }: { value: McpTrust; onChange: (
           return (
             <label key={t}
               className={cn("relative inline-flex items-center justify-center gap-1.5 rounded-md px-2 h-8 text-sm cursor-pointer transition-colors duration-fast",
-                "has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent",
+                "has-focus-visible:outline-solid has-focus-visible:outline-2 has-focus-visible:outline-accent",
                 on ? "bg-surface text-fg shadow-1 font-medium" : "text-fg-muted hover:text-fg")}>
               <input type="radio" name={`${id}-trust`} value={t} checked={on} onChange={() => onChange(t)}
                 aria-describedby={`${id}-${t}`} className="sr-only" />

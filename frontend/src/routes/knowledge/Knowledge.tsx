@@ -55,10 +55,10 @@ function KnowledgeBasePane({ kb, onDeleted }: { kb: KnowledgeBase; onDeleted: ()
     <Card className="p-4 space-y-5 min-w-0" aria-labelledby={`kb-title-${kb.id}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 id={`kb-title-${kb.id}`} className="text-lg break-words flex flex-wrap items-center gap-2">
+          <h2 id={`kb-title-${kb.id}`} className="text-lg wrap-break-word flex flex-wrap items-center gap-2">
             {kb.name}{library && <Badge tone="info"><Globe className="size-3" aria-hidden />Auto-captured</Badge>}
           </h2>
-          {kb.description && <p className="text-sm text-fg-muted mt-0.5 break-words">{kb.description}</p>}
+          {kb.description && <p className="text-sm text-fg-muted mt-0.5 wrap-break-word">{kb.description}</p>}
           <p className="text-xs text-fg-subtle mt-1">
             {kb.document_count} document{kb.document_count === 1 ? "" : "s"} · {kb.chunk_count} / {kb.max_chunks} chunks ({pct}%)
           </p>

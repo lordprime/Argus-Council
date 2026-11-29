@@ -37,7 +37,7 @@ function DiffView({ name, n, current }: { name: string; n: number; current: { sk
         <p className="text-sm text-fg-subtle">Identical to the current skill.</p>
       ) : (
         <pre tabIndex={0} role="region" aria-label={`Diff of version ${n} against current`}
-          className="max-h-96 overflow-auto rounded-md border border-border bg-surface-2 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-words">
+          className="max-h-96 overflow-auto rounded-md border border-border bg-surface-2 py-2 font-mono text-xs leading-5 whitespace-pre-wrap wrap-break-word">
           {ops.map((o, i) => (
             <div key={i} className={cn("px-3", ROW[o.kind])}>
               <span aria-hidden className="select-none inline-block w-3">{MARK[o.kind]}</span>
@@ -101,7 +101,7 @@ export function VersionHistory({ name, current, onRestored }: {
                     {v.version && <span className="font-mono text-xs text-fg-subtle">{v.version}</span>}
                     {isCurrent && <Badge tone="success">Current</Badge>}
                   </div>
-                  <p className="text-xs text-fg-muted break-words">
+                  <p className="text-xs text-fg-muted wrap-break-word">
                     {v.note || "saved"} · <time dateTime={v.created_at} title={new Date(v.created_at).toLocaleString()}>{relTime(v.created_at)}</time>
                     {v.author && <> · <span className="break-all">{v.author}</span></>}
                   </p>

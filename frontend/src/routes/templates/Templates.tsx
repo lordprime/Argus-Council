@@ -69,7 +69,7 @@ function TemplateCard({ t, onRun, onEdit }: { t: RunTemplate; onRun: () => void;
           <IconButton label={`Edit ${t.name}`} icon={Pencil} onClick={onEdit} />
           <IconButton label={`Delete ${t.name}`} icon={Trash2} variant="danger-ghost" loading={del.isPending} onClick={remove} />
         </div>
-        <p className="text-sm font-mono break-words bg-surface-2 rounded-md px-2 py-1.5">{t.topic}</p>
+        <p className="text-sm font-mono wrap-break-word bg-surface-2 rounded-md px-2 py-1.5">{t.topic}</p>
         <div className="flex flex-wrap items-center gap-1.5">
           <ModeLabel mode={t.mode} variant="badge" />
           {t.council_id ? <Badge tone="info">Saved council</Badge> : <Badge>{t.provider} · {t.model}</Badge>}

@@ -78,7 +78,7 @@ export function RoleAvatar({ role, overseer, size = 24, label, onTint }: { role?
       role="img"
       aria-label={label ?? `${role ?? "agent"}${overseer ? " (overseer)" : ""}`}
       className={cn("inline-flex items-center justify-center rounded-full shrink-0", onTint ? cn("bg-surface", s.fg) : cn(s.bg, s.fg),
-        overseer && "outline outline-[1.5px] outline-dashed outline-offset-1 outline-current")}
+        overseer && "outline-solid outline-[1.5px] outline-dashed outline-offset-1 outline-current")}
       style={{ width: size, height: size }}
     >
       <s.icon style={{ width: size * 0.58, height: size * 0.58 }} aria-hidden />
