@@ -12,6 +12,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7A2048" alt="MIT License"></a>
 </p>
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/lordprime-argus-council-1mzi1w?v=b2607222a530a0193815e74e9370d227)](https://m8ven.ai/mcp/lordprime-argus-council-1mzi1w?s=readme)
+
+
 <p align="center"><b>A council of LLM agents that plans, debates, votes, and delivers, with you in the loop.</b></p>
 
 Argus Council is a self-hosted platform for autonomous, guarded multi-agent work in **research**,
