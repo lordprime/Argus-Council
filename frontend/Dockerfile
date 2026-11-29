@@ -9,7 +9,9 @@ RUN --mount=type=secret,id=extra_ca,required=false --mount=type=cache,target=/ro
 COPY . .
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:stable-alpine AS runtime
+# Mainline, not stable: nginx.org recommends mainline, and its fixes land there first (stable-alpine
+# was still on 1.30.6, with open CRITICAL CVEs, when 1.31.7 already had the fixes).
+FROM nginxinc/nginx-unprivileged:mainline-alpine AS runtime
 LABEL org.opencontainers.image.title="argus-council-web" \
       org.opencontainers.image.source="https://github.com/lordprime/Argus-Council" \
       org.opencontainers.image.licenses="MIT"

@@ -33,9 +33,13 @@ ENV PATH="/opt/venv/bin:$PATH" \
     ARGUS_LOG_JSON=true \
     FORWARDED_ALLOW_IPS=127.0.0.1
 
-# No package-manager steps: the slim base is rebuilt upstream for CVEs; PID 1 init comes from
-# the runtime (`init: true` in compose).
-RUN groupadd --system --gid 10001 argus \
+# Upstream rebuilds the slim base for CVEs, but often days after Debian ships the fix, so pull in
+# pending security updates here (the web image does the same with `apk upgrade`). Nothing new is
+# installed. PID 1 init comes from the runtime (`init: true` in compose).
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 argus \
  && useradd --system --uid 10001 --gid argus --home-dir /app --shell /usr/sbin/nologin argus
 
 WORKDIR /app
