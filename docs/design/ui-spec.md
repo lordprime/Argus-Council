@@ -31,7 +31,7 @@ exist yet is listed in §6 (contracts) so the backend can build toward it.
 | Routing | **React Router 6.x** (data router: `createBrowserRouter`, lazy route modules) | Well known. Loaders handle auth redirects. Each route is code-split. |
 | Server state | **TanStack Query v5** | Caching, retries, optimistic updates for council and seat edits. Query keys are in §6.4. |
 | Live/client state | **Zustand 4** (one store per open run, plus a small UI store) | High-frequency stream updates need selector-level subscriptions. Context would re-render everything. |
-| Styling | **Tailwind CSS 3.4**, with design tokens as CSS custom properties (§7) mapped into `tailwind.config.ts` | Tokens give one source of truth for light and dark. Tailwind gives speed and consistency. |
+| Styling | **Tailwind CSS 4**, with design tokens as CSS custom properties (§7) mapped into the `@theme` blocks of `src/styles/index.css` | Tokens give one source of truth for light and dark. Tailwind gives speed and consistency. |
 | Primitives | **Radix UI** (`dialog`, `dropdown-menu`, `popover`, `tooltip`, `tabs`, `toggle-group`, `select`, `slider`, `switch`, `scroll-area`, `toast`, `collapsible`) | Accessible headless behavior: focus management, ARIA, keyboard. We own every pixel. |
 | Component pattern | shadcn/ui-style source components in `src/components/ui/*` | No library lock-in. Easy to audit. |
 | Icons | `lucide-react` | Tree-shakable and consistent. |

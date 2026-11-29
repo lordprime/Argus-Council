@@ -15,8 +15,12 @@ text. Every thought passes a *thought bus* before it is acted on: guardrails and
 can annotate, hold or block it, risky tool calls wait for a human, and you can intercept and
 correct any agent, or the whole council, at any moment.
 
-!!! tip "Current version: 0.1.4"
-    **0.1.4** gives agents a [live, read-only browser](configuration.md#live-browser) behind an
+!!! tip "Current version: 0.1.5"
+    **0.1.5** is a maintenance and security release: the API and web images pick up security
+    fixes, the web UI moves to Tailwind CSS 4 and TypeScript 7 with no visible change, and the
+    dependencies are brought up to date.
+
+    **0.1.4** gave agents a [live, read-only browser](configuration.md#live-browser) behind an
     egress proxy, and you can watch each agent's browser in the run view. Skills a task calls for
     are [loaded automatically](run-views.md#the-skills-view) and every use is traced. You sign
     [CLI agents](cli-agents.md) in from the app, with six more CLIs, and turn optional features on

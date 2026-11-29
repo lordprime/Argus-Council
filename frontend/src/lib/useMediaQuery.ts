@@ -21,7 +21,7 @@ export function useMediaQuery(q: string): boolean {
   return useSyncExternalStore(subscribe, () => query(q)?.matches ?? false, () => false);
 }
 
-/** Tailwind's default breakpoints (tailwind.config.ts keeps them): sm 640, md 768, lg 1024, xl 1280. */
+/** Tailwind's default breakpoints (the @theme in styles/index.css keeps them): sm 640, md 768, lg 1024, xl 1280. */
 export const BREAKPOINT = {
   sm: "(min-width: 640px)",
   md: "(min-width: 768px)",

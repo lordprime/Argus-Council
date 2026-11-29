@@ -8,6 +8,59 @@ All notable changes to this project are documented here. The format follows
 (`overrides/main.html`), the tip on the docs home page (`docs/index.md`) and the `copyright` line in
 `mkdocs.yml`, and runs `scripts/gen-openapi.sh`.
 
+## [0.1.5] - 2026-11-29
+
+A maintenance and security release: the API and web images pick up security fixes, the web UI moves
+to Tailwind CSS 4 and TypeScript 7, and the dependencies are brought up to date. Nothing changes in
+how Argus looks or behaves.
+
+### Security
+
+- The API image now installs pending Debian security updates when it is built, instead of waiting
+  for the upstream `python:3.12-slim-bookworm` image to be rebuilt. This fixes CVE-2025-6020
+  (linux-pam) and CVE-2026-124851 (zstd), which failed the CI image scan.
+- The web image is built on `nginx-unprivileged:mainline-alpine` (nginx 1.31.7) instead of
+  `stable-alpine`. The stable image was still on nginx 1.30.6, with CVE-2026-113425,
+  CVE-2026-121810, CVE-2026-123007 and CVE-2026-123633 (critical) and CVE-2026-118899 and
+  CVE-2026-123634 (high) open.
+- Backend: dnspython 2.9.2 (CVE-2026-128089, excessive memory and CPU on crafted WKS records),
+  soupsieve 4.0 (CVE-2026-126190, polynomial-time descendant-combinator matching) and
+  opentelemetry-api 1.45.2 (CVE-2026-126360, quadratic-time `traceparent` parsing).
+- Known and not fixed here: Mistral Vibe's own environment in the runner image
+  (`backend/docker/runner/vibe-requirements.txt`) still has soupsieve 2.9.2 and
+  opentelemetry-api 1.45.1, because `mistral-vibe` 3.1.0 pins them exactly. Vibe 3.1.5 moves to
+  soupsieve 4.0, but it changes how approvals and sessions work, so the runner's lockdown has to be
+  checked again before upgrading. Vibe is off unless an operator allows it, and all of its tools
+  are denied.
+
+### Changed
+
+- **Tailwind CSS 4** (was 3.4). The theme moved out of `frontend/tailwind.config.ts`, which is gone,
+  into the `@theme` blocks at the top of `frontend/src/styles/index.css`. PostCSS now uses
+  `@tailwindcss/postcss`, and `autoprefixer` is removed because Tailwind 4 adds vendor prefixes
+  itself. Classes use their v4 names, for example `wrap-break-word` for `break-words`,
+  `outline-hidden` for `outline-none` and `pointer-coarse:` for `[@media(pointer:coarse)]:`.
+  Colours, fonts, shadows and durations are `@theme inline`, so utilities still read the tokens in
+  `tokens.css` directly and follow `data-theme` and `data-palette`. Three v3 defaults are kept so
+  the UI looks the same: the border colour, the placeholder colour and the pointer cursor on buttons.
+- **TypeScript 7** (was 5.9). `tsc`, which runs the type check and the build, is now the native
+  TypeScript 7.0 compiler. typescript-eslint cannot load TypeScript 7 yet, so `frontend/package.json`
+  follows the side-by-side setup from the TypeScript 7 release notes: `@typescript/native` is an
+  alias for `typescript@7.0.2` and provides `tsc`, and `typescript` is an alias for
+  `@typescript/typescript6` so ESLint keeps working. `baseUrl` is dropped from `tsconfig.json`
+  (TypeScript 7 removed it); the `@/*` path is now relative.
+- The ACP client used for Kiro CLI reports the app's own version (`argus.__version__`) instead of a
+  hard-coded one.
+- Backend dependencies: fastapi 0.165.0, anthropic 2.12.0, playwright 1.65.2 (it no longer pulls in
+  `pyee`), pypdf 7.0.0, pydantic-settings 2.16.3, PyYAML 6.0.4, python-multipart 0.0.34, markdown-it-py 4.3.0 and
+  websockets 17.4. Development: pytest 9.2.0, pytest-asyncio 1.5.0, ruff 0.17.6 and mypy 2.4.1.
+- Frontend dependencies: jsdom 31.0.0, vite 8.3.8, vitest 5.1.1, `@vitejs/plugin-react` 6.3.0,
+  `@tanstack/react-query` 5.108.2, lucide-react 1.77.0, zustand 5.1.0, playwright 1.65.1,
+  typescript-eslint 8.73.0, axe-core 4.14.1, postcss 8.5.33, `@testing-library/user-event` 14.6.13
+  and `@types/node` 26.6.6.
+- CI: `astral-sh/setup-uv` 10.4.0 and `github/codeql-action` 4.39.4. The test site in the browser
+  integration test (`deploy/docker-compose.browser-test.yml`) runs on Python 3.15.
+
 ## [0.1.4] - 2026-11-10
 
 ### Added
@@ -561,6 +614,7 @@ All notable changes to this project are documented here. The format follows
 - `notes_write` (and other list arguments) accept a comma-separated or JSON-encoded string, which
   models often send, instead of failing with "Input should be a valid list".
 
+[0.1.5]: https://github.com/lordprime/Argus-Council/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/lordprime/Argus-Council/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/lordprime/Argus-Council/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/lordprime/Argus-Council/compare/v0.1.0...v0.1.2

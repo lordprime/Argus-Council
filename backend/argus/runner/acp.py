@@ -43,8 +43,10 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+from argus import __version__
+
 PROTOCOL_VERSION = 1
-CLIENT_INFO = {"name": "argus-council", "title": "Argus Council", "version": "0.1.4"}
+CLIENT_INFO = {"name": "argus-council", "title": "Argus Council", "version": __version__}
 CLIENT_CAPABILITIES: dict[str, Any] = {
     "fs": {"readTextFile": False, "writeTextFile": False},
     "terminal": False,
