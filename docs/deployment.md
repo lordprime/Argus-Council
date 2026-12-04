@@ -218,6 +218,60 @@ so a rebuild never overwrites the image a rollback would return to. The newest t
 are kept, plus any tag still in use. `update.sh`, `backup.sh` and `restore.sh` take a lock, so
 they never run at the same time.
 
+### Upgrading PostgreSQL
+
+A new major version of PostgreSQL cannot start on data written by an older one. When the compose
+file's `postgres` image is newer than the data in the `pgdata` volume, `update.sh` (and `deploy.sh`
+over an existing volume) moves the database across before migrating:
+
+1. A temporary server of the old version starts on the volume, without a network, and takes a
+   `pg_dump` into `backups/` with a `.sha256` file, read back completely like any backup.
+2. The old cluster is moved to `pg<old>-retired-<time>` inside the volume. It is kept, not deleted,
+   and the new image no longer looks there.
+3. The new version initialises the volume and the dump is restored into it in one transaction.
+
+A failure before step 2 leaves the old data untouched. If the run stops after step 2, the volume
+records the dump in progress, and the next `update.sh` restores it, unless a restore already went
+through. Going back to an older major version is refused. A rollback after the upgrade keeps the
+new PostgreSQL version and only puts the schema back. Once the new version has run for a while,
+you can delete the retired cluster to free the space:
+
+```bash
+docker run --rm --user 70:70 -v argus_pgdata:/v postgres:19-alpine sh -c 'ls -d /v/pg*-retired*'
+docker run --rm --user 70:70 -v argus_pgdata:/v postgres:19-alpine rm -rf /v/pg17-retired-<time>
+```
+
+**0.1.6 moves from PostgreSQL 17 to 19.** From PostgreSQL 18, the image keeps its data in
+`/var/lib/postgresql/<major>/docker`, so `pgdata` is now mounted at `/var/lib/postgresql` (it was
+`/var/lib/postgresql/data`). Update the checkout first and then run the new script: an
+`update.sh` started from 0.1.5 keeps running its own copy after `git pull`, and that copy knows
+nothing of the upgrade.
+
+```bash
+git pull --ff-only
+./scripts/update.sh --no-pull
+```
+
+If you already ran `./scripts/update.sh` from 0.1.5, PostgreSQL 19 refuses to start on the 17
+data and the update fails. Your data is untouched; run `./scripts/update.sh --no-pull` and it
+completes the upgrade.
+
+Without the scripts (only the released compose file and `.env`), do the same steps by hand while
+0.1.5 still runs:
+
+```bash
+dc() { docker compose -f docker-compose.yml --env-file .env "$@"; }
+dc exec -T postgres pg_dump -U argus -d argus -Fc >argus-pg17.dump  # 1. dump with the 17 server
+dc down                                                               # stop the stack, keep volumes
+docker run --rm --user 70:70 -v argus_pgdata:/v postgres:19-alpine sh -c 'cd /v && mkdir pg17-retired &&
+  for f in * .[!.]*; do if [ -e "$f" ] && [ "$f" != pg17-retired ]; then mv "$f" pg17-retired/; fi; done'
+# 2. switch to the 0.1.6 docker-compose.yml, then let 19 initialise the volume (3.):
+dc up -d postgres
+until dc exec -T postgres pg_isready -h 127.0.0.1 -U argus -d argus; do sleep 2; done
+dc exec -T postgres pg_restore -U argus -d argus --no-owner <argus-pg17.dump
+dc up -d                                                              # the API migrates and starts
+```
+
 ## Back up and restore
 
 ```bash

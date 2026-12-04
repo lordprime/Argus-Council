@@ -139,6 +139,8 @@ else
   else
     version="${ARGUS_VERSION:-$(current_version)}"
   fi
+  # A volume left by an older install may hold data on an older PostgreSQL major version.
+  upgrade_db_major || die "could not move the database to the new PostgreSQL version; nothing was started"
   migrate_db "$version" || die "database migrations failed; nothing was started (see the logs above)"
   log "starting the stack (version $version)"
   ARGUS_VERSION="$version" dc up -d --no-build --remove-orphans

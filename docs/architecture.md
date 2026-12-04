@@ -25,7 +25,7 @@ flowchart TB
     end
 
     subgraph backend [backend network, internal]
-        pg[(PostgreSQL 17<br/>state, event log, ledger)]
+        pg[(PostgreSQL 19<br/>state, event log, ledger)]
         redis[(Redis 7<br/>cache, rate limits,<br/>pub/sub fan-out)]
     end
 
@@ -56,7 +56,7 @@ flowchart TB
 | `sandbox` | `argus-council/api` | sandbox (internal) | `uvicorn argus.sandbox.server:app`; tmpfs work area, CPU, memory and pid limits |
 | `browser` | `argus-council/browser` (released: `ghcr.io/lordprime/argus-council/browser`) | browser (internal) | Opt-in (compose profile `browser`). Chrome for Testing driven by agent-browser, behind `argus.browser.server` on a Unix socket shared with the API; amd64 only; read-only root filesystem, tmpfs for Chrome profiles |
 | `egress` | `argus-council/api` | browser (internal), browser_egress | Opt-in (profile `browser`). `python -m argus.egress.proxy`, the browser's only way out; refuses private, loopback, link-local and reserved addresses, and ports other than 80 and 443 |
-| `postgres` | `postgres:17-alpine` | backend (internal) | Database volume `pgdata` |
+| `postgres` | `postgres:19-alpine` | backend (internal) | Database volume `pgdata`, mounted at `/var/lib/postgresql` |
 | `redis` | `redis:7-alpine` | backend (internal) | Password, LRU eviction, append-only file, `FLUSHALL` and `CONFIG` disabled |
 
 The browser reaches the internet only through `egress`; the `browser` network is `internal: true`
@@ -71,7 +71,7 @@ log rotation; `api`, `web` and `sandbox` also have read-only root filesystems. T
 | Layer | Implementation |
 | --- | --- |
 | API | FastAPI, Pydantic v2, async SQLAlchemy 2, Alembic migrations |
-| Database | PostgreSQL 17 (SQLite for local development and tests) |
+| Database | PostgreSQL 19 (SQLite for local development and tests) |
 | Cache | Redis 7 (JSON cache, request coalescing, rate limiting, event fan-out); in-memory fallback |
 | Auth | Argon2id passwords, short-lived JWT access tokens, rotating single-use refresh tokens, scoped API keys, roles (admin, member, viewer) |
 | Web UI | React, TypeScript, Vite, Tailwind; served by the web container on the same origin as the API |

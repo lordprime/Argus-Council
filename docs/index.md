@@ -16,9 +16,11 @@ can annotate, hold or block it, risky tool calls wait for a human, and you can i
 correct any agent, or the whole council, at any moment.
 
 !!! tip "Current version: 0.1.6"
-    **0.1.6** fixes the run page crashing when a council's co-signing ends with an amendment, which
-    now shows as the passage struck through and its replacement. React Router moves to 8 to close
-    two high-severity advisories, and the dependencies are brought up to date.
+    **0.1.6** moves the database to PostgreSQL 19; `update.sh` carries existing data across (see
+    [Upgrading PostgreSQL](deployment.md#upgrading-postgresql) before you update). It also fixes
+    the run page crashing when a council's co-signing ends with an amendment, which now shows as
+    the passage struck through and its replacement, and moves React Router to 8 to close two
+    high-severity advisories.
 
     **0.1.5** was a maintenance and security release: the API and web images picked up security
     fixes, the web UI moved to Tailwind CSS 4 and TypeScript 7 with no visible change, and the

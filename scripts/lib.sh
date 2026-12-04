@@ -317,6 +317,13 @@ prune_snapshots() {
 
 # ---------------------------------------------------------------- database
 
+# pg_exec CMD...: run CMD in the postgres container, with stdin. That is the compose service, or the
+# container PG_CONTAINER names (the temporary server of an older major version during an upgrade).
+pg_exec() {
+  if [ -n "${PG_CONTAINER:-}" ]; then docker exec -i "$PG_CONTAINER" "$@"
+  else dc exec -T postgres "$@"; fi
+}
+
 # (Not `dc ps | grep -q`: with pipefail, grep exiting early can fail the pipeline with SIGPIPE.)
 db_running() {
   local services
@@ -325,13 +332,15 @@ db_running() {
 }
 
 # psql_q ARGS...: psql as argus on the argus database inside the postgres container.
-psql_q() { dc exec -T postgres psql -X -q -U argus -d argus -v ON_ERROR_STOP=1 "$@"; }
+psql_q() { pg_exec psql -X -q -U argus -d argus -v ON_ERROR_STOP=1 "$@"; }
 
-# ensure_db: start postgres if needed and wait until it accepts connections.
+# ensure_db: start postgres if needed and wait until it accepts connections. Asks over TCP: while a
+# new volume is being initialised the image runs a temporary server on the socket only, which goes
+# away again, so only the real server counts as ready.
 ensure_db() {
-  dc up -d postgres >/dev/null
+  [ -n "${PG_CONTAINER:-}" ] || dc up -d postgres >/dev/null
   for _ in $(seq 1 60); do
-    dc exec -T postgres pg_isready -U argus -d argus >/dev/null 2>&1 && return 0
+    pg_exec pg_isready -h 127.0.0.1 -U argus -d argus >/dev/null 2>&1 && return 0
     sleep 1
   done
   warn "postgres did not become ready"
@@ -372,6 +381,107 @@ migrate_db() {
   fi
 }
 
+# What the postgres image sees in its volume, run with sh in a one-off container of that image:
+#   inspect              new=<major the image runs>, old=<major of the data in the volume, if any>,
+#                        layout=root|versioned, pending=<dump of an interrupted upgrade, if any>
+#   retire OLD DIR DUMP  record DUMP as the upgrade in progress, then move the OLD cluster to DIR,
+#                        where the image no longer looks for data
+#   finish               clear that record
+# Up to 17 the image kept its cluster at the root of the volume (layout root). From 18 it keeps it
+# in <major>/docker (layout versioned) and refuses to start while it finds data elsewhere.
+PG_VOLUME_SH='
+set -eu
+cd /var/lib/postgresql
+mark=.argus-upgrade-pending
+case "$1" in
+  inspect)
+    old="" layout=""
+    if [ -s PG_VERSION ]; then
+      old="$(cat PG_VERSION)" layout=root
+    else
+      for d in */docker; do
+        if [ -s "$d/PG_VERSION" ]; then old="$(cat "$d/PG_VERSION")" layout=versioned; fi
+      done
+    fi
+    printf "new=%s\nold=%s\nlayout=%s\n" "$(postgres -V | sed -nE "s/.*[)] ([0-9]+).*/\1/p")" "$old" "$layout"
+    printf "pending=%s\n" "$(cat "$mark" 2>/dev/null || true)" ;;
+  retire)
+    printf "%s\n" "$4" >"$mark"
+    if [ -s PG_VERSION ]; then
+      mkdir "$3"
+      for f in * .[!.]* ..?*; do
+        case "$f" in "$3" | "$mark") continue ;; esac
+        if [ -e "$f" ]; then mv "$f" "$3/"; fi
+      done
+    else
+      mv "$2/docker" "$3"
+      rmdir "$2" 2>/dev/null || true
+    fi ;;
+  finish) rm -f "$mark" ;;
+  *) echo "unknown command: $1" >&2; exit 2 ;;
+esac
+'
+
+# pg_volume COMMAND ARGS...: run PG_VOLUME_SH in a one-off container of the compose file's postgres.
+pg_volume() { dc run --rm --no-deps -T --entrypoint sh postgres -c "$PG_VOLUME_SH" sh "$@"; }
+
+# upgrade_db_major: bring the database onto the PostgreSQL major version that the compose file's
+# image runs. An empty volume (a fresh install) or one already on that version is left alone. Data
+# on an older version is dumped by a temporary server of that version, without a network, into
+# $BACKUP_DIR; the old cluster is kept in the volume as pg<old>-retired-<time>; and the dump is
+# restored into the new version, which then initialises the volume. When this is interrupted after
+# the old cluster was moved, the next run restores the recorded dump, unless that already happened.
+upgrade_db_major() {
+  local info new old layout pending tmp mount dir rev
+  info="$(pg_volume inspect)" || { warn "cannot read the database volume"; return 1; }
+  new="$(sed -n 's/^new=//p' <<<"$info")"
+  old="$(sed -n 's/^old=//p' <<<"$info")"
+  layout="$(sed -n 's/^layout=//p' <<<"$info")"
+  pending="$(sed -n 's/^pending=//p' <<<"$info")"
+  case "$new" in '' | *[!0-9]*) warn "cannot tell which PostgreSQL version the postgres image runs"; return 1 ;; esac
+  if [ -n "$pending" ]; then
+    log "finishing the interrupted move to PostgreSQL $new from $pending"
+  else
+    [ -n "$old" ] && [ "$old" != "$new" ] || return 0
+    case "$old" in '' | *[!0-9]*) warn "unexpected PostgreSQL version in the database volume: $old"; return 1 ;; esac
+    if [ "$old" -gt "$new" ]; then
+      warn "the database is on PostgreSQL $old, newer than the image's $new: going back a major version is not supported"
+      return 1
+    fi
+    log "the database is on PostgreSQL $old and the image runs $new: moving it over with a dump and restore"
+    dc stop postgres >/dev/null || return 1
+    tmp="argus-postgres$old-upgrade" mount=/var/lib/postgresql
+    [ "$layout" = root ] && mount=/var/lib/postgresql/data
+    docker rm -f "$tmp" >/dev/null 2>&1 || true
+    add_exit_hook "docker rm -f '$tmp' >/dev/null 2>&1"
+    if ! { docker run -d --name "$tmp" --network none --user 70:70 -v "argus_pgdata:$mount" \
+      "postgres:$old-alpine" >/dev/null \
+      && PG_CONTAINER="$tmp" ensure_db && PG_CONTAINER="$tmp" backup_db "$(new_backup_stamp)"; }; then
+      warn "could not dump the PostgreSQL $old database; its data in the pgdata volume is untouched"
+      return 1
+    fi
+    docker rm -f "$tmp" >/dev/null 2>&1 || true
+    remove_exit_hook "docker rm -f '$tmp' >/dev/null 2>&1"
+    pending="$LAST_BACKUP" dir="pg$old-retired-$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! pg_volume retire "$old" "$dir" "$pending"; then
+      warn "could not move the PostgreSQL $old data aside; the dump is $pending"
+      return 1
+    fi
+    log "kept the PostgreSQL $old data in the pgdata volume as $dir"
+  fi
+  ensure_db || return 1
+  rev="$(db_revision)" || { warn "cannot read the database revision"; return 1; }
+  # A restore that already went through has a schema: never load the dump over it again.
+  if [ "$rev" = base ]; then
+    if ! { verify_dump "$pending" && restore_db "$pending"; }; then
+      warn "could not restore $pending into PostgreSQL $new; run the update again to retry"
+      return 1
+    fi
+  fi
+  pg_volume finish || { warn "could not clear the upgrade record in the database volume"; return 1; }
+  log "the database is on PostgreSQL $new"
+}
+
 # restore_db DUMP: replace the whole database with DUMP, in one transaction. The public schema is
 # dropped first, so tables that a newer migration created and the dump does not have are removed
 # too (pg_restore --clean only drops what the dump contains). If anything fails, the transaction
@@ -385,7 +495,7 @@ restore_db() {
       'CREATE SCHEMA public AUTHORIZATION pg_database_owner;' \
       'GRANT USAGE ON SCHEMA public TO PUBLIC;' \
       "COMMENT ON SCHEMA public IS 'standard public schema';"
-    if dc exec -T postgres pg_restore --no-owner -f - <"$dump"; then
+    if pg_exec pg_restore --no-owner -f - <"$dump"; then
       printf '%s\n' 'COMMIT;'
     else
       # psql would otherwise run what it already received; without COMMIT the server rolls back.
@@ -426,7 +536,7 @@ verify_checksum() {
 # verify_dump_archive FILE: pg_restore reads FILE to the end, which fails on a truncated or
 # corrupt dump (pg_restore --list only reads the table of contents). Needs postgres running.
 verify_dump_archive() {
-  if ! dc exec -T postgres pg_restore -f /dev/null <"$1" >/dev/null 2>&1; then
+  if ! pg_exec pg_restore -f /dev/null <"$1" >/dev/null 2>&1; then
     warn "$1 is not a complete pg_dump archive (truncated or corrupt)"
     return 1
   fi
@@ -456,6 +566,38 @@ _finish_backup() {
   mv -f "$partial" "$final"
 }
 
+# new_backup_stamp: a UTC timestamp that no backup in $BACKUP_DIR uses yet (creates the directory).
+new_backup_stamp() {
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+  local base ts n=1
+  base="$(date -u +%Y%m%dT%H%M%SZ)"
+  ts="$base"
+  while [ -e "$BACKUP_DIR/argus-db-$ts.dump" ] || [ -e "$BACKUP_DIR/argus-data-$ts.tgz" ]; do
+    n=$((n + 1)); ts="$base-$n"
+  done
+  printf '%s' "$ts"
+}
+
+# backup_db STAMP: dump the database into $BACKUP_DIR/argus-db-STAMP.dump with a .sha256 file, and
+# set LAST_BACKUP to its path. Written as .partial, read back to the end, and only then renamed, so
+# a failed or interrupted dump never leaves a file that looks like a valid backup.
+backup_db() {
+  local dump="$BACKUP_DIR/argus-db-$1.dump"
+  log "backing up the database to $dump"
+  if ! pg_exec pg_dump -U argus -d argus -Fc >"$dump.partial"; then
+    rm -f "$dump.partial"
+    warn "pg_dump failed: no database backup was written"
+    return 1
+  fi
+  if ! verify_dump_archive "$dump.partial"; then
+    rm -f "$dump.partial"
+    return 1
+  fi
+  _finish_backup "$dump.partial" "$dump"
+  LAST_BACKUP="$dump"
+}
+
 # backup: the artifact volume, then a Postgres dump, into $BACKUP_DIR, each with a .sha256 file.
 # Sets LAST_BACKUP to the dump's path (empty when nothing runs yet, which is not an error).
 # Each file is written as .partial, verified, and only then renamed, so a failed or interrupted
@@ -467,15 +609,8 @@ backup() {
     log "no running database: skipping backup"
     return 0
   fi
-  mkdir -p "$BACKUP_DIR"
-  chmod 700 "$BACKUP_DIR"
-  local base ts n=1 dump tgz
-  base="$(date -u +%Y%m%dT%H%M%SZ)"
-  ts="$base"
-  while [ -e "$BACKUP_DIR/argus-db-$ts.dump" ] || [ -e "$BACKUP_DIR/argus-data-$ts.tgz" ]; do
-    n=$((n + 1)); ts="$base-$n"
-  done
-  dump="$BACKUP_DIR/argus-db-$ts.dump"
+  local ts tgz
+  ts="$(new_backup_stamp)"
   tgz="$BACKUP_DIR/argus-data-$ts.tgz"
 
   # Artifacts first: blobs are content-addressed and only ever added, so every blob that the
@@ -490,19 +625,8 @@ backup() {
     rm -f "$tgz.partial"
   fi
 
-  log "backing up the database to $dump"
-  if ! dc exec -T postgres pg_dump -U argus -d argus -Fc >"$dump.partial"; then
-    rm -f "$dump.partial"
-    warn "pg_dump failed: no database backup was written"
-    return 1
-  fi
-  if ! verify_dump_archive "$dump.partial"; then
-    rm -f "$dump.partial"
-    return 1
-  fi
-  _finish_backup "$dump.partial" "$dump"
-  LAST_BACKUP="$dump"
-  log "backup $ts complete ($(du -h "$dump" | cut -f1) database)"
+  backup_db "$ts" || return 1
+  log "backup $ts complete ($(du -h "$LAST_BACKUP" | cut -f1) database)"
   prune_backups
 }
 

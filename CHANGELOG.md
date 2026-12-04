@@ -10,9 +10,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.6] - 2026-12-04
 
-A bug-fix and security release: the run page no longer crashes when a council's co-signing ends
-with an amendment, React Router moves to 8 to close two high-severity advisories, and the
-dependencies are brought up to date.
+The database moves to PostgreSQL 19, and `update.sh` moves existing data across by itself. The run
+page no longer crashes when a council's co-signing ends with an amendment, React Router moves to 8
+to close two high-severity advisories, and the dependencies are brought up to date.
+
+**Before updating:** run `git pull --ff-only`, then `./scripts/update.sh --no-pull`. An
+`update.sh` started from 0.1.5 keeps running its own copy after pulling, and that copy cannot
+upgrade PostgreSQL; if that already happened, your data is untouched, and running
+`./scripts/update.sh --no-pull` finishes the upgrade. Without the scripts, follow the manual steps
+under *Upgrading PostgreSQL* in the deployment guide.
 
 ### Security
 
@@ -29,6 +35,20 @@ dependencies are brought up to date.
 
 ### Changed
 
+- **PostgreSQL 19** (was 17). From 18, the official image keeps its cluster in
+  `/var/lib/postgresql/<major>/docker` and refuses to start while it finds data elsewhere, so the
+  `pgdata` volume is now mounted at `/var/lib/postgresql` instead of `/var/lib/postgresql/data`.
+  CI tests against 19 too.
+- `update.sh`, and `deploy.sh` over an existing volume, move the database to a newer PostgreSQL
+  major version when the compose file's image is one. A temporary server of the old version dumps
+  it, without a network, into `backups/`. The old cluster is kept in the volume as
+  `pg<old>-retired-<time>`, and the dump is restored into the new version before migrations run.
+  This works whether or not the old server is still running. A failure before the old cluster
+  is moved leaves it untouched. An interrupted upgrade is finished by the next run, which never
+  loads the dump over a database that was already restored. Going back a major version is refused.
+  See *Upgrading PostgreSQL* in the deployment guide.
+- The deploy scripts wait for PostgreSQL over TCP, so they no longer mistake the temporary server
+  the image runs while initialising a new volume for the real one.
 - **ESLint 10** (was 9.39). `eslint-plugin-jsx-a11y` 6.10.2, its latest release, still declares
   ESLint up to 9 as its peer, so `frontend/package.json` overrides that peer to the installed ESLint.
   Its rules were checked to still run under ESLint 10.

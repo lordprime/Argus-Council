@@ -43,10 +43,13 @@ setup() {
   touch "$STUB_STATE/postgres_up"
   echo 1 >"$STUB_STATE/db/rev"
   echo d1 >"$STUB_STATE/db/data"
+  echo 17 >"$STUB_STATE/db/pgmajor"   # PostgreSQL 17, kept at the root of the volume as up to 17
+  echo root >"$STUB_STATE/db/layout"
   echo a1 >"$STUB_STATE/artifacts"
   echo v1 >"$R/deploy/.version"
   unset STUB_BUILD_HEAD STUB_BUILD_HEALTHY STUB_BUILD_FAIL STUB_PGDUMP_FAIL STUB_TAR_FAIL \
     STUB_FORCE_UNHEALTHY STUB_DOWNGRADE_FAIL STUB_MIGRATE_FAIL STUB_PULL_FAIL STUB_PULL_VERSION \
+    STUB_PG_IMAGE_MAJOR STUB_PG_IMAGE_VERSION STUB_RETIRE_FAIL STUB_RESTORE_FAIL STUB_TMP_PG_FAIL \
     ARGUS_RELEASE_REPO ARGUS_BACKUP_DIR ARGUS_BACKUP_KEEP ARGUS_READY_TIMEOUT COMPOSE_PROFILES
   export ARGUS_READY_TIMEOUT=20 # a broken version is given up on after 20 polls, not 240
 }
@@ -872,6 +875,201 @@ if begin failed_update_keeps_the_containers_of_a_removed_feature; then
   check "update.sh fails and rolls back" fails run update.sh --no-pull
   check "nothing was removed" lacks "$STUB_STATE/calls.log" "rm -s -f"
   check "the browser container is still there" test -e "$STUB_STATE/ct/browser"
+  end
+fi
+
+# ---------------------------------------------------------------- PostgreSQL major versions
+
+retired() { find "$STUB_STATE/retired" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort; }
+
+if begin update_moves_postgres_17_data_to_19_by_dump_and_restore; then
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2
+  check "update.sh succeeds" ok run update.sh --no-pull
+  check "the database is on PostgreSQL 19" eq "$(st db/pgmajor)" 19
+  check "in the 18+ layout" eq "$(st db/layout)" versioned
+  check "the data came across, then migrated" eq "$(st db/data)" d1+m2
+  check "the schema migrated" eq "$(st db/rev)" 2
+  check "one old cluster was kept" eq "$(retired | wc -l | tr -d ' ')" 1
+  old="$(retired | head -n1)"
+  check "it is the PostgreSQL 17 cluster ($old)" eq "$(cat "$old/pgmajor")" 17
+  check "with its data as it was" eq "$(cat "$old/data")" d1
+  check "it is named for its version" contains <(echo "$old") "/pg17-retired-"
+  check "the dump came from a temporary 17 server on the old mount, without a network" \
+    contains "$STUB_STATE/calls.log" "--name argus-postgres17-upgrade --network none --user 70:70 -v argus_pgdata:/var/lib/postgresql/data postgres:17-alpine"
+  check "the temporary server is gone" eq "$(find "$STUB_STATE/tmp" -type f 2>/dev/null | wc -l | tr -d ' ')" 0
+  check "the upgrade record is cleared" fails test -e "$STUB_STATE/pg_pending"
+  check "the pre-update and upgrade dumps are both kept" eq "$(dumps | wc -l | tr -d ' ')" 2
+  check "both have checksums" eq "$(find "$R/backups" -name 'argus-db-*.dump.sha256' | wc -l | tr -d ' ')" 2
+  check "it says what it is doing" contains "$T/out" "the database is on PostgreSQL 17 and the image runs 19"
+  check "it says where the old data is" contains "$T/out" "kept the PostgreSQL 17 data in the pgdata volume as pg17-retired-"
+  check "it reports the result" contains "$T/out" "the database is on PostgreSQL 19"
+  check "the new API runs" eq "$(st ct/api.status)" healthy
+  check "the lock is released" fails test -e "$R/deploy/.lock"
+  end
+fi
+
+if begin update_on_the_same_postgres_version_touches_nothing; then
+  export STUB_BUILD_HEAD=2
+  check "update.sh succeeds" ok run update.sh --no-pull
+  check "no temporary server was started" lacks "$STUB_STATE/calls.log" "argus-postgres17-upgrade"
+  check "nothing was retired" eq "$(retired | wc -l | tr -d ' ')" 0
+  check "the cluster is still the 17 one" eq "$(st db/pgmajor)/$(st db/layout)" 17/root
+  check "only the pre-update dump" eq "$(dumps | wc -l | tr -d ' ')" 1
+  check "no upgrade is mentioned" lacks "$T/out" "moving it over"
+  end
+fi
+
+if begin update_recovers_after_postgres_19_refused_the_old_data; then
+  # An update made with the 0.1.5 scripts pulled the new compose file and then ran the old script
+  # (bash keeps reading the file it started), which knows nothing of the upgrade: postgres 19
+  # refused the 17 data, so the database is down and the API crash-loops.
+  rm -f "$STUB_STATE/postgres_up"
+  echo crashed >"$STUB_STATE/ct/api.status"
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2
+  check "update.sh succeeds" ok run update.sh --no-pull
+  check "there was no running database to back up first" contains "$T/out" "no running database: skipping backup"
+  check "the upgrade made its own dump" eq "$(dumps | wc -l | tr -d ' ')" 1
+  check "the database is on PostgreSQL 19" eq "$(st db/pgmajor)" 19
+  check "with the data, migrated" eq "$(st db/data)" d1+m2
+  check "the new API runs" eq "$(st ct/api.status)" healthy
+  end
+fi
+
+if begin update_without_backup_still_dumps_for_the_upgrade; then
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2
+  check "update.sh --no-backup succeeds" ok run update.sh --no-pull --no-backup
+  check "the upgrade's dump exists" eq "$(dumps | wc -l | tr -d ' ')" 1
+  check "the data came across" eq "$(st db/data)" d1+m2
+  end
+fi
+
+if begin update_refuses_to_go_back_a_postgres_version; then
+  export STUB_PG_IMAGE_MAJOR=16 STUB_BUILD_HEAD=2
+  check "update.sh fails" fails run update.sh --no-pull
+  check "it says why" contains "$T/out" "going back a major version is not supported"
+  check "the 17 cluster is untouched" eq "$(st db/pgmajor)/$(st db/layout)/$(st db/data)" 17/root/d1
+  check "nothing was retired" eq "$(retired | wc -l | tr -d ' ')" 0
+  check "no temporary server was started" lacks "$STUB_STATE/calls.log" "--name argus-postgres"
+  end
+fi
+
+if begin update_upgrade_dump_failure_leaves_the_old_data_untouched; then
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2 STUB_PGDUMP_FAIL=1
+  check "update.sh fails" fails run update.sh --no-pull --no-backup
+  check "it says the data is untouched" contains "$T/out" "could not dump the PostgreSQL 17 database; its data in the pgdata volume is untouched"
+  check "the 17 cluster is untouched" eq "$(st db/pgmajor)/$(st db/layout)/$(st db/data)" 17/root/d1
+  check "nothing was retired" eq "$(retired | wc -l | tr -d ' ')" 0
+  check "no upgrade is recorded" fails test -e "$STUB_STATE/pg_pending"
+  check "the temporary server is gone" eq "$(find "$STUB_STATE/tmp" -type f 2>/dev/null | wc -l | tr -d ' ')" 0
+  check "no partial dump is left" eq "$(find "$R/backups" -name '*.partial' 2>/dev/null | wc -l | tr -d ' ')" 0
+  end
+fi
+
+if begin update_upgrade_stops_when_the_old_server_does_not_start; then
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2 STUB_TMP_PG_FAIL=1
+  check "update.sh fails" fails run update.sh --no-pull
+  check "it says the data is untouched" contains "$T/out" "could not dump the PostgreSQL 17 database; its data in the pgdata volume is untouched"
+  check "the 17 cluster is untouched" eq "$(st db/pgmajor)/$(st db/layout)/$(st db/data)" 17/root/d1
+  check "nothing was retired" eq "$(retired | wc -l | tr -d ' ')" 0
+  check "the temporary container was removed" contains "$STUB_STATE/calls.log" "docker rm -f argus-postgres17-upgrade"
+  end
+fi
+
+if begin update_moves_an_18_cluster_kept_in_the_new_layout; then
+  # 18 already keeps its cluster in 18/docker: the temporary server mounts the volume where 18+ does.
+  echo 18 >"$STUB_STATE/db/pgmajor"; echo versioned >"$STUB_STATE/db/layout"
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2
+  check "update.sh succeeds" ok run update.sh --no-pull
+  check "the temporary 18 server used the 18+ mount" \
+    contains "$STUB_STATE/calls.log" "-v argus_pgdata:/var/lib/postgresql postgres:18-alpine"
+  check "the database is on PostgreSQL 19" eq "$(st db/pgmajor)" 19
+  check "the data came across" eq "$(st db/data)" d1+m2
+  check "the 18 cluster was kept" eq "$(cat "$(retired | head -n1)/pgmajor")" 18
+  end
+fi
+
+if begin update_upgrade_retire_failure_keeps_the_old_data_and_the_dump; then
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2 STUB_RETIRE_FAIL=1
+  check "update.sh fails" fails run update.sh --no-pull
+  check "it names the dump" contains "$T/out" "could not move the PostgreSQL 17 data aside; the dump is $R/backups/argus-db-"
+  check "the 17 cluster is untouched" eq "$(st db/pgmajor)/$(st db/layout)/$(st db/data)" 17/root/d1
+  check "the dumps are kept" eq "$(dumps | wc -l | tr -d ' ')" 2
+  end
+fi
+
+if begin update_upgrade_interrupted_after_the_move_resumes_on_the_next_run; then
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2 STUB_RESTORE_FAIL=1
+  check "the first update fails" fails run update.sh --no-pull
+  check "it says how to retry" contains "$T/out" "run the update again to retry"
+  check "the old cluster was kept" eq "$(cat "$(retired | head -n1)/data")" d1
+  check "the upgrade is recorded as unfinished" test -s "$STUB_STATE/pg_pending"
+  check "PostgreSQL 19 runs on an empty database" eq "$(st db/pgmajor)/$(st db/rev)" 19/0
+  pending="$(st pg_pending)"
+  check "the record names the upgrade's dump" test -s "$pending"
+  unset STUB_RESTORE_FAIL
+  check "the next update succeeds" ok run update.sh --no-pull
+  check "it finishes the earlier move" contains "$T/out" "finishing the interrupted move to PostgreSQL 19 from $pending"
+  check "the data came across" eq "$(st db/data)" d1+m2
+  check "the record is cleared" fails test -e "$STUB_STATE/pg_pending"
+  check "still only one old cluster" eq "$(retired | wc -l | tr -d ' ')" 1
+  check "the new API runs" eq "$(st ct/api.status)" healthy
+  end
+fi
+
+if begin upgrade_record_left_after_a_restore_never_loads_the_dump_again; then
+  # The restore went through and the app has run since; only clearing the record failed.
+  echo 19 >"$STUB_STATE/db/pgmajor"; echo versioned >"$STUB_STATE/db/layout"
+  echo 2 >"$STUB_STATE/db/rev"; echo live >"$STUB_STATE/db/data"
+  echo "$R/backups/argus-db-old.dump" >"$STUB_STATE/pg_pending"
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2
+  check "update.sh succeeds" ok run update.sh --no-pull
+  check "the live data is kept" eq "$(st db/data)" live
+  check "no restore happened" eq "$(count restores.log)" 0
+  check "the record is cleared" fails test -e "$STUB_STATE/pg_pending"
+  end
+fi
+
+if begin update_stops_when_the_postgres_image_version_is_unreadable; then
+  export STUB_PG_IMAGE_MAJOR=19 STUB_PG_IMAGE_VERSION="" STUB_BUILD_HEAD=2
+  check "update.sh fails" fails run update.sh --no-pull
+  check "it says why" contains "$T/out" "cannot tell which PostgreSQL version the postgres image runs"
+  check "the 17 cluster is untouched" eq "$(st db/pgmajor)/$(st db/data)" 17/d1
+  export STUB_PG_IMAGE_VERSION="19beta1; rm -rf /"
+  check "a malformed version also stops it" fails run update.sh --no-pull
+  check "still untouched" eq "$(st db/pgmajor)/$(st db/data)" 17/d1
+  end
+fi
+
+if begin rollback_after_a_postgres_upgrade_keeps_postgres_19; then
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=2
+  check "update.sh succeeds" ok run update.sh --no-pull
+  check "update.sh --rollback succeeds" ok run update.sh --rollback
+  check "the old API runs" eq "$(running_api)" sha256:v1-api
+  check "the schema went back" eq "$(st db/rev)" 1
+  check "the database stays on PostgreSQL 19" eq "$(st db/pgmajor)" 19
+  check "no second move" eq "$(retired | wc -l | tr -d ' ')" 1
+  end
+fi
+
+if begin deploy_fresh_install_initialises_postgres_19; then
+  rm -f "$R/deploy/.version" "$STUB_STATE/ct/api" "$STUB_STATE/ct/web" "$STUB_STATE/postgres_up" \
+    "$STUB_STATE/db/pgmajor" "$STUB_STATE/db/layout"
+  echo 0 >"$STUB_STATE/db/rev"; : >"$STUB_STATE/db/data"
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=3
+  check "deploy.sh --local succeeds" ok run deploy.sh --local
+  check "the volume holds a PostgreSQL 19 cluster" eq "$(st db/pgmajor)/$(st db/layout)" 19/versioned
+  check "migrated to the head" eq "$(st db/rev)" 3
+  check "no upgrade ran" lacks "$STUB_STATE/calls.log" "--name argus-postgres"
+  check "nothing was retired" eq "$(retired | wc -l | tr -d ' ')" 0
+  end
+fi
+
+if begin deploy_fresh_install_over_a_leftover_postgres_17_volume_upgrades_it; then
+  rm -f "$R/deploy/.version" "$STUB_STATE/ct/api" "$STUB_STATE/ct/web"
+  export STUB_PG_IMAGE_MAJOR=19 STUB_BUILD_HEAD=3
+  check "deploy.sh --local succeeds" ok run deploy.sh --local
+  check "the data came across, then migrated" eq "$(st db/pgmajor)/$(st db/data)" 19/d1+m3
+  check "the 17 cluster was kept" eq "$(retired | wc -l | tr -d ' ')" 1
   end
 fi
 

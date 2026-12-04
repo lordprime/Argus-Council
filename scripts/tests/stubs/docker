@@ -8,10 +8,19 @@
 #   containers $STUB_STATE/ct/<service> holds the image id a service's container runs.
 #   api        starting it runs the entrypoint: a database ahead of the image crash-loops (Alembic
 #              cannot locate the revision), otherwise it migrates to the image's head.
+#   postgres   the cluster in the pgdata volume is db/{pgmajor,layout,rev,data}; no db/pgmajor means
+#              an empty volume, which the image initialises. The compose file's image runs
+#              STUB_PG_IMAGE_MAJOR (default: the cluster's version) and refuses to start on a
+#              cluster of another version. A retired cluster moves to retired/<dir>/, and the
+#              volume's upgrade record is pg_pending. Temporary servers (docker run -d --name X
+#              postgres:N-alpine) are tmp/<X>, and only start on a cluster of version N.
 #
 # Knobs (environment): STUB_BUILD_HEAD, STUB_BUILD_HEALTHY, STUB_BUILD_FAIL, STUB_PGDUMP_FAIL,
 # STUB_TAR_FAIL, STUB_FORCE_UNHEALTHY, STUB_DOWNGRADE_FAIL, STUB_MIGRATE_FAIL, STUB_PULL_FAIL,
-# STUB_PULL_VERSION (the version label of pulled images; default: the tag pulled).
+# STUB_PULL_VERSION (the version label of pulled images; default: the tag pulled),
+# STUB_PG_IMAGE_MAJOR, STUB_PG_IMAGE_VERSION (the raw `postgres -V` version; default
+# <major>.1; set but empty means unreadable), STUB_RETIRE_FAIL, STUB_RESTORE_FAIL (pg_restore
+# fails, except a read-only check), STUB_TMP_PG_FAIL (a temporary server never becomes ready).
 set -euo pipefail
 S="${STUB_STATE:?STUB_STATE is not set}"
 mkdir -p "$S/tags" "$S/ids" "$S/db" "$S/ct"
@@ -26,6 +35,88 @@ idprop() { grep -E "^$2=" "$S/ids/$1" | cut -d= -f2-; }
 rev() { cat "$S/db/rev"; }
 num() { [ "$1" = base ] && printf 0 || printf '%s' "$1"; }
 pg_up() { [ -f "$S/postgres_up" ]; }
+cluster_major() { cat "$S/db/pgmajor" 2>/dev/null || true; }
+image_major() { printf '%s' "${STUB_PG_IMAGE_MAJOR:-$(cat "$S/db/pgmajor" 2>/dev/null || echo 17)}"; }
+
+# start_postgres: the compose service starts: an empty volume is initialised, a cluster of another
+# major version makes the image refuse to start (it then restarts in a loop, never ready).
+start_postgres() {
+  if [ -z "$(cluster_major)" ]; then
+    image_major >"$S/db/pgmajor"
+    echo versioned >"$S/db/layout"
+    echo 0 >"$S/db/rev"
+    : >"$S/db/data"
+  fi
+  if [ "$(cluster_major)" = "$(image_major)" ]; then
+    touch "$S/postgres_up"
+  else
+    rm -f "$S/postgres_up"
+    echo "postgres $(image_major) refused PostgreSQL $(cluster_major) data" >>"$S/pg_refusals.log"
+  fi
+}
+
+# pg_cmd CMD ARGS...: a Postgres client command inside a running server (stdin passed through).
+pg_cmd() {
+  local cmd="$1"; shift
+  case "$cmd" in
+    pg_isready) echo "accepting connections" ;;
+    pg_dump)
+      printf 'ARGUSDUMP\nrev=%s\n' "$(rev)"
+      [ "${STUB_PGDUMP_FAIL:-0}" = 1 ] && fail "pg_dump: connection lost"
+      printf 'data=%s\nEND\n' "$(cat "$S/db/data")" ;;
+    pg_restore)
+      local in; in="$(cat)"
+      if [ "$(printf '%s\n' "$in" | head -n1)" != ARGUSDUMP ] || [ "$(printf '%s\n' "$in" | tail -n1)" != END ]; then
+        fail "pg_restore: could not read input file: end of file"
+      fi
+      case "$*" in
+        *"-f /dev/null"*) ;;
+        *)
+          [ "${STUB_RESTORE_FAIL:-0}" = 1 ] && fail "pg_restore: error: could not execute query"
+          printf '%s\n' "$in" | grep -E '^(rev|data)=' | sed 's/^/RESTORE /' ;;
+      esac ;;
+    psql)
+      local q="" prev="" a
+      for a in "$@"; do [ "$prev" = -tAc ] && q="$a"; prev="$a"; done
+      if [ -n "$q" ]; then
+        case "$q" in
+          *to_regclass*) [ "$(rev)" = 0 ] && echo f || echo t ;;
+          *string_agg*) echo "$(rev)" ;;
+          *) fail "unexpected query: $q" ;;
+        esac
+      else
+        local sql; sql="$(cat)"
+        echo "$sql" >"$S/last.sql"
+        if printf '%s\n' "$sql" | grep -qx 'COMMIT;' && ! printf '%s\n' "$sql" | grep -qx 'ROLLBACK;' \
+          && printf '%s\n' "$sql" | grep -qx 'DROP SCHEMA IF EXISTS public CASCADE;'; then
+          printf '%s\n' "$sql" | sed -n 's/^RESTORE rev=//p' >"$S/db/rev"
+          printf '%s\n' "$sql" | sed -n 's/^RESTORE data=//p' >"$S/db/data"
+          echo restore >>"$S/restores.log"
+        fi
+      fi ;;
+    *) fail "unexpected exec: $cmd" ;;
+  esac
+}
+
+# pg_volume_cmd OP ARGS...: PG_VOLUME_SH from scripts/lib.sh, run in a one-off postgres container.
+pg_volume_cmd() {
+  local op="$1"; shift
+  case "$op" in
+    inspect)
+      printf 'new=%s\nold=%s\nlayout=%s\npending=%s\n' \
+        "${STUB_PG_IMAGE_VERSION-$(image_major)}" "$(cluster_major)" \
+        "$([ -n "$(cluster_major)" ] && cat "$S/db/layout" 2>/dev/null || true)" \
+        "$(cat "$S/pg_pending" 2>/dev/null || true)" ;;
+    retire) # retire OLD DIR DUMP
+      [ "${STUB_RETIRE_FAIL:-0}" = 1 ] && fail "mv: can't rename: Permission denied"
+      [ "$(cluster_major)" = "$1" ] || fail "no PostgreSQL $1 cluster to retire"
+      echo "$3" >"$S/pg_pending"
+      mkdir -p "$S/retired/$2"
+      mv "$S/db/pgmajor" "$S/db/layout" "$S/db/rev" "$S/db/data" "$S/retired/$2/" ;;
+    finish) rm -f "$S/pg_pending" ;;
+    *) fail "unknown volume command: $op" ;;
+  esac
+}
 
 start_api() { # run the entrypoint of the image ARGUS_VERSION names
   local id head
@@ -51,6 +142,16 @@ start_api() { # run the entrypoint of the image ARGUS_VERSION names
   fi
 }
 
+start_api_images_only() {
+  local id wid
+  id="$(resolve "argus-council/api:${ARGUS_VERSION:-latest}")" || true
+  wid="$(resolve "argus-council/web:${ARGUS_VERSION:-latest}")" || true
+  [ -n "$id" ] && [ -n "$wid" ] || fail "no such image: argus-council/api:${ARGUS_VERSION:-latest}"
+  echo "$id" >"$S/ct/api"
+  echo "$wid" >"$S/ct/web"
+  echo crashed >"$S/ct/api.status" # could not connect to the database
+}
+
 compose() {
   while [ $# -gt 0 ]; do
     case "$1" in -f | --env-file | --profile) shift 2 ;; *) break ;; esac
@@ -74,10 +175,16 @@ compose() {
     up)
       local svcs=() a
       for a in "$@"; do case "$a" in -*) ;; *) svcs+=("$a") ;; esac; done
-      touch "$S/postgres_up"
-      if [ ${#svcs[@]} -eq 0 ] || printf '%s\n' "${svcs[@]}" | grep -qx api; then start_api; fi ;;
+      start_postgres
+      if [ ${#svcs[@]} -eq 0 ] || printf '%s\n' "${svcs[@]}" | grep -qx api; then
+        if pg_up; then start_api
+        else # no database: the API crash-loops
+          start_api_images_only
+        fi
+      fi ;;
     stop)
-      if printf '%s\n' "$@" | grep -qx api; then echo stopped >"$S/ct/api.status"; fi ;;
+      if printf '%s\n' "$@" | grep -qx api; then echo stopped >"$S/ct/api.status"; fi
+      if printf '%s\n' "$@" | grep -qx postgres; then rm -f "$S/postgres_up"; fi ;;
     rm)
       # rm [-s] [-f] SERVICE...: the containers go, volumes (not modelled) stay.
       local a
@@ -87,50 +194,19 @@ compose() {
       [ "$1" = postgres ] || fail "exec only supports postgres"
       shift
       pg_up || fail "postgres is not running"
-      local cmd="$1"; shift
-      case "$cmd" in
-        pg_isready) echo "accepting connections" ;;
-        pg_dump)
-          printf 'ARGUSDUMP\nrev=%s\n' "$(rev)"
-          [ "${STUB_PGDUMP_FAIL:-0}" = 1 ] && fail "pg_dump: connection lost"
-          printf 'data=%s\nEND\n' "$(cat "$S/db/data")" ;;
-        pg_restore)
-          local in; in="$(cat)"
-          if [ "$(printf '%s\n' "$in" | head -n1)" != ARGUSDUMP ] || [ "$(printf '%s\n' "$in" | tail -n1)" != END ]; then
-            fail "pg_restore: could not read input file: end of file"
-          fi
-          case "$*" in
-            *"-f /dev/null"*) ;;
-            *) printf '%s\n' "$in" | grep -E '^(rev|data)=' | sed 's/^/RESTORE /' ;;
-          esac ;;
-        psql)
-          local q="" prev=""
-          for a in "$@"; do [ "$prev" = -tAc ] && q="$a"; prev="$a"; done
-          if [ -n "$q" ]; then
-            case "$q" in
-              *to_regclass*) [ "$(rev)" = 0 ] && echo f || echo t ;;
-              *string_agg*) echo "$(rev)" ;;
-              *) fail "unexpected query: $q" ;;
-            esac
-          else
-            local sql; sql="$(cat)"
-            echo "$sql" >"$S/last.sql"
-            if printf '%s\n' "$sql" | grep -qx 'COMMIT;' && ! printf '%s\n' "$sql" | grep -qx 'ROLLBACK;' \
-              && printf '%s\n' "$sql" | grep -qx 'DROP SCHEMA IF EXISTS public CASCADE;'; then
-              printf '%s\n' "$sql" | sed -n 's/^RESTORE rev=//p' >"$S/db/rev"
-              printf '%s\n' "$sql" | sed -n 's/^RESTORE data=//p' >"$S/db/data"
-              echo restore >>"$S/restores.log"
-            fi
-          fi ;;
-        *) fail "unexpected exec: $cmd" ;;
-      esac ;;
+      pg_cmd "$@" ;;
     run)
       local a args=() target=""
       for a in "$@"; do args+=("$a"); done
       case "${args[*]}" in
+        *"--entrypoint sh postgres -c"*)
+          local i=0
+          while [ "${args[$i]}" != -c ]; do i=$((i + 1)); done
+          pg_volume_cmd "${args[@]:$((i + 3))}" ;;
         *"alembic downgrade"*)
           target="${args[${#args[@]}-1]}"
           [ "${STUB_DOWNGRADE_FAIL:-0}" = 1 ] && fail "alembic downgrade failed"
+          [ "$(num "$target")" -le "$(rev)" ] || fail "Destination $target is not a valid downgrade target from $(rev)"
           local id; id="$(resolve "argus-council/api:${ARGUS_VERSION:-latest}")" || fail "no such image"
           [ "$(idprop "$id" head)" -ge "$(rev)" ] || fail "Can't locate revision identified by $(rev)"
           num "$target" >"$S/db/rev"
@@ -204,8 +280,27 @@ case "${1:-}" in
     id="$(resolve "$2")" || true
     [ -n "$id" ] || fail "no such image: $2"
     echo "$id" >"$(tagfile "$3")" ;;
+  exec)
+    # docker exec -i NAME CMD...: a temporary server started with docker run -d --name NAME.
+    shift; [ "${1:-}" = -i ] && shift
+    [ -f "$S/tmp/$1" ] || fail "container $1 is not running"
+    shift
+    pg_cmd "$@" ;;
+  rm)
+    shift; for a in "$@"; do case "$a" in -*) ;; *) rm -f "$S/tmp/$a" ;; esac; done ;;
   run)
     case "$*" in
+      *" -d --name "*postgres:*-alpine)
+        # A temporary server of an older version on the pgdata volume: it only starts (and its
+        # docker run -d still succeeds when it does not) on a cluster of its own version.
+        name="" prev=""
+        for a in "$@"; do [ "$prev" = --name ] && name="$a"; prev="$a"; done
+        img="${*: -1}"; major="${img#postgres:}"; major="${major%-alpine}"
+        mkdir -p "$S/tmp"
+        if [ "$(cluster_major)" = "$major" ] && ! pg_up && [ "${STUB_TMP_PG_FAIL:-0}" != 1 ]; then
+          touch "$S/tmp/$name"
+        fi
+        echo "cid-$name" ;;
       *"czf -"*)
         [ "${STUB_TAR_FAIL:-0}" = 1 ] && fail "tar failed"
         d="$(mktemp -d)"; cp "$S/artifacts" "$d/blob"

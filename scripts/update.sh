@@ -10,8 +10,10 @@
 #   ./scripts/update.sh --rollback --restore-db # ...and load the pre-update backup instead of downgrading
 #
 # Before building, the running images are tagged rollback-<time>, the database revision is
-# recorded and a backup is taken. All pending migrations are then applied as their own step with
-# the new images, before the new API starts. If migrating fails or the API does not become ready, the API is stopped, the pre-update backup is restored when the schema changed
+# recorded and a backup is taken. When the compose file's postgres image is a newer major version
+# than the data in the volume, the database is moved over with a dump and restore (the old cluster
+# is kept in the volume; see upgrade_db_major in lib.sh). All pending migrations are then applied as
+# their own step with the new images, before the new API starts. If migrating fails or the API does not become ready, the API is stopped, the pre-update backup is restored when the schema changed
 # (alembic downgrade when there is no backup), and the previous images are started again.
 # --rollback downgrades the schema with the newer image; --restore-db loses data written since.
 # ARGUS_READY_TIMEOUT (default 240) is how many seconds the new version gets to become ready.
@@ -33,7 +35,7 @@ while [ $# -gt 0 ]; do
     --images) build_args+=(--from-images "${2:?--images needs a tag}"); shift 2 ;;
     # The checkout's compose file and scripts are used as they are: no git pull.
     --release) build_args+=(--release "${2:?--release needs a version}"); pull=0; shift 2 ;;
-    -h | --help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -155,7 +157,8 @@ write_state "version=$prev" "from=$next" "db_revision=$pre_rev" "db_dump=$dump"
 
 ready_timeout="${ARGUS_READY_TIMEOUT:-240}"
 # The old API is stopped first so it never writes to a schema it does not know.
-if dc stop api && migrate_db "$next" && start "$next" "$ready_timeout" && wait_healthy "$ready_timeout"; then
+if dc stop api && upgrade_db_major && migrate_db "$next" && start "$next" "$ready_timeout" \
+  && wait_healthy "$ready_timeout"; then
   rm -f "$STATE_FILE.before-update"
   echo "$prev" >"$PREV_FILE"
   echo "$next" >"$VERSION_FILE"

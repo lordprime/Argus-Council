@@ -77,7 +77,7 @@ flowchart TB
         api["API (FastAPI)"] --- runtime["Council runtime<br/>orchestrator, thought bus,<br/>guardrails, approvals"]
     end
     subgraph backend [backend network, internal]
-        pg[(PostgreSQL 17)]
+        pg[(PostgreSQL 19)]
         redis[(Redis 7)]
     end
     subgraph sandboxnet [sandbox network, internal]
@@ -93,7 +93,7 @@ flowchart TB
 | Layer | Implementation |
 | --- | --- |
 | API | FastAPI, Pydantic v2, async SQLAlchemy 2, Alembic migrations |
-| Database | PostgreSQL 17 (SQLite for local development and tests) |
+| Database | PostgreSQL 19 (SQLite for local development and tests) |
 | Cache | Redis 7 (JSON cache, request coalescing, rate limiting, event fan-out); in-memory fallback |
 | Auth | Argon2id passwords, short-lived JWT access tokens, rotating single-use refresh tokens, scoped API keys, roles (admin, member, viewer) |
 | Web UI | React, TypeScript, Vite and Tailwind, served by the web container on the same origin as the API |
