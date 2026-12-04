@@ -31,3 +31,6 @@ deploy/.lock/
 
 # MkDocs build output (mkdocs build)
 /site/
+
+# Claude Code: local settings, launch configs and worktrees
+.claude/
