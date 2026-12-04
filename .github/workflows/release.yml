@@ -175,8 +175,9 @@ jobs:
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
           cache-from: type=gha,scope=${{ matrix.cache }}
-          # The web runtime stage runs `apk upgrade`: never replay it from the cache (see ci.yml).
-          no-cache-filters: ${{ matrix.service == 'web' && 'runtime' || '' }}
+          # Every runtime stage installs pending OS security updates: never replay it from the
+          # cache, or a release ships packages fixed since (see ci.yml).
+          no-cache-filters: runtime
       - name: Trivy image vulnerability scan
         if: matrix.scan
         run: |

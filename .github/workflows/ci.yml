@@ -112,6 +112,10 @@ jobs:
           tags: argus-council/api:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Every image's runtime stage installs pending OS security updates (`apt-get upgrade`,
+          # `apk upgrade` for web). From the cache it would replay an old upgrade and ship packages
+          # fixed since (Trivy fails the job), so that stage is always rebuilt. Earlier stages stay cached.
+          no-cache-filters: runtime
       - name: Build web image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -120,9 +124,7 @@ jobs:
           tags: argus-council/web:ci
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
-          # The runtime stage runs `apk upgrade`; from the cache it would replay an old upgrade and
-          # ship packages fixed since (Trivy fails the job). It is small, so always rebuild it.
-          no-cache-filters: runtime
+          no-cache-filters: runtime # OS security updates, see the API image
       - name: Build agent runner image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -132,6 +134,7 @@ jobs:
           tags: argus-council/runner:ci
           cache-from: type=gha,scope=runner
           cache-to: type=gha,mode=max,scope=runner
+          no-cache-filters: runtime # OS security updates, see the API image
       - name: Agent runner smoke test (CLI versions, non-root, root-owned tool policies)
         run: |
           for cli in claude codex gemini copilot kiro-cli qwen opencode goose vibe; do
@@ -155,6 +158,7 @@ jobs:
           tags: argus-council/browser:ci
           cache-from: type=gha,scope=browser
           cache-to: type=gha,mode=max,scope=browser
+          no-cache-filters: runtime # OS security updates, see the API image
       - name: Browser image smoke test (Chrome and agent-browser run, non-root, service imports)
         run: |
           run() { docker run --rm --read-only --tmpfs /tmp -e HOME=/tmp --cap-drop ALL \

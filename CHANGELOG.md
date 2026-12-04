@@ -32,6 +32,11 @@ under *Upgrading PostgreSQL* in the deployment guide.
   (fixed in 11.0.8). cross-spawn 7.1.2 (was 7.0.6, pulled in by ESLint), for command and argument
   injection when spawning batch files on Windows (fixed in 7.1.0). Neither ships in the web image,
   and `npm audit` now finds nothing in development dependencies either.
+- The API, runner and browser images are built without replaying their runtime stage from the
+  CI cache, in CI and in releases, as the web image already was. That stage installs pending
+  Debian security updates, and a cached copy kept zlib 1:1.2.13.dfsg-1 (CVE-2026-85091, a heap
+  buffer overflow in `gz_vacate()`) after bookworm-security shipped 1:1.2.13.dfsg-1+deb12u1, which
+  failed the CI image scan. Earlier stages, such as the Python dependencies, stay cached.
 
 ### Changed
 
