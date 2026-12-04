@@ -15,10 +15,14 @@ text. Every thought passes a *thought bus* before it is acted on: guardrails and
 can annotate, hold or block it, risky tool calls wait for a human, and you can intercept and
 correct any agent, or the whole council, at any moment.
 
-!!! tip "Current version: 0.1.5"
-    **0.1.5** is a maintenance and security release: the API and web images pick up security
-    fixes, the web UI moves to Tailwind CSS 4 and TypeScript 7 with no visible change, and the
-    dependencies are brought up to date.
+!!! tip "Current version: 0.1.6"
+    **0.1.6** fixes the run page crashing when a council's co-signing ends with an amendment, which
+    now shows as the passage struck through and its replacement. React Router moves to 8 to close
+    two high-severity advisories, and the dependencies are brought up to date.
+
+    **0.1.5** was a maintenance and security release: the API and web images picked up security
+    fixes, the web UI moved to Tailwind CSS 4 and TypeScript 7 with no visible change, and the
+    dependencies were brought up to date.
 
     **0.1.4** gave agents a [live, read-only browser](configuration.md#live-browser) behind an
     egress proxy, and you can watch each agent's browser in the run view. Skills a task calls for

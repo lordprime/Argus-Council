@@ -28,7 +28,7 @@ exist yet is listed in §6 (contracts) so the backend can build toward it.
 | Concern | Choice (pin exact versions in `package.json`) | Rationale |
 | --- | --- | --- |
 | Build | **Vite 5**, **React 18.3**, **TypeScript 5.x** (`strict`, `noUncheckedIndexedAccess`) | As requested. Fast HMR. Static output served by nginx or by FastAPI `StaticFiles`. |
-| Routing | **React Router 6.x** (data router: `createBrowserRouter`, lazy route modules) | Well known. Loaders handle auth redirects. Each route is code-split. |
+| Routing | **React Router 8** (data router: `createBrowserRouter`, lazy route modules) | Well known. Loaders handle auth redirects. Each route is code-split. |
 | Server state | **TanStack Query v5** | Caching, retries, optimistic updates for council and seat edits. Query keys are in §6.4. |
 | Live/client state | **Zustand 4** (one store per open run, plus a small UI store) | High-frequency stream updates need selector-level subscriptions. Context would re-render everything. |
 | Styling | **Tailwind CSS 4**, with design tokens as CSS custom properties (§7) mapped into the `@theme` blocks of `src/styles/index.css` | Tokens give one source of truth for light and dark. Tailwind gives speed and consistency. |
@@ -45,7 +45,7 @@ exist yet is listed in §6 (contracts) so the backend can build toward it.
 | Fonts | `@fontsource-variable/inter`, `@fontsource-variable/jetbrains-mono` | Self-hosted. No third-party font CDN, which matters for a self-hosted product. |
 | Dates | `Intl.DateTimeFormat` / `Intl.RelativeTimeFormat` | No date library. |
 | Testing | Vitest + Testing Library, Playwright (e2e against the backend's `mock` provider), `@axe-core/playwright` | The `mock` provider already exists (`provider="mock"`), so e2e runs are deterministic. |
-| Lint/format | ESLint (`typescript-eslint`, `jsx-a11y`, `react-hooks`), Prettier | |
+| Lint/format | ESLint 10 (`typescript-eslint`, `jsx-a11y`, `react-hooks`), Prettier | |
 
 Rejected: MUI or Ant (heavy, opinionated look), Redux Toolkit (too much ceremony for this state shape), Monaco
 (about 3 MB, overkill for read-mostly code), Socket.IO (non-standard protocol), Next.js (SSR is unnecessary for a

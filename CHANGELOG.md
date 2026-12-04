@@ -8,6 +8,40 @@ All notable changes to this project are documented here. The format follows
 (`overrides/main.html`), the tip on the docs home page (`docs/index.md`) and the `copyright` line in
 `mkdocs.yml`, and runs `scripts/gen-openapi.sh`.
 
+## [0.1.6] - 2026-12-04
+
+A bug-fix and security release: the run page no longer crashes when a council's co-signing ends
+with an amendment, React Router moves to 8 to close two high-severity advisories, and the
+dependencies are brought up to date.
+
+### Security
+
+- **React Router 8.5.3** (was 7.18.4). 7.18.4 is affected by GHSA-2rq8-3rm6-2w8f (unbounded
+  route-manifest path expansion during server rendering) and GHSA-qhgm-jj2j-75wj (prototype
+  pollution in the vendored turbo-stream deserializer), which failed the `npm audit` step in CI.
+  Argus renders in the browser only and uses the same data-router API, so nothing else changes.
+
+### Changed
+
+- **ESLint 10** (was 9.39). `eslint-plugin-jsx-a11y` 6.10.2, its latest release, still declares
+  ESLint up to 9 as its peer, so `frontend/package.json` overrides that peer to the installed ESLint.
+  Its rules were checked to still run under ESLint 10.
+- `@testing-library/jest-dom` 8.0.0 (was 7.0.1).
+- Backend dependencies: anthropic 2.14.0, httpx 0.29.0, redis 8.2.0, pypdf 7.2.0, trafilatura 2.4.0
+  and reportlab 5.1.2. Development: fakeredis 2.41.0.
+- Frontend dependencies: vite 8.4.0, vitest 5.1.2, jsdom 31.0.1, `@tanstack/react-query` 5.108.4,
+  lucide-react 1.84.0, typescript-eslint 8.74.0, postcss 8.5.34, `@types/react` 19.3.3 and
+  `@types/node` 26.6.11.
+- Docs: mkdocs-material 9.8.2. CI: `github/codeql-action` 4.39.5.
+
+### Fixed
+
+- The run page crashed with "Unexpected Application Error" (React error #31) once a council's
+  co-signing ended with an amendment. The server sends each amendment as a passage and its
+  replacement, but the Conclusion card in the Debate view rendered it as if it were plain text.
+  The card now shows the passage struck through and the replacement under it, and the run store
+  drops any amendment or reason that is not text, so an unexpected shape cannot break the page.
+
 ## [0.1.5] - 2026-11-29
 
 A maintenance and security release: the API and web images pick up security fixes, the web UI moves
@@ -85,14 +119,6 @@ brought up to date. Nothing changes in how Argus looks or behaves.
   the Apache-2.0 harness bundled in `mistral-vibe`.
 - CI: `astral-sh/setup-uv` 10.4.0 and `github/codeql-action` 4.39.4. The test site in the browser
   integration test (`deploy/docker-compose.browser-test.yml`) runs on Python 3.15.
-
-### Fixed
-
-- The run page crashed with "Unexpected Application Error" (React error #31) once a council's
-  co-signing ended with an amendment. The server sends each amendment as a passage and its
-  replacement, but the Conclusion card in the Debate view rendered it as if it were plain text.
-  The card now shows the passage struck through and the replacement under it, and the run store
-  drops any amendment or reason that is not text, so an unexpected shape cannot break the page.
 
 ## [0.1.4] - 2026-11-10
 
@@ -647,6 +673,7 @@ brought up to date. Nothing changes in how Argus looks or behaves.
 - `notes_write` (and other list arguments) accept a comma-separated or JSON-encoded string, which
   models often send, instead of failing with "Input should be a valid list".
 
+[0.1.6]: https://github.com/lordprime/Argus-Council/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/lordprime/Argus-Council/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/lordprime/Argus-Council/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/lordprime/Argus-Council/compare/v0.1.2...v0.1.3
