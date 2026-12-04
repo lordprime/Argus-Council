@@ -20,6 +20,12 @@ dependencies are brought up to date.
   route-manifest path expansion during server rendering) and GHSA-qhgm-jj2j-75wj (prototype
   pollution in the vendored turbo-stream deserializer), which failed the `npm audit` step in CI.
   Argus renders in the browser only and uses the same data-router API, so nothing else changes.
+- Development tooling: minimatch 11.0.10 (was 11.0.4), through the existing override for
+  typescript-eslint, for GHSA advisories on quadratic compile time for long wildcard patterns
+  (fixed in 11.0.7) and `minimatch.escape()` output that matches more or less than its input
+  (fixed in 11.0.8). cross-spawn 7.1.2 (was 7.0.6, pulled in by ESLint), for command and argument
+  injection when spawning batch files on Windows (fixed in 7.1.0). Neither ships in the web image,
+  and `npm audit` now finds nothing in development dependencies either.
 
 ### Changed
 
