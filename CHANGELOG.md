@@ -86,6 +86,14 @@ brought up to date. Nothing changes in how Argus looks or behaves.
 - CI: `astral-sh/setup-uv` 10.4.0 and `github/codeql-action` 4.39.4. The test site in the browser
   integration test (`deploy/docker-compose.browser-test.yml`) runs on Python 3.15.
 
+### Fixed
+
+- The run page crashed with "Unexpected Application Error" (React error #31) once a council's
+  co-signing ended with an amendment. The server sends each amendment as a passage and its
+  replacement, but the Conclusion card in the Debate view rendered it as if it were plain text.
+  The card now shows the passage struck through and the replacement under it, and the run store
+  drops any amendment or reason that is not text, so an unexpected shape cannot break the page.
+
 ## [0.1.4] - 2026-11-10
 
 ### Added

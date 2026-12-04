@@ -415,7 +415,12 @@ function ConsensusCard({ debate, members }: { debate: DebateState; members: Memb
                   <Badge tone={a.tone}>{a.label}</Badge>
                   {s.reason && <span className="text-fg-muted">{s.reason}</span>}
                 </span>
-                {s.amendment && <blockquote className="mt-0.5 ml-2 border-l-2 border-info pl-2 text-xs whitespace-pre-wrap">{s.amendment}</blockquote>}
+                {s.amendment && (
+                  <blockquote aria-label="Amendment" className="mt-0.5 ml-2 border-l-2 border-info pl-2 text-xs whitespace-pre-wrap">
+                    {s.amendment.passage && <p><span className="sr-only">Replace: </span><del className="text-fg-muted decoration-fg-subtle">{s.amendment.passage}</del></p>}
+                    {s.amendment.replacement && <p><span className="sr-only">With: </span><ins className="no-underline">{s.amendment.replacement}</ins></p>}
+                  </blockquote>
+                )}
               </li>
             );
           })}

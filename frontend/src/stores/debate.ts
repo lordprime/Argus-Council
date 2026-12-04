@@ -49,7 +49,9 @@ export interface Challenge {
 export interface PositionStance { claimId: string; stance: "endorse" | "object"; reason?: string }
 export interface Position { memberId: string; round: number; conclusion: string; stances: PositionStance[]; ts: string }
 
-export interface Signature { memberId: string; action: "sign" | "amend" | "block"; reason?: string; amendment?: string }
+/** A co-signer's proposed edit: the passage of the deliverable to replace, and what replaces it. */
+export interface Amendment { passage: string; replacement: string }
+export interface Signature { memberId: string; action: "sign" | "amend" | "block"; reason?: string; amendment?: Amendment }
 export interface Consensus {
   round: number;
   claims: { claimId: string; agreement: string; endorse: string[]; object: string[] }[];
@@ -182,9 +184,18 @@ export function reduceDebate(prev: DebateState, type: string, d: D, at: { seq: n
       const claims = (Array.isArray(d.claims) ? d.claims : []).map((c: D) => ({
         claimId: String(c.claim_id), agreement: String(c.agreement ?? ""), endorse: c.endorse ?? [], object: c.object ?? [],
       }));
-      const signatures: Signature[] = (Array.isArray(d.signatures) ? d.signatures : []).map((x: D) => ({
-        memberId: String(x.member_id), action: x.action, reason: x.reason || undefined, amendment: x.amendment || undefined,
-      }));
+      const signatures: Signature[] = (Array.isArray(d.signatures) ? d.signatures : []).map((x: D) => {
+        // The server sends {passage, replacement}; a bare string is read as replacement text alone.
+        // Anything else is dropped, so a stray shape can never reach the page as a React child.
+        const am: D | undefined = typeof x.amendment === "string" ? { replacement: x.amendment }
+          : x.amendment && typeof x.amendment === "object" && !Array.isArray(x.amendment) ? x.amendment : undefined;
+        const passage = typeof am?.passage === "string" ? am.passage : "";
+        const replacement = typeof am?.replacement === "string" ? am.replacement : "";
+        return {
+          memberId: String(x.member_id), action: x.action, reason: typeof x.reason === "string" && x.reason ? x.reason : undefined,
+          amendment: passage || replacement ? { passage, replacement } : undefined,
+        };
+      });
       // Agreement is final for the claims it covers.
       let nextClaims = prev.claims;
       for (const c of claims) {

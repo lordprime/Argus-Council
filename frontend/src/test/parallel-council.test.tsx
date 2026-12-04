@@ -46,7 +46,7 @@ function debateRun(): RunState {
     ev("debate.consensus", {
       round: 1,
       claims: [{ claim_id: "clm_1", agreement: "agreed", endorse: ["m1", "m2", "m3"], object: [] }, { claim_id: "clm_2", agreement: "contested", endorse: ["m3"], object: ["m1", "m2"] }],
-      signatures: [{ member_id: "m1", action: "sign", reason: "accurate" }, { member_id: "m2", action: "amend", reason: "soften wind", amendment: "Wind may grow" }, { member_id: "m3", action: "block", reason: "misrepresents clm_2" }],
+      signatures: [{ member_id: "m1", action: "sign", reason: "accurate" }, { member_id: "m2", action: "amend", reason: "soften wind", amendment: { passage: "Wind will overtake solar", replacement: "Wind may grow" } }, { member_id: "m3", action: "block", reason: "misrepresents clm_2" }],
       quorum_met: true, outcome: "revise",
     }),
     // The same exchanges also arrive as A2A messages; they must not show twice.
@@ -105,6 +105,27 @@ describe("run store: debate", () => {
     const edges = s.comms.filter((c) => c.kind === "challenge").map((c) => `${c.from.id}->${c.to.id}:${c.label}`);
     expect(edges).toEqual(["m2->m1:proof", "m1->m2:defend", "m1->m2:defend", "m2->m1:accepted", "m1->m3:counterexample"]);
     expect(s.comms.some((c) => c.kind === "a2a")).toBe(false);
+  });
+
+  it("reads a signature's amendment as passage and replacement, whatever shape arrives", () => {
+    seq = 0;
+    const sig = (amendment: unknown, reason: unknown = "why") => reduceAll(emptyRun("r", MEMBERS), [
+      ev("debate.consensus", { round: 1, claims: [], quorum_met: true, outcome: "revise", signatures: [{ member_id: "m1", action: "amend", reason, amendment }] }),
+    ]).debate.consensus!.signatures[0]!;
+    // The shape the server sends.
+    expect(sig({ passage: "Wind will dominate", replacement: "Wind may grow" }).amendment).toEqual({ passage: "Wind will dominate", replacement: "Wind may grow" });
+    // Half filled: the missing side is empty, not undefined.
+    expect(sig({ passage: "Drop this" }).amendment).toEqual({ passage: "Drop this", replacement: "" });
+    expect(sig({ replacement: "Add this" }).amendment).toEqual({ passage: "", replacement: "Add this" });
+    // A bare string is replacement text.
+    expect(sig("Wind may grow").amendment).toEqual({ passage: "", replacement: "Wind may grow" });
+    // Nothing usable: no amendment at all.
+    for (const bad of [undefined, null, "", 0, 42, true, [], ["a"], {}, { passage: "", replacement: "" }, { passage: 1, replacement: { x: 1 } }, { other: "x" }]) {
+      expect(sig(bad).amendment).toBeUndefined();
+    }
+    // A non-string reason is dropped too, so it can never be rendered as an object.
+    expect(sig("x", { text: "why" }).reason).toBeUndefined();
+    expect(sig("x", "").reason).toBeUndefined();
   });
 
   it("takes agreement but not an outcome or quorum from a converge-phase consensus", () => {
@@ -167,8 +188,31 @@ describe("Debate view", () => {
     expect(screen.getByText("Sent back to revise")).toBeInTheDocument();
     const sigs = screen.getByRole("list", { name: "Signatures" });
     expect(within(sigs).getByText("amended")).toBeInTheDocument();
-    expect(within(sigs).getByText("Wind may grow")).toBeInTheDocument();
+    const amendment = within(sigs).getByLabelText("Amendment");
+    expect(within(amendment).getByText("Wind will overtake solar").tagName).toBe("DEL");
+    expect(within(amendment).getByText("Wind may grow").tagName).toBe("INS");
     expect(within(sigs).getByText("blocked")).toBeInTheDocument();
+  });
+
+  it("renders every amendment shape a consensus can carry without crashing", () => {
+    seq = 0;
+    const s = reduceAll({ ...emptyRun("r", MEMBERS), status: "running" }, [
+      ev("debate.consensus", {
+        round: 1, claims: [], quorum_met: true, outcome: "revise",
+        signatures: [
+          { member_id: "m1", action: "amend", reason: "only a passage", amendment: { passage: "Cut this line", replacement: "" } },
+          { member_id: "m2", action: "amend", reason: "an older plain string", amendment: "Say it plainly" },
+          { member_id: "m3", action: "amend", reason: "a nested object", amendment: { passage: { text: "x" }, replacement: ["y"] } },
+        ],
+      }),
+    ]);
+    render(<DebatePanel runId="r" state={s} live={false} />);
+    const amendments = within(screen.getByRole("list", { name: "Signatures" })).getAllByLabelText("Amendment");
+    expect(amendments).toHaveLength(2);
+    expect(within(amendments[0]!).getByText("Cut this line").tagName).toBe("DEL");
+    expect(within(amendments[0]!).queryByRole("insertion")).toBeNull();
+    expect(within(amendments[1]!).getByText("Say it plainly").tagName).toBe("INS");
+    expect(within(amendments[1]!).queryByRole("deletion")).toBeNull();
   });
 
   it("shows what the debate cost, summed over its phases, without a timeline row", () => {
