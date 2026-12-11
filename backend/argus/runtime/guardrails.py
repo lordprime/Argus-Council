@@ -154,6 +154,15 @@ class GraphPolicy(_Strict):
     inherit_board: bool = True
 
 
+class MemoryPolicy(_Strict):
+    """Agent memory: each member's run scratchpad, and the council's run-end episodes."""
+
+    scratchpad_entries: int = Field(default=24, ge=1, le=200)  # notes kept before the oldest fold
+    scratchpad_chars: int = Field(default=4_000, ge=1_000, le=40_000)
+    # Record each completed run (question and outcome headline) as an episodic memory of its council.
+    episodic: bool = False
+
+
 class Guardrails(_Strict):
     budget: Budget = Field(default_factory=Budget)
     max_steps: int = Field(default=80, ge=1, le=10_000)
@@ -179,6 +188,7 @@ class Guardrails(_Strict):
     debate: DebatePolicy = Field(default_factory=DebatePolicy)
     spawn: SpawnPolicy = Field(default_factory=SpawnPolicy)
     graph: GraphPolicy = Field(default_factory=GraphPolicy)
+    memory: MemoryPolicy = Field(default_factory=MemoryPolicy)
 
     @classmethod
     def resolve(cls, *layers: dict[str, Any] | None) -> Guardrails:

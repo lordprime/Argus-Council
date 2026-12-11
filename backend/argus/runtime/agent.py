@@ -406,6 +406,11 @@ class AgentRunner:
         # changes from turn to turn (board, working now, guidance).
         stable = "\n".join(p for p in parts if p)
         tail: list[str] = []
+        # The member's own working notes (argus.runtime.scratchpad): current every turn, and kept
+        # out of the history, so condensing the conversation never loses them.
+        pad = getattr(self.ctx, "scratchpads", {}).get(self.member.id)
+        if pad and self._allowed("scratchpad_read"):
+            tail.append(pad.prompt_view())
         bus = self.ctx.extra.get("council_bus")
         if bus is not None:
             tail.append(bus.prompt_for(self.member, self._allowed))

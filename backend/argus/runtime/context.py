@@ -370,6 +370,8 @@ class RunContext:
         self.by_member: dict[str, dict[str, float]] = defaultdict(lambda: {"usd": 0.0, "tokens": 0})
         self.extra: dict[str, Any] = {}
         self.skills: dict[str, Any] = {}  # name -> SkillPackage available to this run
+        # member id -> that member's private working notes (argus.runtime.scratchpad), in-process only.
+        self.scratchpads: dict[str, Any] = {}
         # External notification hook (webhooks); set by the run manager.
         self.notify: Any = lambda event, data: None
 

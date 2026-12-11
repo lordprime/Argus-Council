@@ -21,7 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from argus.core.errors import ArgusError
 from argus.db.base import utcnow
-from argus.db.models import KnowledgeBase, KnowledgeChunk, KnowledgeDocument, MemoryItem
+from argus.db.models import KnowledgeBase, KnowledgeChunk, KnowledgeDocument
+from argus.knowledge import memory
 from argus.knowledge.bm25 import Doc, rank
 from argus.knowledge.tables import TABLE_TYPES, chunk_rows, strip_repeated_heads
 from argus.knowledge.text import (
@@ -41,8 +42,8 @@ MAX_KB_CHUNKS = 2_000
 MAX_KBS_PER_OWNER = 100
 MAX_SEARCH_CHUNKS = 50_000
 MAX_K = 50
-MAX_MEMORY_TEXT = 4_000
-MAX_MEMORY_PER_SCOPE = 2_000
+MAX_MEMORY_TEXT = memory.MAX_MEMORY_TEXT
+MAX_MEMORY_PER_SCOPE = memory.MAX_MEMORY_PER_SCOPE
 EXTRACT_TIMEOUT_S = 30
 MAX_TEXT_CHARS = 1_000_000  # pasted text / fetched pages
 LIBRARY_NAME = "Research library"
@@ -567,90 +568,7 @@ async def read_document(
 
 
 # ------------------------------------------------------------------ memory
-def memory_out(m: MemoryItem) -> dict[str, Any]:
-    return {
-        "id": str(m.id),
-        "council_id": str(m.council_id) if m.council_id else None,
-        "key": m.key,
-        "text": m.text,
-        "tags": list(m.tags or []),
-        "run_id": str(m.run_id) if m.run_id else None,
-        "created_by": m.created_by,
-        "created_at": m.created_at.isoformat() if m.created_at else None,
-        "updated_at": m.updated_at.isoformat() if m.updated_at else None,
-    }
-
-
-def _scope(owner_id: uuid.UUID, council_id: uuid.UUID | None) -> list[Any]:
-    cond: list[Any] = [MemoryItem.owner_id == owner_id]
-    cond.append(MemoryItem.council_id == council_id if council_id else MemoryItem.council_id.is_(None))
-    return cond
-
-
-async def write_memory(
-    db: AsyncSession,
-    *,
-    owner_id: uuid.UUID,
-    council_id: uuid.UUID | None,
-    text: str,
-    key: str = "",
-    tags: Sequence[str] = (),
-    run_id: uuid.UUID | None = None,
-    created_by: str = "",
-) -> MemoryItem:
-    """Insert a note, or update the note with the same non-empty ``key`` in the same scope."""
-    text = text.strip()
-    if not text:
-        raise ArgusError("Memory text is required")
-    if len(text) > MAX_MEMORY_TEXT:
-        raise LimitExceeded(f"Memory text exceeds {MAX_MEMORY_TEXT} characters")
-    key = key.strip()[:120]
-    clean_tags = sorted({t.strip().lower()[:40] for t in tags if t.strip()})[:20]
-    item = None
-    if key:
-        item = (
-            await db.execute(select(MemoryItem).where(*_scope(owner_id, council_id), MemoryItem.key == key))
-        ).scalar_one_or_none()
-    if item is None:
-        count = (
-            await db.execute(select(func.count(MemoryItem.id)).where(*_scope(owner_id, council_id)))
-        ).scalar_one()
-        if count >= MAX_MEMORY_PER_SCOPE:
-            raise LimitExceeded(f"Memory is full ({MAX_MEMORY_PER_SCOPE} items); delete some first")
-        item = MemoryItem(owner_id=owner_id, council_id=council_id, key=key)
-        db.add(item)
-    item.text = text
-    item.tags = clean_tags
-    item.run_id = run_id
-    item.created_by = created_by[:120]
-    await db.flush()
-    return item
-
-
-async def search_memory(
-    db: AsyncSession,
-    *,
-    owner_id: uuid.UUID,
-    council_id: uuid.UUID | None,
-    query: str,
-    k: int = 5,
-) -> list[tuple[float, MemoryItem]]:
-    rows = list(
-        (
-            await db.execute(
-                select(MemoryItem)
-                .where(*_scope(owner_id, council_id))
-                .order_by(MemoryItem.updated_at.desc())
-                .limit(MAX_MEMORY_PER_SCOPE)
-            )
-        ).scalars()
-    )
-    k = max(1, min(k, MAX_K))
-    terms = tokenize(query)
-    if not terms:
-        return [(0.0, m) for m in rows[:k]]
-    docs = []
-    for m in rows:
-        counts, length = term_counts(" ".join([m.key, m.text, *(m.tags or [])]))
-        docs.append(Doc(ref=m, terms=counts, length=length))
-    return rank(terms, docs, k)
+# Long-term agent memory lives in argus.knowledge.memory; these names stay importable from here.
+memory_out = memory.memory_out
+write_memory = memory.write_memory
+search_memory = memory.search_memory

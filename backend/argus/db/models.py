@@ -491,8 +491,16 @@ class KnowledgeChunk(Base):
     terms: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
+MEMORY_KINDS = ("episodic", "semantic", "procedural")
+
+
 class MemoryItem(IdMixin, TimestampMixin, Base):
-    """A long-term note an agent (or user) keeps across runs, scoped to a council when set."""
+    """A long-term note an agent (or user) keeps across runs, scoped to a council when set.
+
+    ``kind`` follows the CoALA taxonomy (Sumers et al., 2023): ``episodic`` (what happened in a
+    run), ``semantic`` (facts) and ``procedural`` (how to do something). Retrieval and decay are in
+    ``argus.knowledge.memory``.
+    """
 
     __tablename__ = "memory_items"
 
@@ -507,6 +515,19 @@ class MemoryItem(IdMixin, TimestampMixin, Base):
         Uuid, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
     )
     created_by: Mapped[str] = mapped_column(String(120), default="")
+    # Agent memory (migration 0025). ``key_scope`` is a hash of (owner, council, key), set only for
+    # keyed notes, so the database refuses a second note with the same key in one scope even when
+    # two writes race. A superseded note (contradicted by a newer one) is kept but no longer recalled.
+    kind: Mapped[str] = mapped_column(String(16), default="semantic", server_default="semantic")
+    importance: Mapped[float] = mapped_column(Float, default=0.5, server_default="0.5")
+    access_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_accessed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    author_role: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    key_scope: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    superseded_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("memory_items.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class CliCredential(IdMixin, TimestampMixin, Base):

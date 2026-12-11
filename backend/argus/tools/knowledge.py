@@ -4,14 +4,15 @@ Which knowledge bases a run may search: the council snapshot's ``knowledge_base_
 when present, otherwise every knowledge base the run's owner has. Knowledge bases the user linked to
 the run (``Run.knowledge_base_ids``) and the owner's research library are always included. The scope
 is cached per run; linking knowledge mid-run drops the cache (``SCOPE_KEY``). Memory is scoped to the
-run's council (or to the owner's council-less memory for ad-hoc runs).
+run's council (or to the owner's council-less memory for ad-hoc runs); its ranking is in
+``argus.knowledge.memory``. Each member's short-term scratchpad tools are in ``argus.tools.memory``.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -20,6 +21,7 @@ from argus.core.errors import ArgusError
 from argus.db.models import KnowledgeBase, Run
 from argus.knowledge import service
 from argus.tools.base import StrList, Tool, ToolCallContext, ToolResult
+from argus.tools.memory import scratchpad_tools
 
 SCOPE_KEY = "knowledge_scope"
 _SCOPE_KEY = SCOPE_KEY
@@ -202,20 +204,38 @@ class KnowledgeRead(Tool):
         )
 
 
+MemoryKind = Literal["episodic", "semantic", "procedural"]
+RECALL_CHARS = 8_000  # one recall, all notes together (LoCoMo: a few notes beat many)
+
+
 class MemoryWrite(Tool):
     name = "memory_write"
     description = (
         "Save a durable note to this council's long-term memory so future runs can recall it. "
-        "Use a short `key` to update an existing note instead of duplicating it."
+        "kind: semantic (a fact, the default), episodic (what happened) or procedural (how to do "
+        "something). Use a short `key` to update an existing note instead of duplicating it, "
+        "`supersedes` with a note id when this note corrects or contradicts that one, `importance` "
+        "(0 to 1) for how much it matters, and `expires_in_days` for notes that go stale."
     )
 
     class Args(BaseModel):
         text: str = Field(min_length=1, max_length=service.MAX_MEMORY_TEXT)
         key: str = Field(default="", max_length=120)
         tags: StrList = Field(default_factory=list, max_length=20)
+        kind: MemoryKind | None = Field(default=None, description="Default semantic; kept on update")
+        importance: float | None = Field(default=None, ge=0, le=1)
+        expires_in_days: float | None = Field(default=None, gt=0, le=3650)
+        supersedes: str | None = Field(default=None, max_length=64, description="Id of a note this replaces")
 
     async def run(self, args: Args, ctx: ToolCallContext) -> ToolResult:
         scope = await _scope(ctx)
+        now = datetime.now(UTC)
+        supersedes = None
+        if args.supersedes:
+            try:
+                supersedes = uuid.UUID(args.supersedes.strip())
+            except ValueError:
+                return ToolResult.error(f"supersedes must be a memory id, not '{args.supersedes}'")
         try:
             async with ctx.run.sessionmaker() as s:
                 item = await service.write_memory(
@@ -227,14 +247,22 @@ class MemoryWrite(Tool):
                     tags=args.tags,
                     run_id=ctx.run.run_id,
                     created_by=ctx.member_name,
+                    kind=args.kind,
+                    importance=args.importance,
+                    expires_at=now + timedelta(days=args.expires_in_days) if args.expires_in_days else None,
+                    author_role=ctx.role,
+                    supersedes=supersedes,
+                    now=now,
                 )
                 await s.commit()
-                item_id = str(item.id)
+                item_id, kind = str(item.id), item.kind
         except ArgusError as exc:
             return ToolResult.error(exc.message)
         return ToolResult(
-            f"Saved memory {item_id}" + (f" (key '{args.key}')" if args.key else ""),
-            data={"memory_id": item_id, "key": args.key},
+            f"Saved memory {item_id} ({kind})"
+            + (f" (key '{args.key}')" if args.key else "")
+            + (f", superseding {supersedes}" if supersedes else ""),
+            data={"memory_id": item_id, "key": args.key, "kind": kind},
         )
 
 
@@ -242,32 +270,55 @@ class MemorySearch(Tool):
     name = "memory_search"
     parallel_safe = True
     description = (
-        "Recall notes from this council's long-term memory (saved in earlier runs). "
-        "An empty query returns the most recent notes."
+        "Recall notes from this council's long-term memory (saved in earlier runs), ranked by "
+        "relevance, recency, importance and use. Restrict with `kinds`. An empty query returns the "
+        "most recent notes."
     )
 
     class Args(BaseModel):
         query: str = Field(default="", max_length=500)
         k: int = Field(default=5, ge=1, le=20)
+        kinds: list[MemoryKind] | None = Field(default=None, max_length=3)
 
     async def run(self, args: Args, ctx: ToolCallContext) -> ToolResult:
         scope = await _scope(ctx)
         async with ctx.run.sessionmaker() as s:
             ranked = await service.search_memory(
-                s, owner_id=ctx.run.owner_id, council_id=scope["council_id"], query=args.query, k=args.k
+                s,
+                owner_id=ctx.run.owner_id,
+                council_id=scope["council_id"],
+                query=args.query,
+                k=args.k,
+                kinds=args.kinds,
+                touch=True,
             )
+            await s.commit()
         if not ranked:
             return ToolResult("No matching memories.", data={"items": []})
-        lines = []
+        lines: list[str] = []
+        used = 0
         for _score, m in ranked:
-            label = f"[memory {m.id}" + (f" key={m.key}" if m.key else "") + "]"
+            when = m.updated_at.date().isoformat() if m.updated_at else "?"
+            label = f"[memory {m.id} {m.kind} {when}" + (f" key={m.key}" if m.key else "") + "]"
             tags = f" tags: {', '.join(m.tags)}" if m.tags else ""
-            lines.append(f"{label}{tags}\n{m.text}")
+            body = m.text
+            room = RECALL_CHARS - used
+            if lines and room < 200:
+                break
+            if len(body) > room:
+                body = body[: max(room - 1, 0)].rstrip() + "…"
+            used += len(body)
+            lines.append(f"{label}{tags}\n{body}")
         return ToolResult(
             "\n\n".join(lines),
-            data={"items": [{"id": str(m.id), "key": m.key, "score": score} for score, m in ranked]},
+            data={
+                "items": [
+                    {"id": str(m.id), "key": m.key, "kind": m.kind, "score": score}
+                    for score, m in ranked[: len(lines)]
+                ]
+            },
         )
 
 
 def knowledge_tools() -> list[Tool]:
-    return [KnowledgeSearch(), KnowledgeRead(), MemoryWrite(), MemorySearch()]
+    return [KnowledgeSearch(), KnowledgeRead(), MemoryWrite(), MemorySearch(), *scratchpad_tools()]

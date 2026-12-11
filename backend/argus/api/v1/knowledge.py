@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, File, Query, Response, UploadFile, status
@@ -12,8 +13,9 @@ from sqlalchemy import Text, cast, func, or_, select
 
 from argus.api.deps import CurrentPrincipal, DbDep, SettingsDep, write_scope
 from argus.core.errors import ArgusError, Conflict, NotFound
+from argus.db.base import utcnow
 from argus.db.models import Council, KnowledgeBase, KnowledgeDocument, MemoryItem
-from argus.knowledge import service
+from argus.knowledge import memory, service
 from argus.knowledge.service import MAX_FILE_BYTES, MAX_TEXT_CHARS, LimitExceeded
 from argus.tools.web import FetchBlocked, default_client, default_resolver, fetch_raw, readable
 
@@ -41,11 +43,27 @@ class UrlDocumentIn(BaseModel):
     title: str | None = Field(default=None, max_length=300)
 
 
+MemoryKind = Literal["episodic", "semantic", "procedural"]
+
+
 class MemoryIn(BaseModel):
     text: str = Field(min_length=1, max_length=service.MAX_MEMORY_TEXT)
     key: str = Field(default="", max_length=120)
     tags: list[str] = Field(default_factory=list, max_length=20)
     council_id: uuid.UUID | None = None
+    kind: MemoryKind | None = None  # semantic for a new note; an update by key keeps the old kind
+    importance: float | None = Field(default=None, ge=0, le=1)
+    expires_at: datetime | None = None
+    supersedes: uuid.UUID | None = None  # a note of the same scope this one replaces
+
+
+class MemoryPatch(BaseModel):
+    text: str | None = Field(default=None, min_length=1, max_length=service.MAX_MEMORY_TEXT)
+    tags: list[str] | None = Field(default=None, max_length=20)
+    kind: MemoryKind | None = None
+    importance: float | None = Field(default=None, ge=0, le=1)
+    expires_at: datetime | None = None  # null clears the expiry
+    current: bool | None = None  # true makes a superseded note current again
 
 
 def _kb_out(kb: KnowledgeBase, stats: dict[str, int]) -> dict:
@@ -276,13 +294,24 @@ async def list_memory(
     scope: Annotated[str, Query(pattern="^(all|council|global)$")] = "all",
     q: Annotated[str, Query(max_length=500)] = "",
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    kind: Annotated[list[MemoryKind] | None, Query()] = None,
+    active: bool = False,
 ) -> dict:
-    """List memory items. ``council_id`` narrows to one council; ``scope=global`` to council-less items."""
+    """List memory items. ``council_id`` narrows to one council; ``scope=global`` to council-less items.
+    ``kind`` (repeatable) keeps those kinds; ``active`` hides expired and superseded notes. A query
+    within one scope is ranked as agents recall (argus.knowledge.memory), without counting as a recall."""
+    now = utcnow()
     if q.strip() and (council_id or scope == "global"):
         ranked = await service.search_memory(
-            db, owner_id=principal.id, council_id=council_id, query=q, k=min(limit, service.MAX_K)
+            db,
+            owner_id=principal.id,
+            council_id=council_id,
+            query=q,
+            k=min(limit, service.MAX_K),
+            kinds=kind,
+            now=now,
         )
-        return {"items": [{**service.memory_out(m), "score": s} for s, m in ranked]}
+        return {"items": [{**service.memory_out(m, now), "score": s} for s, m in ranked]}
     stmt = select(MemoryItem).where(MemoryItem.owner_id == principal.id)
     if council_id is not None:
         stmt = stmt.where(MemoryItem.council_id == council_id)
@@ -290,6 +319,10 @@ async def list_memory(
         stmt = stmt.where(MemoryItem.council_id.is_(None))
     elif scope == "council":
         stmt = stmt.where(MemoryItem.council_id.is_not(None))
+    if kind:
+        stmt = stmt.where(MemoryItem.kind.in_(kind))
+    if active:
+        stmt = stmt.where(MemoryItem.superseded_by.is_(None))
     if q.strip():
         # Filter in SQL, before the limit: filtering the newest ``limit`` rows afterwards hid every
         # older match.
@@ -302,7 +335,9 @@ async def list_memory(
             )
         )
     rows = list((await db.execute(stmt.order_by(MemoryItem.updated_at.desc()).limit(limit))).scalars())
-    return {"items": [service.memory_out(m) for m in rows]}
+    if active:
+        rows = [m for m in rows if not memory.is_expired(m, now)]
+    return {"items": [service.memory_out(m, now) for m in rows]}
 
 
 @router.post("/memory", status_code=status.HTTP_201_CREATED)
@@ -319,7 +354,38 @@ async def create_memory(data: MemoryIn, principal: CurrentPrincipal, db: DbDep) 
         key=data.key,
         tags=data.tags,
         created_by="user",
+        kind=data.kind,
+        importance=data.importance,
+        expires_at=data.expires_at,
+        supersedes=data.supersedes,
     )
+    await db.refresh(item)
+    return service.memory_out(item)
+
+
+@router.patch("/memory/{item_id}")
+async def update_memory(
+    item_id: uuid.UUID, data: MemoryPatch, principal: CurrentPrincipal, db: DbDep
+) -> dict:
+    item = await db.get(MemoryItem, item_id)
+    if item is None or item.owner_id != principal.id:
+        raise NotFound("Memory item not found")
+    fields = data.model_fields_set
+    if data.text is not None:
+        item.text = data.text.strip()
+        if not item.text:
+            raise ArgusError("Memory text is required")
+    if data.tags is not None:
+        item.tags = sorted({t.strip().lower()[:40] for t in data.tags if t.strip()})[:20]
+    if data.kind is not None:
+        item.kind = data.kind
+    if data.importance is not None:
+        item.importance = data.importance
+    if "expires_at" in fields:
+        item.expires_at = memory.aware(data.expires_at)
+    if data.current:
+        item.superseded_by = None
+    await db.flush()
     await db.refresh(item)
     return service.memory_out(item)
 

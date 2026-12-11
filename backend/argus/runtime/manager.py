@@ -456,6 +456,8 @@ class RunManager:
             "runtime_s": round(ctx.engine.runtime_s, 1),
         }
         await _best_effort(ctx.budget_update(final=True), "run.budget_unrecorded")
+        if status == "completed" and ctx.depth == 0 and ctx.engine.rails.memory.episodic:
+            await _best_effort(self._record_episode(ctx, result), "run.episode_unrecorded")
         await _retry(
             lambda: self._set(
                 ctx.run_id,
@@ -488,6 +490,23 @@ class RunManager:
             "run.terminal_event_unrecorded",
             run_id=ctx.run_id,
         )
+
+    async def _record_episode(self, ctx: RunContext, result: str) -> None:
+        """Remember a completed run as one episodic memory of its council: the question and the
+        outcome's headline (``guardrails.memory.episodic``; see argus.knowledge.memory)."""
+        from argus.knowledge.memory import record_episode
+
+        council = uuid.UUID(ctx.sink.council_id) if ctx.sink.council_id else None  # stored as a string
+        async with self.sessionmaker() as s:
+            await record_episode(
+                s,
+                owner_id=ctx.owner_id,
+                council_id=council,
+                run_id=ctx.run_id,
+                question=ctx.topic,
+                outcome=result,
+            )
+            await s.commit()
 
     async def _auto_export(self, ctx: RunContext, markdown: str) -> None:
         from argus.services.exports import export_markdown, export_report
