@@ -255,7 +255,7 @@ cancelled runs and sub-councils record nothing.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /memory` | List notes: `scope` (`all`, `council` or `global`), `council_id`, `q`, `kind` (repeatable), `active=true` to hide expired and superseded notes. A `q` within one scope is ranked as above, without counting as a recall |
+| `GET /memory` | List notes: `scope` (`all`, `council` or `global`), `council_id`, `q`, `kind` (repeatable), `active=true` to hide expired and superseded notes. A `q` within one scope is ranked as above, without counting as a recall. Other listings are newest first, up to `limit` (default 200, at most 500); a full page also returns `next_before` and `next_before_id`, to pass back as `before` and `before_id` for the next page |
 | `POST /memory` | Add or update a note: `text`, `key`, `tags`, `council_id`, `kind`, `importance`, `expires_at`, `supersedes` |
 | `PATCH /memory/{id}` | Change `text`, `tags`, `kind`, `importance` or `expires_at` (`null` clears it); `current: true` makes a superseded note current again |
 | `DELETE /memory/{id}` | Remove a note |

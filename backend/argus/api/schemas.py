@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from argus.core.security import WRITE_SCOPES
 
@@ -15,6 +16,28 @@ CouncilMode = Literal["general", "research", "coding", "chat"]
 
 class ORM(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+# Free-form JSON objects a client stores (seat config, provider options, guardrails, A2A metadata)
+# are capped by their serialised size, so one field cannot fill a row with megabytes.
+MAX_JSON_FIELD_BYTES = 16 * 1024
+MAX_GUARDRAILS_BYTES = 64 * 1024
+
+
+def json_size(v: Any) -> int:
+    return len(json.dumps(v, default=str, separators=(",", ":")).encode())
+
+
+def _json_within(limit: int):  # type: ignore[no-untyped-def]
+    def check(v: Any) -> Any:
+        if v is not None and json_size(v) > limit:
+            raise ValueError(f"must be at most {limit // 1024} KiB as JSON")
+        return v
+
+    return check
+
+
+SmallJson = Annotated[dict[str, Any], AfterValidator(_json_within(MAX_JSON_FIELD_BYTES))]
 
 
 # ---------------------------------------------------------------- auth
@@ -103,7 +126,7 @@ class MemberIn(BaseModel):
     system_prompt: str = Field(default="", max_length=20_000)
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     enabled: bool = True
-    config: dict[str, Any] = Field(default_factory=dict)
+    config: SmallJson = Field(default_factory=dict)
 
 
 class MemberPatch(BaseModel):
@@ -115,7 +138,7 @@ class MemberPatch(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     enabled: bool | None = None
     position: int | None = Field(default=None, ge=0)
-    config: dict[str, Any] | None = None
+    config: SmallJson | None = None
 
 
 class MemberOut(ORM):
@@ -133,6 +156,8 @@ class MemberOut(ORM):
 
 def _valid_guardrails(v: dict[str, Any] | None) -> dict[str, Any] | None:
     """Reject unknown keys or bad values when a council or run is saved, not when it later starts."""
+    if v and json_size(v) > MAX_GUARDRAILS_BYTES:
+        raise ValueError(f"Invalid guardrails: at most {MAX_GUARDRAILS_BYTES // 1024} KiB as JSON")
     if v:
         from pydantic import ValidationError
 
@@ -156,11 +181,13 @@ class CouncilIn(BaseModel):
     max_size: int = Field(default=12, ge=1, le=64)
     guardrails: dict[str, Any] = Field(default_factory=dict)
     members: list[MemberIn] | None = Field(
-        default=None, description="Explicit seats. Omit to seat the default roster for the mode."
+        default=None,
+        max_length=64,
+        description="Explicit seats. Omit to seat the default roster for the mode.",
     )
     size: int | None = Field(default=None, ge=1, le=64, description="Seats to fill from the default roster.")
-    default_provider: str = "mock"
-    default_model: str = "mock-1"
+    default_provider: str = Field(default="mock", max_length=40)
+    default_model: str = Field(default="mock-1", max_length=120)
 
     @model_validator(mode="after")
     def _bounds(self) -> CouncilIn:
@@ -187,8 +214,8 @@ class CouncilPatch(BaseModel):
 
 class ResizeIn(BaseModel):
     size: int = Field(ge=1, le=64)
-    provider: str | None = None
-    model: str | None = None
+    provider: str | None = Field(default=None, max_length=40)
+    model: str | None = Field(default=None, max_length=120)
 
 
 class CouncilOut(ORM):
@@ -218,7 +245,7 @@ class ProviderConfigIn(BaseModel):
     api_key: str | None = Field(default=None, max_length=4000)
     default_model: str | None = Field(default=None, max_length=120)
     enabled: bool = True
-    options: dict[str, Any] = Field(default_factory=dict)
+    options: SmallJson = Field(default_factory=dict)
 
 
 class ProviderConfigPatch(BaseModel):
@@ -226,7 +253,7 @@ class ProviderConfigPatch(BaseModel):
     api_key: str | None = Field(default=None, max_length=4000)
     default_model: str | None = Field(default=None, max_length=120)
     enabled: bool | None = None
-    options: dict[str, Any] | None = None
+    options: SmallJson | None = None
 
 
 class ProviderConfigOut(ORM):
@@ -389,7 +416,15 @@ class A2AUserMessage(BaseModel):
     role: Literal["user"] = "user"
     parts: list[A2APart] = Field(min_length=1, max_length=20)
     messageId: str | None = Field(default=None, max_length=80)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: SmallJson = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _bounded_extras(self) -> A2AUserMessage:
+        if self.model_extra and json_size(self.model_extra) > MAX_JSON_FIELD_BYTES:
+            raise ValueError(
+                f"extra message fields must be at most {MAX_JSON_FIELD_BYTES // 1024} KiB as JSON"
+            )
+        return self
 
 
 class A2ASendIn(BaseModel):
@@ -400,7 +435,7 @@ class A2ASendIn(BaseModel):
 
 class InterventionIn(BaseModel):
     kind: Literal["message", "intercept", "hold", "release", "correct", "halt_all", "release_all"]
-    target: dict[str, Any] = Field(default_factory=dict)
+    target: SmallJson = Field(default_factory=dict)
     text: str | None = Field(default=None, max_length=20_000)
     scope: Literal["thought", "member", "council"] | None = None
 
@@ -439,20 +474,25 @@ class SkillPatch(BaseModel):
 _CONN_NAME = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9][a-z0-9_\-]*$")
 McpTrust = Literal["trusted", "ask", "blocked"]
 _ToolName = Annotated[str, Field(min_length=1, max_length=200)]
+_Pattern = Annotated[str, Field(max_length=200)]
+_RiskTag = Annotated[str, Field(max_length=64)]
+_Arg = Annotated[str, Field(max_length=4000)]
+_Headers = dict[Annotated[str, Field(min_length=1, max_length=200)], Annotated[str, Field(max_length=8000)]]
 
 
 class McpServerIn(BaseModel):
     name: str = _CONN_NAME
     transport: Literal["http", "stdio"] = "http"
     url: str | None = Field(default=None, max_length=500)
-    command: list[str] = Field(default_factory=list, max_length=50)
-    headers: dict[str, str] = Field(
+    command: list[_Arg] = Field(default_factory=list, max_length=50)
+    headers: _Headers = Field(
         default_factory=dict,
+        max_length=50,
         description="Extra headers (e.g. Authorization); "
         "for stdio, environment variables. Stored encrypted, never returned.",
     )
-    tool_allow: list[str] = Field(default_factory=lambda: ["*"], max_length=200)
-    risk: list[str] = Field(default_factory=lambda: ["network"], max_length=20)
+    tool_allow: list[_Pattern] = Field(default_factory=lambda: ["*"], max_length=200)
+    risk: list[_RiskTag] = Field(default_factory=lambda: ["network"], max_length=20)
     trust: McpTrust = Field(
         default="ask",
         description="trusted: tools run without extra approval; ask: every tool call needs approval; "
@@ -466,9 +506,9 @@ class McpServerIn(BaseModel):
 
 class McpServerPatch(BaseModel):
     url: str | None = Field(default=None, max_length=500)
-    headers: dict[str, str] | None = None
-    tool_allow: list[str] | None = Field(default=None, max_length=200)
-    risk: list[str] | None = Field(default=None, max_length=20)
+    headers: _Headers | None = Field(default=None, max_length=50)
+    tool_allow: list[_Pattern] | None = Field(default=None, max_length=200)
+    risk: list[_RiskTag] | None = Field(default=None, max_length=20)
     trust: McpTrust | None = None
     require_approval: list[_ToolName] | None = Field(default=None, max_length=200)
     enabled: bool | None = None

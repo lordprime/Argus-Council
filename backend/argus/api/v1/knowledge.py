@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 import httpx
 from fastapi import APIRouter, File, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import Text, cast, func, or_, select
+from sqlalchemy import Text, and_, cast, func, or_, select
 
 from argus.api.deps import CurrentPrincipal, DbDep, SettingsDep, write_scope
 from argus.core.errors import ArgusError, Conflict, NotFound
@@ -44,12 +44,14 @@ class UrlDocumentIn(BaseModel):
 
 
 MemoryKind = Literal["episodic", "semantic", "procedural"]
+# Stored tags are trimmed to 40 characters (argus.knowledge.memory); longer ones are still accepted.
+_Tag = Annotated[str, Field(max_length=200)]
 
 
 class MemoryIn(BaseModel):
     text: str = Field(min_length=1, max_length=service.MAX_MEMORY_TEXT)
     key: str = Field(default="", max_length=120)
-    tags: list[str] = Field(default_factory=list, max_length=20)
+    tags: list[_Tag] = Field(default_factory=list, max_length=20)
     council_id: uuid.UUID | None = None
     kind: MemoryKind | None = None  # semantic for a new note; an update by key keeps the old kind
     importance: float | None = Field(default=None, ge=0, le=1)
@@ -59,7 +61,7 @@ class MemoryIn(BaseModel):
 
 class MemoryPatch(BaseModel):
     text: str | None = Field(default=None, min_length=1, max_length=service.MAX_MEMORY_TEXT)
-    tags: list[str] | None = Field(default=None, max_length=20)
+    tags: list[_Tag] | None = Field(default=None, max_length=20)
     kind: MemoryKind | None = None
     importance: float | None = Field(default=None, ge=0, le=1)
     expires_at: datetime | None = None  # null clears the expiry
@@ -307,10 +309,21 @@ async def list_memory(
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
     kind: Annotated[list[MemoryKind] | None, Query()] = None,
     active: bool = False,
+    before: Annotated[
+        datetime | None, Query(description="Cursor: items last updated before this (unranked listings only)")
+    ] = None,
+    before_id: Annotated[
+        uuid.UUID | None,
+        Query(
+            description="Cursor tie-breaker: with `before`, also the items updated at exactly `before` whose "
+            "id sorts below this (pass `next_before` and `next_before_id` from a page)"
+        ),
+    ] = None,
 ) -> dict:
     """List memory items. ``council_id`` narrows to one council; ``scope=global`` to council-less items.
     ``kind`` (repeatable) keeps those kinds; ``active`` hides expired and superseded notes. A query
-    within one scope is ranked as agents recall (argus.knowledge.memory), without counting as a recall."""
+    within one scope is ranked as agents recall (argus.knowledge.memory), without counting as a recall.
+    Unranked listings are newest first; a full page carries ``next_before``/``next_before_id``."""
     now = utcnow()
     if q.strip() and (council_id or scope == "global"):
         ranked = await service.search_memory(
@@ -345,10 +358,29 @@ async def list_memory(
                 func.lower(cast(MemoryItem.tags, Text)).like(needle, escape="\\"),
             )
         )
-    rows = list((await db.execute(stmt.order_by(MemoryItem.updated_at.desc()).limit(limit))).scalars())
-    if active:
-        rows = [m for m in rows if not memory.is_expired(m, now)]
-    return {"items": [service.memory_out(m, now) for m in rows]}
+    if before is not None and before_id is not None:
+        # Keyset on (updated_at, id): items sharing a timestamp across a page boundary are neither
+        # skipped nor repeated.
+        stmt = stmt.where(
+            or_(
+                MemoryItem.updated_at < before,
+                and_(MemoryItem.updated_at == before, MemoryItem.id < before_id),
+            )
+        )
+    elif before is not None:
+        stmt = stmt.where(MemoryItem.updated_at < before)
+    page = list(
+        (
+            await db.execute(stmt.order_by(MemoryItem.updated_at.desc(), MemoryItem.id.desc()).limit(limit))
+        ).scalars()
+    )
+    rows = [m for m in page if not memory.is_expired(m, now)] if active else page
+    body: dict = {"items": [service.memory_out(m, now) for m in rows]}
+    if len(page) == limit:
+        # A full page (counted before expired notes are hidden) may have more after it.
+        body["next_before"] = page[-1].updated_at.isoformat()
+        body["next_before_id"] = str(page[-1].id)
+    return body
 
 
 @router.post("/memory", status_code=status.HTTP_201_CREATED)
