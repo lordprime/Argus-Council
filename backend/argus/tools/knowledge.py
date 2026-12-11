@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from argus.core.errors import ArgusError
 from argus.db.models import KnowledgeBase, Run
-from argus.knowledge import service
+from argus.knowledge import retrieval, service
 from argus.tools.base import StrList, Tool, ToolCallContext, ToolResult
 from argus.tools.memory import scratchpad_tools
 
@@ -65,15 +65,20 @@ class KnowledgeSearch(Tool):
     parallel_safe = True
     description = (
         "Search the user's uploaded knowledge bases (documents) for passages relevant to a query. "
-        "Returns ranked passages with citations [knowledge base/document#chunk]; cite them when used."
+        "Returns ranked passages with citations [knowledge base/document#chunk]; cite them when used. "
+        "The query is expanded with related terms from the best passages, near-duplicates are "
+        "dropped and the results are diversified; passages found only through the expansion are "
+        "marked 'via expansion'. Set expand=false for exact-term matching."
     )
 
     class Args(BaseModel):
         query: str = Field(min_length=1, max_length=500)
-        k: int = Field(default=5, ge=1, le=20)
+        k: int = Field(default=retrieval.DEFAULT_K, ge=1, le=retrieval.MAX_K)
         knowledge_bases: StrList | None = Field(
             default=None, max_length=20, description="Restrict to these knowledge base names"
         )
+        expand: bool = Field(default=True, description="Add related terms from the best passages (RM3)")
+        diversify: bool = Field(default=True, description="Drop near-duplicates and diversify (MMR)")
 
     async def run(self, args: Args, ctx: ToolCallContext) -> ToolResult:
         scope = await _scope(ctx)
@@ -92,7 +97,15 @@ class KnowledgeSearch(Tool):
         else:
             ids = list(kbs.values())
         async with ctx.run.sessionmaker() as s:
-            found = await service.search(s, ids, args.query, args.k)
+            found = await service.search(
+                s,
+                ids,
+                args.query,
+                args.k,
+                expand=args.expand,
+                dedup=args.diversify,
+                diversify=args.diversify,
+            )
         results = found["results"]
         if not results:
             return ToolResult(
@@ -119,12 +132,21 @@ class KnowledgeSearch(Tool):
                     {**source, "snippet": r["snippet"][:280], "claim_refs": []},
                     step_id=ctx.step_id,
                 )
-            lines.append(f"[{i}] [Source {source['n']}] {r['citation']} (score {r['score']})\n{r['text']}")
-        citations = [
-            {k: r[k] for k in ("kb_name", "kb_id", "document_id", "filename", "chunk_index", "score")}
-            for r in results
-        ]
-        return ToolResult("\n\n".join(lines), data={"results": citations, "terms": found["terms"]})
+            prov = r.get("provenance") or {}
+            via = (
+                f", via expansion: {', '.join(prov.get('expansion_terms') or [])}"
+                if prov.get("matched_by") == ["expansion"]
+                else ""
+            )
+            lines.append(
+                f"[{i}] [Source {source['n']}] {r['citation']} (score {r['score']}{via})\n{r['text']}"
+            )
+        keys = ("kb_name", "kb_id", "document_id", "filename", "chunk_index", "score", "scores", "provenance")
+        citations = [{k: r[k] for k in keys if k in r} for r in results]
+        return ToolResult(
+            "\n\n".join(lines),
+            data={"results": citations, "terms": found["terms"], "pipeline": found.get("pipeline", {})},
+        )
 
 
 class KnowledgeRead(Tool):

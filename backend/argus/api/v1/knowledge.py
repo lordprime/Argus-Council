@@ -147,6 +147,11 @@ async def create_kb(data: KnowledgeBaseIn, principal: CurrentPrincipal, db: DbDe
     return _kb_out(kb, {})
 
 
+_EXPAND = "Add RM3 pseudo-relevance-feedback terms and fuse both rankings (RRF)"
+_DEDUP = "Drop near-duplicate passages"
+_DIVERSIFY = "Re-rank for diversity (MMR, lambda 0.7)"
+
+
 @router.get("/knowledge-bases/search")
 async def search_all(
     principal: CurrentPrincipal,
@@ -154,13 +159,16 @@ async def search_all(
     q: Annotated[str, Query(min_length=1, max_length=500)],
     k: Annotated[int, Query(ge=1, le=service.MAX_K)] = 10,
     kb: Annotated[list[uuid.UUID] | None, Query()] = None,
+    expand: Annotated[bool, Query(description=_EXPAND)] = False,
+    dedup: Annotated[bool, Query(description=_DEDUP)] = False,
+    diversify: Annotated[bool, Query(description=_DIVERSIFY)] = False,
 ) -> dict:
     """Search across the caller's knowledge bases, optionally filtered by ``kb`` ids."""
     q_ids = select(KnowledgeBase.id).where(KnowledgeBase.owner_id == principal.id)
     if kb:
         q_ids = q_ids.where(KnowledgeBase.id.in_(kb))
     ids = [r[0] for r in await db.execute(q_ids)]
-    return await service.search(db, ids, q, k)
+    return await service.search(db, ids, q, k, expand=expand, dedup=dedup, diversify=diversify)
 
 
 @router.get("/knowledge-bases/{kb_id}")
@@ -280,9 +288,12 @@ async def search_kb(
     db: DbDep,
     q: Annotated[str, Query(min_length=1, max_length=500)],
     k: Annotated[int, Query(ge=1, le=service.MAX_K)] = 10,
+    expand: Annotated[bool, Query(description=_EXPAND)] = False,
+    dedup: Annotated[bool, Query(description=_DEDUP)] = False,
+    diversify: Annotated[bool, Query(description=_DIVERSIFY)] = False,
 ) -> dict:
     kb = await _owned_kb(db, principal.id, kb_id)
-    return await service.search(db, [kb.id], q, k)
+    return await service.search(db, [kb.id], q, k, expand=expand, dedup=dedup, diversify=diversify)
 
 
 # ------------------------------------------------------------------ memory

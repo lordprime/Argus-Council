@@ -18,7 +18,8 @@ flowchart LR
     TK --> DB[(knowledge_chunks)]
     Q[knowledge_search or<br/>GET /knowledge-bases/search] --> BM[BM25 rank]
     DB --> BM
-    BM --> R[Passages with citations<br/>knowledge base / document # chunk]
+    BM --> RP[Optional: RM3 expansion, RRF fusion,<br/>near-duplicate removal, MMR]
+    RP --> R[Passages with citations<br/>knowledge base / document # chunk]
 ```
 
 | Endpoint | Purpose |
@@ -28,7 +29,7 @@ flowchart LR
 | `PATCH /knowledge-bases/{id}`, `DELETE /knowledge-bases/{id}` | Rename or delete (with its documents) |
 | `POST /knowledge-bases/{id}/documents` | Upload one file (multipart field `file`) |
 | `GET /knowledge-bases/{id}/documents`, `DELETE .../documents/{doc_id}` | List or remove documents |
-| `GET /knowledge-bases/{id}/search?q=...&k=10` | Search one knowledge base |
+| `GET /knowledge-bases/{id}/search?q=...&k=10` | Search one knowledge base (pipeline switches below) |
 | `GET /knowledge-bases/search?q=...&kb=<id>&kb=<id>` | Search several, or all of yours |
 
 Accepted files, up to 5 MB each:
@@ -71,6 +72,69 @@ are told to cite. They can restrict a search to named knowledge bases.
 `start`/`next` for long documents. A spreadsheet comes back as its complete rows, so an agent can
 compute totals, ranges and comparisons over the full table rather than over the passages a search
 happened to return.
+
+### Retrieval pipeline
+
+A search scores chunks with Okapi BM25 (k1 1.5, b 0.75, with the non-negative IDF Lucene uses) and
+can then run four more stages, all in pure Python with no model, embedding or network call, and
+deterministic for the same data and query:
+
+| Stage | What it does | Setting |
+| --- | --- | --- |
+| BM25 | Ranks every chunk that holds a query term | always |
+| RM3 expansion | Takes the 10 best chunks as relevant, adds the 10 terms they share most, weighted 50/50 with the query, and ranks again | `expand` |
+| Reciprocal Rank Fusion | Merges the plain and expanded rankings with `1 / (60 + rank)`, top 150 of each | with `expand` |
+| Near-duplicate removal | Drops a chunk whose 64-bit SimHash is within 3 bits of a better one and shares half its terms, or that shares 85% of its terms | `dedup` |
+| MMR | Re-orders the best `max(4k, 40)` chunks, balancing relevance against overlap with the chunks already picked (lambda 0.7) | `diversify` |
+
+Fusion keeps chunks that match the original query ahead of chunks found only through expansion
+terms, so expansion widens recall (a search for "refund" also finds the passage that only says
+"reimbursement") without pushing exact matches down.
+
+**Defaults.** `knowledge_search` runs every stage and returns 8 passages by default, 20 at most.
+Agents can pass `expand=false` for exact-term matching or `diversify=false` to keep near-duplicates
+and plain fused order. The REST endpoints keep plain BM25 order unless you add `expand=true`,
+`dedup=true` or `diversify=true`; `k` defaults to 10 and goes up to 50 there. The small default for
+agents follows the "Lost in the Middle" finding that models use evidence in the middle of a long
+context poorly, so a few varied, well-ranked passages serve them better than many.
+
+**Scores and provenance.** Every result keeps `score` (its BM25 score for the query) and adds:
+
+```json
+{
+  "scores": {"bm25": 3.41, "bm25_expanded": 2.97, "rrf": 0.032787, "mmr": 0.7},
+  "provenance": {
+    "matched_by": ["query", "expansion"],
+    "ranks": {"query": 1, "expansion": 2},
+    "matched_terms": ["refund"],
+    "expansion_terms": ["reimbursement"],
+    "near_duplicates": 1
+  }
+}
+```
+
+and the response has a `pipeline` object: whether the query was expanded, the expansion terms and
+their weights, how many candidates were fused, how many near-duplicates were removed, whether MMR
+ran and whether the prefilter below was used. Agents see "via expansion: ..." on passages that
+only expansion terms matched.
+
+**Large scopes.** A search over at most 5,000 chunks scores all of them. Above that, the database
+first narrows the scope to chunks whose text contains a query term (a case-insensitive `LIKE`), and
+those are scored with the whole scope's chunk count and average length, so the ranking is the same
+as a full scan; expansion terms are fetched the same way. The prefilter applies only when every
+query term is plain ASCII (other queries are scanned whole), and a `LIKE '%term%'` still reads the
+table, so it bounds the Python work rather than the database's. Either way at most 50,000 chunks,
+the newest, are scored, and `truncated` says when more were left out.
+
+**References.** S. Robertson and H. Zaragoza, "The Probabilistic Relevance Framework: BM25 and
+Beyond" (2009); V. Lavrenko and W. B. Croft, "Relevance-Based Language Models" (SIGIR 2001) and
+N. Abdul-Jaleel et al., "UMass at TREC 2004" (RM3); G. Cormack, C. Clarke and S. Buettcher,
+"Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods" (SIGIR 2009);
+M. Charikar, "Similarity Estimation Techniques from Rounding Algorithms" (STOC 2002) and G. Manku,
+A. Jain and A. Das Sarma, "Detecting Near-Duplicates for Web Crawling" (WWW 2007); J. Carbonell
+and J. Goldstein, "The Use of MMR, Diversity-Based Reranking for Reordering Documents and
+Producing Summaries" (SIGIR 1998); N. F. Liu et al., "Lost in the Middle: How Language Models Use
+Long Contexts" (TACL 2024).
 
 ## Agent memory
 

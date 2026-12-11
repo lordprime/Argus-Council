@@ -56,10 +56,13 @@ class ToolResult:
     content: str
     is_error: bool = False
     data: dict[str, Any] = field(default_factory=dict)
+    # For a failed call, its argus.runtime.failures.ErrorCategory when the tool knows it (otherwise
+    # the runner infers one from the status and message).
+    category: str | None = None
 
     @classmethod
-    def error(cls, message: str) -> ToolResult:
-        return cls(content=message, is_error=True)
+    def error(cls, message: str, category: str | None = None) -> ToolResult:
+        return cls(content=message, is_error=True, category=category)
 
 
 @dataclass
@@ -116,7 +119,7 @@ class Tool(abc.ABC):
             args = self.Args.model_validate(raw_args)
         except ValidationError as exc:
             errors = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:5])
-            return ToolResult.error(f"Invalid arguments for {self.name}: {errors}")
+            return ToolResult.error(f"Invalid arguments for {self.name}: {errors}", category="validation")
         return await self.run(args, ctx)
 
     def parse(self, raw_args: dict[str, Any]) -> BaseModel | None:

@@ -92,7 +92,9 @@ async def update_hook(
     hook_id: uuid.UUID, data: WebhookPatch, principal: CurrentPrincipal, db: DbDep, settings: SettingsDep
 ) -> dict:
     hook = await _own(db, principal.id, hook_id)
-    values = data.model_dump(exclude_unset=True)
+    # An explicit null means "unchanged", like leaving the field out: every column here is
+    # required, so writing None would fail the update (or, for events, wipe the subscription).
+    values = {k: v for k, v in data.model_dump(exclude_unset=True).items() if v is not None}
     if "url" in values or "events" in values:
         values["url"] = _check(values.get("url") or hook.url, values.get("events") or hook.events, settings)
     if values.get("enabled"):

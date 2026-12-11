@@ -136,6 +136,8 @@ live web tools, and the data analyst around `knowledge_read`; the coder and test
 and `shell`, and the chair adds `remote_agent` and `subcouncil`. Of the overseers, the critic
 and monitor have no tools and the security officer can only read files, notes and artifacts
 (and keep its own scratchpad).
+Most working roles also get the [computation tools](tools-computation.md) `calculate`,
+`statistics` and `unit_convert`, so figures in a report are computed rather than estimated.
 
 **Sandbox.** `shell` commands run in the separate `sandbox` container: no network route (an
 internal Docker network), a read-only root filesystem, a tmpfs work area, all capabilities

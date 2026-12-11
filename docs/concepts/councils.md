@@ -192,7 +192,7 @@ The section is rebuilt on every turn from ephemeral `member.live` events.
 **At the same time.** Within one turn, a member's tool calls run at once when every call in the turn
 is parallel-safe: the read-only tools (`web_search`, `web_fetch`, `news_search`, `market_data`,
 `knowledge_search`, `knowledge_read`, `memory_search`, `notes_read`, `artifact_read`, `graph_query`,
-`graph_read`) and every council tool (the communication tools above, the board, the debate tools,
+`graph_read`, `calculate`, `statistics`, `unit_convert`) and every council tool (the communication tools above, the board, the debate tools,
 `spawn_agents`, `await_agents`, `graph_link`). A turn that has a writing, shell or approval-gated
 call runs its calls in order, as before. Either way, the results go back to the model in call order.
 

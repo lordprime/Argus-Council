@@ -19,6 +19,7 @@ from sqlalchemy import (
     Uuid,
     false,
 )
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql.elements import ColumnElement
@@ -441,7 +442,17 @@ class KnowledgeBase(IdMixin, TimestampMixin, Base):
     """A named, owner-scoped collection of documents that agents can search."""
 
     __tablename__ = "knowledge_bases"
-    __table_args__ = (UniqueConstraint("owner_id", "name"),)
+    __table_args__ = (
+        UniqueConstraint("owner_id", "name"),
+        # At most one research library per owner (argus.knowledge.service.library_kb relies on it).
+        Index(
+            "uq_knowledge_bases_owner_library",
+            "owner_id",
+            unique=True,
+            sqlite_where=sql_text("kind = 'library'"),
+            postgresql_where=sql_text("kind = 'library'"),
+        ),
+    )
 
     owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(120))

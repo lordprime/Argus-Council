@@ -533,7 +533,7 @@ Single-key shortcuts are active only when focus is not in a text field, and user
 | `correction.resolved` | `{correction_id, outcome:"applied"\|"rejected"\|"overridden"\|"superseded", agent_reply?}` | Outcome pill. |
 | `tool.call.started` | `{tool_call_id, source:"builtin"\|"mcp"\|"skill"\|"a2a", server?, tool, args, args_redacted:bool}` | Tool chip. |
 | `tool.call.output` | `{tool_call_id, stream:"stdout"\|"stderr"\|"text", chunk}` | Streamed output. |
-| `tool.call.completed` | `{tool_call_id, status:"ok"\|"error"\|"blocked"\|"timeout", result_preview, result_ref?, truncated, duration_ms, cost_usd?}` | Chip status. |
+| `tool.call.completed` | `{tool_call_id, status:"ok"\|"error"\|"blocked"\|"timeout", result_preview, result_ref?, truncated, duration_ms, cost_usd?, error_category?}` | Chip status. `error_category` (failed calls only) is one of the categories in `argus.runtime.failures`. |
 | `approval.requested` | `{approval_id, tool_call_id?, member_id, action_summary, risk:["shell","network"...], rule, expires_at?}` | Pinned gate card, notification. |
 | `approval.resolved` | `{approval_id, decision:"approved"\|"rejected"\|"expired", by_user_id?, edited_args?, reason?}` | Card resolved. |
 | `vote.opened` | `{vote_id, motion, options:[{id,label}], quorum, closes_at?}` | Vote card. |

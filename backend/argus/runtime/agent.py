@@ -29,6 +29,7 @@ from argus.providers.types import CompletionRequest, CompletionResponse, Message
 from argus.runtime.context import Correction, RunCancelled, RunContext
 from argus.runtime.council_bus import conceal
 from argus.runtime.events import Actor
+from argus.runtime.failures import ErrorCategory, categorize_exception, categorize_result
 from argus.runtime.graph import graph_for
 from argus.runtime.guardrails import GuardrailBreach
 from argus.runtime.history import (
@@ -586,6 +587,7 @@ class AgentRunner:
                         "to": {"provider": response.provider, "model": response.model},
                         "reason": getattr(failure, "category", None)
                         or (f"http_{failure.status}" if getattr(failure, "status", None) else "error"),
+                        "error_category": str(categorize_exception(failure)),
                         "detail": str(failure)[:300],
                     },
                     actor=actor,
@@ -668,10 +670,18 @@ class AgentRunner:
             causation_id=cause,
         )
 
-        async def finish(status: str, result: ToolResult, t0: float) -> ToolResult:
+        async def finish(
+            status: str, result: ToolResult, t0: float, category: str | None = None
+        ) -> ToolResult:
             TOOL_CALLS.labels(tool_label(tool), source, status).inc()
             TOOL_LATENCY.labels(source).observe(time.monotonic() - t0)
             preview, _ = engine.screen_tool_output(result.content[:PREVIEW_CHARS])
+            if status != "ok":
+                category = (
+                    category
+                    or result.category
+                    or categorize_result(status, classify_failure(status, result.content))
+                )
             await self.ctx.sink.emit(
                 "tool.call.completed",
                 {
@@ -680,6 +690,7 @@ class AgentRunner:
                     "result_preview": preview,
                     "truncated": len(result.content) > PREVIEW_CHARS,
                     "duration_ms": int((time.monotonic() - t0) * 1000),
+                    **({"error_category": str(category)} if status != "ok" else {}),
                 },
                 actor=actor,
                 step_id=step_id,
@@ -695,13 +706,14 @@ class AgentRunner:
                     f"Unknown tool '{call.name}'. Available tools: {', '.join(names) or 'none'}."
                 ),
                 t0,
+                ErrorCategory.NOT_FOUND,
             )
         v = engine.tool_allowed(call.name, self._member_tools(call.name))
         if v is not None:
             await self.ctx.violation(v, {"member_id": self.member.id, "tool_call_id": call.id}, actor)
             blocked = ToolResult.error(v.message)
             _with_hint(blocked, "blocked", tool)
-            return await finish("blocked", blocked, t0)
+            return await finish("blocked", blocked, t0, ErrorCategory.PERMISSION)
         parsed = tool.parse(call.arguments)
         args = call.arguments
         risk = tool.risk_for(parsed) if parsed is not None else tool.risk
@@ -720,7 +732,12 @@ class AgentRunner:
             decision = await self.ctx.request_approval(actor, summary, needs, tool_call_id=call.id)
             if decision.get("decision") != "approved":
                 reason = decision.get("reason") or decision.get("decision")
-                return await finish("blocked", ToolResult.error(f"Action not approved ({reason})."), t0)
+                return await finish(
+                    "blocked",
+                    ToolResult.error(f"Action not approved ({reason})."),
+                    t0,
+                    ErrorCategory.PERMISSION,
+                )
             if isinstance(decision.get("edited_args"), dict):
                 args = decision["edited_args"]
 
@@ -764,7 +781,7 @@ class AgentRunner:
             failed = ToolResult.error(f"{call.name} timed out")
             _with_hint(failed, "timeout", tool, retried=retried)
             await self._ledger_outbound(tool, risk, sent_args, failed, "timeout", t_call, tctx)
-            return await finish("timeout", failed, t0)
+            return await finish("timeout", failed, t0, ErrorCategory.TIMEOUT)
         except RunCancelled:
             # The run is stopping (e.g. cancelled while a nested ask or helper ran): never report
             # that to the model as an ordinary tool failure and keep the turn going.
@@ -775,13 +792,15 @@ class AgentRunner:
             await self.ctx.violation(
                 exc.violation, {"member_id": self.member.id, "tool_call_id": call.id}, actor
             )
-            return await finish("blocked", ToolResult.error(exc.violation.message), t0)
+            return await finish(
+                "blocked", ToolResult.error(exc.violation.message), t0, ErrorCategory.GUARDRAIL
+            )
         except Exception as exc:
             log.warning("agent.tool_error", tool=call.name, error=f"{type(exc).__name__}: {str(exc)[:300]}")
             failed = ToolResult.error(f"{call.name} failed: {str(exc)[:500]}")
             _with_hint(failed, "network" if _transient(exc) else None, tool, retried=retried)
             await self._ledger_outbound(tool, risk, sent_args, failed, "error", t_call, tctx)
-            return await finish("error", failed, t0)
+            return await finish("error", failed, t0, categorize_exception(exc))
         status = "error" if result.is_error else "ok"
         await self._ledger_outbound(tool, risk, sent_args, result, status, t_call, tctx)
         _with_hint(result, classify_failure(status, result.content), tool)

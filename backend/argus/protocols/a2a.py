@@ -16,6 +16,7 @@ from typing import Any
 import orjson
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from argus import __version__
 from argus.api.deps import resolve_principal
@@ -153,21 +154,27 @@ async def _dispatch(request: Request, db, principal, method: str, params: dict[s
             raise RpcError(INVALID_PARAMS, "message with at least one text part is required")
         text = message_text(message).strip()
         meta = message.get("metadata") or params.get("metadata") or {}
+        if not isinstance(meta, dict):
+            raise RpcError(INVALID_PARAMS, "metadata must be an object")
         mode = meta.get("mode") if meta.get("mode") in MODES else "general"
         topic, _, description = text.partition("\n")
-        run = await create_and_start_run(
-            db,
-            state.runs,
-            principal.id,
-            RunIn(
+        try:
+            run_in = RunIn(
                 topic=topic[:500],
                 description=(description or text)[:20_000],
                 mode=mode,
                 provider=meta.get("provider", "mock"),
                 model=meta.get("model", "mock-1"),
-            ),
-        )
+            )
+        except ValidationError as exc:
+            problems = "; ".join(
+                f"{'.'.join(map(str, e['loc'])) or 'metadata'}: {e['msg']}" for e in exc.errors()[:5]
+            )
+            raise RpcError(INVALID_PARAMS, f"Invalid metadata: {problems}") from None
         cfg = params.get("configuration") or {}
+        if not isinstance(cfg, dict):
+            raise RpcError(INVALID_PARAMS, "configuration must be an object")
+        run = await create_and_start_run(db, state.runs, principal.id, run_in)
         if cfg.get("blocking"):
             cap = state.settings.protocol_max_wait_s
             run = await wait_for_run(

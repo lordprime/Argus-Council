@@ -7,7 +7,7 @@ intercept and correct them (see the thought bus).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass(frozen=True)
@@ -347,6 +347,22 @@ ROLES: dict[str, Role] = {
         ),
     ]
 }
+
+# Deterministic computation tools (argus.tools.compute), for the roles that work with numbers.
+COMPUTE_TOOLS = ("calculate", "statistics", "unit_convert")
+for _key in (
+    "chair",
+    "researcher",
+    "analyst",
+    "writer",
+    "coder",
+    "assistant",
+    "scout",
+    "market_analyst",
+    "fact_checker",
+    "data_analyst",
+):
+    ROLES[_key] = replace(ROLES[_key], default_tools=(*ROLES[_key].default_tools, *COMPUTE_TOOLS))
 
 # Ordered by priority: resizing down drops from the end, resizing up adds from here.
 DEFAULT_ROSTERS: dict[str, list[str]] = {

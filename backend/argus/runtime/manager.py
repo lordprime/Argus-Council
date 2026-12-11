@@ -24,6 +24,7 @@ from argus.knowledge.service import linked_summary
 from argus.runtime.agent import MemberSpec
 from argus.runtime.context import Correction, RunCancelled, RunContext
 from argus.runtime.events import TERMINAL_STATUSES, Actor, Broker, EventSink
+from argus.runtime.failures import categorize_exception
 from argus.runtime.guardrails import GuardrailBreach, GuardrailEngine, Guardrails
 from argus.runtime.orchestrator import CouncilOrchestrator
 from argus.runtime.resume import ResumeState, copy_workspace, load_resume_state
@@ -36,6 +37,7 @@ from argus.tools.base import ToolRegistry
 from argus.tools.browser import browser_tools
 from argus.tools.builtin import builtin_tools
 from argus.tools.code import code_tools
+from argus.tools.compute import compute_tools
 from argus.tools.knowledge import SCOPE_KEY, knowledge_tools
 from argus.tools.skills import skill_tools
 from argus.tools.subcouncil import SubCouncilTool
@@ -97,6 +99,7 @@ class RunManager:
                     *builtin_tools(),
                     *skill_tools(),
                     *knowledge_tools(),
+                    *compute_tools(),
                     *web_tools(settings),
                     *(browser_tools(settings, enabled=self._browser_on) if self._browser_on() else []),
                     *code_tools(self.sandbox),
@@ -425,7 +428,11 @@ class RunManager:
                 log.exception("run.crashed", run_id=str(ctx.run_id))
                 status, error = "failed", f"{type(exc).__name__}: {str(exc)[:500]}"
                 await _best_effort(
-                    ctx.sink.emit("error", {"code": "run_failed", "message": error}), "run.error_unrecorded"
+                    ctx.sink.emit(
+                        "error",
+                        {"code": "run_failed", "message": error, "category": str(categorize_exception(exc))},
+                    ),
+                    "run.error_unrecorded",
                 )
             await self._finalize(live, status, error, result)
         finally:

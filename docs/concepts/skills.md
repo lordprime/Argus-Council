@@ -64,7 +64,8 @@ validation as an upload, and you can then edit it like any skill of your own.
 | `GET /skills/{name}/versions/{n}` | One stored version |
 | `POST /skills/{name}/versions/{n}/restore` | Restore a version (recorded as a new version) |
 
-Writes need the `skills:write` scope. Uploads are validated: frontmatter rules, text files only, no
+Each skill keeps its newest 20 versions: writing a 21st drops the oldest, so a version number
+older than that answers `404`. Writes need the `skills:write` scope. Uploads are validated: frontmatter rules, text files only, no
 hidden files or path traversal, and size limits checked before a zip is extracted.
 
 ## Which skills a council may use

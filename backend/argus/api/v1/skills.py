@@ -76,6 +76,10 @@ async def _used_by(db, owner_id, name: str) -> list[dict]:
     return out
 
 
+# Stored versions per skill; the oldest are dropped when a new one is written.
+MAX_SKILL_VERSIONS = 20
+
+
 async def _latest(db, skill_id) -> SkillVersion | None:
     return (
         await db.execute(
@@ -105,6 +109,13 @@ async def _snapshot(db, row: Skill, principal, note: str, *, force: bool = False
     )
     db.add(ver)
     await db.flush()
+    # Keep the newest MAX_SKILL_VERSIONS: numbers only grow, so everything at or below
+    # ``number - MAX_SKILL_VERSIONS`` is older than all of them.
+    await db.execute(
+        delete(SkillVersion).where(
+            SkillVersion.skill_id == row.id, SkillVersion.number <= ver.number - MAX_SKILL_VERSIONS
+        )
+    )
     return ver
 
 

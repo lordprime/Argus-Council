@@ -167,20 +167,51 @@ async def _append(
         return entry
 
 
-async def verify(sessionmaker: async_sessionmaker, owner_id: uuid.UUID) -> dict[str, Any]:
+VERIFY_BATCH = 1_000
+
+
+async def verify(
+    sessionmaker: async_sessionmaker, owner_id: uuid.UUID, *, batch_size: int = VERIFY_BATCH
+) -> dict[str, Any]:
+    """Check the owner's hash chain, reading it in keyset-paginated batches of ``batch_size``
+    (``seq > last seen``), so memory stays constant however long the ledger is.
+
+    The chain checked is the one that existed when the call started: entries appended while it
+    runs (``seq`` above the starting maximum) are left for the next check."""
     async with sessionmaker() as s:
-        rows = list(
-            (
-                await s.execute(
-                    select(LedgerEntry).where(LedgerEntry.owner_id == owner_id).order_by(LedgerEntry.seq)
+        count, last_seq = (
+            await s.execute(
+                select(func.count(LedgerEntry.id), func.max(LedgerEntry.seq)).where(
+                    LedgerEntry.owner_id == owner_id
                 )
-            ).scalars()
-        )
-    prev = GENESIS
-    for i, e in enumerate(rows, start=1):
-        if e.seq != i:
-            return {"ok": False, "entries": len(rows), "broken_at": e.seq, "reason": "sequence gap"}
-        if e.prev_hash != prev or chain_hash(prev, e) != e.hash:
-            return {"ok": False, "entries": len(rows), "broken_at": e.seq, "reason": "hash mismatch"}
-        prev = e.hash
-    return {"ok": True, "entries": len(rows), "head": prev}
+            )
+        ).one()
+        count = int(count)
+        prev, expected, after = GENESIS, 1, 0
+        while last_seq is not None and after < last_seq:
+            rows = list(
+                (
+                    await s.execute(
+                        select(LedgerEntry)
+                        .where(
+                            LedgerEntry.owner_id == owner_id,
+                            LedgerEntry.seq > after,
+                            LedgerEntry.seq <= last_seq,
+                        )
+                        .order_by(LedgerEntry.seq)
+                        .limit(batch_size)
+                    )
+                ).scalars()
+            )
+            if not rows:
+                break
+            for e in rows:
+                if e.seq != expected:
+                    return {"ok": False, "entries": count, "broken_at": e.seq, "reason": "sequence gap"}
+                if e.prev_hash != prev or chain_hash(prev, e) != e.hash:
+                    return {"ok": False, "entries": count, "broken_at": e.seq, "reason": "hash mismatch"}
+                prev = e.hash
+                expected += 1
+            after = rows[-1].seq
+            s.expunge_all()  # keep the identity map from growing with every batch
+    return {"ok": True, "entries": count, "head": prev}

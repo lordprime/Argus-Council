@@ -16,14 +16,15 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from argus.core.errors import ArgusError
 from argus.db.base import utcnow
 from argus.db.models import KnowledgeBase, KnowledgeChunk, KnowledgeDocument
-from argus.knowledge import memory
-from argus.knowledge.bm25 import Doc, rank
+from argus.knowledge import memory, retrieval
+from argus.knowledge.bm25 import CorpusStats, Doc, score_all
 from argus.knowledge.tables import TABLE_TYPES, chunk_rows, strip_repeated_heads
 from argus.knowledge.text import (
     CHUNK_OVERLAP,
@@ -41,6 +42,8 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_KB_CHUNKS = 2_000
 MAX_KBS_PER_OWNER = 100
 MAX_SEARCH_CHUNKS = 50_000
+# Scopes with more chunks than this are prefiltered in SQL before BM25 (see ``search``).
+PREFILTER_MIN_CHUNKS = 5_000
 MAX_K = 50
 MAX_MEMORY_TEXT = memory.MAX_MEMORY_TEXT
 MAX_MEMORY_PER_SCOPE = memory.MAX_MEMORY_PER_SCOPE
@@ -245,30 +248,49 @@ async def ingest_text(
     )
 
 
-async def library_kb(db: AsyncSession, owner_id: uuid.UUID) -> KnowledgeBase:
-    """The owner's research library, created on first use. Caller commits."""
-    kb = (
+async def _find_library(db: AsyncSession, owner_id: uuid.UUID) -> KnowledgeBase | None:
+    return (
         await db.execute(
             select(KnowledgeBase)
             .where(KnowledgeBase.owner_id == owner_id, KnowledgeBase.kind == "library")
-            .order_by(KnowledgeBase.created_at)
+            .order_by(KnowledgeBase.created_at, KnowledgeBase.id)
             .limit(1)
         )
     ).scalar_one_or_none()
+
+
+async def library_kb(db: AsyncSession, owner_id: uuid.UUID) -> KnowledgeBase:
+    """The owner's research library, created on first use. Caller commits.
+
+    Race-safe: two requests that both find no library both try to insert one, and the partial
+    unique index on ``(owner_id) WHERE kind = 'library'`` lets only one succeed. The loser's insert
+    runs in a savepoint, so its failure rolls back only that insert, and it returns the winner's
+    library. A name clash with a knowledge base the user created meanwhile is retried under the
+    fallback name."""
+    kb = await _find_library(db, owner_id)
     if kb is not None:
         return kb
-    name = LIBRARY_NAME
-    taken = (
-        await db.execute(
-            select(KnowledgeBase.id).where(KnowledgeBase.owner_id == owner_id, KnowledgeBase.name == name)
-        )
-    ).first()
-    if taken:
-        name = f"{LIBRARY_NAME} (auto)"
-    kb = KnowledgeBase(owner_id=owner_id, name=name, description=LIBRARY_DESCRIPTION, kind="library")
-    db.add(kb)
-    await db.flush()
-    return kb
+    for _attempt in range(3):
+        name = LIBRARY_NAME
+        taken = (
+            await db.execute(
+                select(KnowledgeBase.id).where(KnowledgeBase.owner_id == owner_id, KnowledgeBase.name == name)
+            )
+        ).first()
+        if taken:
+            name = f"{LIBRARY_NAME} (auto)"
+        kb = KnowledgeBase(owner_id=owner_id, name=name, description=LIBRARY_DESCRIPTION, kind="library")
+        try:
+            async with db.begin_nested():
+                db.add(kb)
+                await db.flush()
+        except IntegrityError:
+            existing = await _find_library(db, owner_id)
+            if existing is not None:
+                return existing
+            continue  # the name was taken in between: look again
+        return kb
+    raise ArgusError("Could not create the research library; try again")
 
 
 async def capture_source(
@@ -349,27 +371,119 @@ async def linked_summary(db: AsyncSession, owner_id: uuid.UUID, ids: Sequence[An
     ]
 
 
-async def search(db: AsyncSession, kb_ids: Sequence[uuid.UUID], query: str, k: int = 5) -> dict[str, Any]:
-    """BM25-rank the chunks of ``kb_ids`` (already ownership-checked) for ``query``."""
-    terms = list(dict.fromkeys(tokenize(query)))
-    k = max(1, min(k, MAX_K))
-    if not terms or not kb_ids:
-        return {"query": query, "terms": terms, "results": []}
+async def _scope_stats(db: AsyncSession, kb_ids: Sequence[uuid.UUID]) -> tuple[int, int]:
+    """Number of chunks in ``kb_ids`` and their total length (both cheap SQL aggregates)."""
+    n, total = (
+        await db.execute(
+            select(func.count(KnowledgeChunk.id), func.coalesce(func.sum(KnowledgeChunk.length), 0)).where(
+                KnowledgeChunk.kb_id.in_(list(kb_ids))
+            )
+        )
+    ).one()
+    return int(n), int(total)
+
+
+async def _load_chunks(
+    db: AsyncSession,
+    kb_ids: Sequence[uuid.UUID],
+    terms: Sequence[str] | None = None,
+    exclude: set[int] | None = None,
+) -> tuple[list[Doc], bool]:
+    """Chunks of ``kb_ids`` as BM25 documents, newest first, at most ``MAX_SEARCH_CHUNKS``.
+
+    With ``terms`` (ASCII only), just the chunks whose text contains one of them, found with a
+    case-insensitive ``LIKE`` in the database: a superset of the chunks holding the term as a token
+    (tokens are lowercased runs of letters and digits, so they never contain a LIKE wildcard)."""
+    q = select(KnowledgeChunk.id, KnowledgeChunk.terms, KnowledgeChunk.length).where(
+        KnowledgeChunk.kb_id.in_(list(kb_ids))
+    )
+    if terms is not None:
+        lowered = func.lower(KnowledgeChunk.text)
+        q = q.where(or_(*(lowered.like(f"%{t}%") for t in terms)))
+        if exclude:
+            q = q.where(KnowledgeChunk.id.not_in(list(exclude)))
     # Newest chunks first, deterministically: without an ORDER BY the database returned an
     # arbitrary, plan-dependent subset once a scope held more than MAX_SEARCH_CHUNKS chunks.
-    rows = await db.execute(
-        select(KnowledgeChunk.id, KnowledgeChunk.terms, KnowledgeChunk.length)
-        .where(KnowledgeChunk.kb_id.in_(list(kb_ids)))
-        .order_by(KnowledgeChunk.id.desc())
-        .limit(MAX_SEARCH_CHUNKS + 1)
-    )
+    rows = await db.execute(q.order_by(KnowledgeChunk.id.desc()).limit(MAX_SEARCH_CHUNKS + 1))
     docs = [Doc(ref=cid, terms=t or {}, length=length or 0) for cid, t, length in rows]
-    truncated = len(docs) > MAX_SEARCH_CHUNKS
-    docs = docs[:MAX_SEARCH_CHUNKS]
-    ranked = rank(terms, docs, k)
-    if not ranked:
-        return {"query": query, "terms": terms, "results": [], "truncated": truncated}
-    ids = [cid for _, cid in ranked]
+    return docs[:MAX_SEARCH_CHUNKS], len(docs) > MAX_SEARCH_CHUNKS
+
+
+def _prefilterable(term: str) -> bool:
+    return term.isascii()
+
+
+async def search(
+    db: AsyncSession,
+    kb_ids: Sequence[uuid.UUID],
+    query: str,
+    k: int = 5,
+    *,
+    expand: bool = False,
+    dedup: bool = False,
+    diversify: bool = False,
+    prefilter_min_chunks: int | None = PREFILTER_MIN_CHUNKS,
+) -> dict[str, Any]:
+    """Rank the chunks of ``kb_ids`` (already ownership-checked) for ``query``.
+
+    BM25 on the query, RM3 expansion, Reciprocal Rank Fusion, near-duplicate removal and MMR (see
+    ``argus.knowledge.retrieval``) when ``expand``, ``dedup`` and ``diversify`` are on, as
+    ``knowledge_search`` sets them. They default to off, which is plain BM25 order exactly as
+    before: only chunks matching a query term, best first. Each result keeps ``score`` (its BM25
+    score for the query) and adds ``scores`` and ``provenance``.
+
+    Scopes of at most ``prefilter_min_chunks`` chunks are scanned whole. Larger ones load only the
+    chunks whose text contains a query term (``_load_chunks``) and score them with the scope's
+    chunk count and average length, which ranks them exactly as a scan would, as long as every
+    term is ASCII (other queries fall back to the scan). Either way at most ``MAX_SEARCH_CHUNKS``
+    chunks, the newest, are scored; ``truncated`` says when more were left out.
+    """
+    terms = list(dict.fromkeys(tokenize(query)))
+    k = max(1, min(k, MAX_K))
+    empty: dict[str, Any] = {"query": query, "terms": terms, "results": []}
+    if not terms or not kb_ids:
+        return empty
+    stats: CorpusStats | None = None
+    filtered = False
+    if prefilter_min_chunks is not None and all(_prefilterable(t) for t in terms):
+        n_chunks, total_length = await _scope_stats(db, kb_ids)
+        if n_chunks > prefilter_min_chunks:
+            stats = CorpusStats(n_chunks, total_length / n_chunks)
+            filtered = True
+    if filtered:
+        docs, truncated = await _load_chunks(db, kb_ids, terms)
+    else:
+        docs, truncated = await _load_chunks(db, kb_ids)
+    raw = score_all(dict.fromkeys(terms, 1.0), docs, stats)
+    expansion: dict[str, float] = {}
+    expanded: list[tuple[float, int, Any]] = []
+    by_ref = {d.ref: d for d in docs}
+    if expand and raw:
+        feedback = [(s, by_ref[ref]) for s, _, ref in raw[: retrieval.RM3_FEEDBACK_DOCS]]
+        expansion = retrieval.rm3_weights(terms, feedback, allow=_prefilterable if filtered else None)
+        new_terms = [t for t in expansion if t not in terms]
+        if filtered and new_terms:
+            # Chunks that hold only expansion terms were not loaded yet.
+            more, more_truncated = await _load_chunks(db, kb_ids, new_terms, exclude=set(by_ref))
+            truncated = truncated or more_truncated
+            docs = sorted([*docs, *more], key=lambda d: d.ref, reverse=True)
+            by_ref.update((d.ref, d) for d in more)
+        if expansion:
+            expanded = score_all(expansion, docs, stats)
+    found = retrieval.fuse(
+        terms, raw, expanded, by_ref, k, expansion=expansion, dedup=dedup, diversify=diversify
+    )
+    pipeline = {
+        "expanded": bool(expansion),
+        "expansion_terms": {t: round(w, 4) for t, w in found.expansion.items()},
+        "candidates": found.candidates,
+        "duplicates_removed": found.duplicates_removed,
+        "diversified": diversify,
+        "prefiltered": filtered,
+    }
+    if not found.hits:
+        return {**empty, "truncated": truncated, "pipeline": pipeline}
+    ids = [h.ref for h in found.hits]
     detail = {
         c.id: (c, d, b)
         for c, d, b in await db.execute(
@@ -380,26 +494,29 @@ async def search(db: AsyncSession, kb_ids: Sequence[uuid.UUID], query: str, k: i
         )
     }
     results = []
-    for score, cid in ranked:
-        if cid not in detail:
+    for hit in found.hits:
+        if hit.ref not in detail:
             continue
-        chunk, doc, kb = detail[cid]
+        chunk, doc, kb = detail[hit.ref]
         results.append(
             {
-                "score": score,
+                "score": round(hit.bm25, 4),
+                "scores": hit.scores(),
+                "provenance": hit.provenance(),
                 "kb_id": str(kb.id),
                 "kb_name": kb.name,
                 "document_id": str(doc.id),
                 "filename": doc.filename,
                 "title": doc.title,
                 "source_url": doc.source_url,
+                "chunk_id": chunk.id,
                 "chunk_index": chunk.idx,
                 "text": chunk.text,
-                "snippet": snippet(chunk.text, terms),
+                "snippet": snippet(chunk.text, terms + hit.expansion_terms),
                 "citation": f"{kb.name}/{doc.filename}#{chunk.idx}",
             }
         )
-    return {"query": query, "terms": terms, "results": results, "truncated": truncated}
+    return {"query": query, "terms": terms, "results": results, "truncated": truncated, "pipeline": pipeline}
 
 
 def _join_overlapping(chunks: list[str]) -> str:
