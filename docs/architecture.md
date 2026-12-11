@@ -378,13 +378,13 @@ an `EventSource`, so it first exchanges its bearer token for a short-lived ticke
 | --- | --- |
 | `backend/argus/main.py` | App factory, lifespan (cache, broker, runtime, webhooks, retention), middleware |
 | `backend/argus/api/v1/` | REST routers: auth, admin, councils, providers, runs, skills, connections, observability, webhooks, data, knowledge, templates, notifications |
-| `backend/argus/runtime/` | `manager` (run lifecycle), `orchestrator` (plan, execute, synthesise, vote), `debate` (deliberate, converge, compile, co-sign), `agent`, `council_bus` (A2A between members, the claim ledger), `graph` (the council knowledge graph), `resume` (replaying a stopped run), `oversight`, `guardrails`, `events`, `snapshot` |
+| `backend/argus/runtime/` | `manager` (run lifecycle), `orchestrator` (plan, execute, synthesise, vote), `debate` (deliberate, converge, compile, co-sign), `agent`, `council_bus` (A2A between members, the claim ledger), `graph` (the council knowledge graph), `resume` (replaying a stopped run), `scratchpad` (each member's working notes), `oversight`, `guardrails`, `events`, `snapshot` |
 | `backend/argus/agents/roles.py` | The twelve roles, their prompts and default tools, and each mode's roster |
 | `backend/argus/providers/` | Anthropic SDK, OpenAI-compatible and Gemini clients, the mock provider, pricing and health checks |
-| `backend/argus/tools/` | Agent tools: notes and artifacts, web, code and shell, skills, knowledge and memory, council communication and debate, helpers (`spawn`), the knowledge graph, remote agents, sub-councils |
+| `backend/argus/tools/` | Agent tools: notes and artifacts, web, code and shell, skills, knowledge, long-term memory and the per-run scratchpad, council communication and debate, helpers (`spawn`), the knowledge graph, remote agents, sub-councils |
 | `backend/argus/protocols/` | MCP server and client, A2A server and client, JSON-RPC helpers |
 | `backend/argus/skills/` | `SKILL.md` packages, the built-in skills and the marketplace catalogue |
-| `backend/argus/knowledge/` | Text extraction, chunking and BM25 ranking |
+| `backend/argus/knowledge/` | Text extraction, chunking and BM25 ranking; long-term agent memory (`memory.py`: scoring, decay, MMR, run episodes) |
 | `backend/argus/services/` | Ledger, exports, webhooks, notifications, retention, account export and erasure, audit |
 | `backend/argus/sandbox/` | The sandbox server and the client the runtime uses to reach it |
 | `frontend/src/` | React app: routes, feature hooks, run views (`components/viz`), stores |

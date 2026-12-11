@@ -129,12 +129,13 @@ What a council learns is not left behind in the run that learned it:
 
 Which tools a seat may call comes from its role's defaults (listed by `GET /api/v1/roles`) or
 the seat's own `tools`, always within the run's guardrails. Most roles get notes, artifacts,
-skills, `knowledge_search`, `knowledge_read`, `memory_*` and the `mcp__*` tools of your MCP
-servers; the researcher and assistant add the web tools (including `news_search` and
+skills, `knowledge_search`, `knowledge_read`, `memory_*`, `scratchpad_*` and the `mcp__*` tools of
+your MCP servers; the researcher and assistant add the web tools (including `news_search` and
 `market_data`) and `remote_agent`; the scout, market analyst and fact checker are built around the
 live web tools, and the data analyst around `knowledge_read`; the coder and tester add `fs_*`
 and `shell`, and the chair adds `remote_agent` and `subcouncil`. Of the overseers, the critic
-and monitor have no tools and the security officer can only read files, notes and artifacts.
+and monitor have no tools and the security officer can only read files, notes and artifacts
+(and keep its own scratchpad).
 
 **Sandbox.** `shell` commands run in the separate `sandbox` container: no network route (an
 internal Docker network), a read-only root filesystem, a tmpfs work area, all capabilities

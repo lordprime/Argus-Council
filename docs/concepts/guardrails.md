@@ -73,6 +73,8 @@ rejected with `422` instead of failing when the run starts. The only mode defaul
 | `graph.council_recall` | `12` | Nodes from the council's earlier runs shown at the start (0 to 100) |
 | `graph.prompt_cache` | `true` | Split each system prompt into a cached stable prefix and a volatile tail |
 | `graph.inherit_board` | `true` | Start a new run with the board of the latest earlier run of the same council (or of your runs without a council) |
+| `memory.scratchpad_entries`, `memory.scratchpad_chars` | `24`, `4000` | Size of each member's [scratchpad](knowledge.md#agent-memory) before its oldest notes fold into a summary (1 to 200 notes, 1,000 to 40,000 characters) |
+| `memory.episodic` | `false` | Record each completed run (its question and the outcome's headline) as an [episodic memory](knowledge.md#run-episodes) of the council |
 
 ```json
 {
