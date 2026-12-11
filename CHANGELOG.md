@@ -8,11 +8,11 @@ All notable changes to this project are documented here. The format follows
 (`overrides/main.html`), the tip on the docs home page (`docs/index.md`) and the `copyright` line in
 `mkdocs.yml`, and runs `scripts/gen-openapi.sh`.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-11
 
-A major upgrade, in progress: a full audit of the platform with its fixes, and new layers for agent
-memory, retrieval, computation, data management, error handling and agent performance records. The
-version number is set when the release is cut.
+A major upgrade. A full audit of the platform with its fixes, and new layers for agent memory,
+retrieval, computation, data management, error handling and agent performance records.
+Migrations 0025 to 0027 apply on start.
 
 ### Added
 
@@ -52,6 +52,11 @@ version number is set when the release is cut.
 
 ### Security
 
+- **The JavaScript page renderer holds WebSockets to the egress rules.** Browser routing never sees
+  WebSocket handshakes, so a rendered page could open sockets to private or cloud-metadata
+  addresses. Every socket now passes the same private-address rule as other requests and refused
+  sockets are closed; on a Playwright older than 1.48 the page is not rendered and the plainly
+  fetched copy is used.
 - **Skill frontmatter refuses YAML anchors and aliases.** `yaml.safe_load` still expands them, so a
   few hundred bytes of nested aliases (a "billion laughs" document) in a `SKILL.md` grew into
   gigabytes once stringified, on the event loop, through `POST /skills/validate` (open to read-only
@@ -72,6 +77,20 @@ version number is set when the release is cut.
 
 ### Changed
 
+- Dependencies: cryptography 51.0.1, FastAPI 0.165.2, pydantic-settings 2.16.4, pypdf 7.3.1,
+  regex 2026.12.6, reportlab 5.1.3, Playwright 1.65.3 and the provider SDK; Radix UI, TanStack
+  Query, lucide-react, Vite, Playwright, testing-library and globals 17 in the frontend; setup-uv
+  10.4.2 and setup-node 7.2.0 in the workflows.
+- **CI no longer runs the Docker Compose smoke test** or the backup, update, rollback and restore
+  end-to-end script that needed the same stack; they made every push slow. The image builds, image
+  smoke tests and Trivy scans still run, and `scripts/tests/e2e.sh` can still be run by hand.
+- Graph nodes from earlier runs load without their full text; `graph_read` fetches it when asked.
+- Failed overseer reviews and failed automatic exports appear on the run timeline
+  (`oversight.failed`, `export.failed`).
+- `GET /memory` lists newest first by `(updated_at, id)` and accepts `before`/`before_id`; a full
+  page returns `next_before`/`next_before_id`.
+- Size caps on stored request fields: seat configuration, provider options, A2A metadata,
+  intervention targets, guardrails, MCP server headers and lists, and memory tags.
 - `memory_search` ranks by relevance, recency (half-lives per kind), importance and use, drops weak
   matches, diversifies results and counts each recall. A write with an existing key updates that
   note instead of adding a copy.
@@ -130,6 +149,21 @@ version number is set when the release is cut.
 - Notification pages no longer skip or repeat items that share a timestamp.
 - Two runs creating the research library at once no longer fail, and ledger verification reads the
   ledger in batches instead of loading it whole.
+- Corrections and overseer notes reach the step or answer they were meant for, once, when a member
+  works on several at a time.
+- A model answer that breaks off or is cancelled part-way is charged to the run's budget, as an
+  estimate (`thought.partial_usage`).
+- Steps stopped mid-run end with `step.status` `cancelled`, and a step that fails with an
+  unexpected error names its member and error category on `step.status` and on the run's `error`
+  event.
+- A run with many helpers no longer keeps their overseer notes, loop history and corrections after
+  they leave.
+- A known secret that contains another is redacted whole.
+- `DELETE /runs/{id}` answers 409 for a sub-run instead of leaving its parent's references
+  dangling; deleting the parent still removes its sub-runs.
+- Validation errors raised while handling a request return a 422 `validation_error` envelope
+  instead of a 500, and over-long council provider or model names return 422 instead of failing in
+  the database.
 
 ## [0.1.6] - 2026-12-04
 
@@ -827,6 +861,7 @@ brought up to date. Nothing changes in how Argus looks or behaves.
 - `notes_write` (and other list arguments) accept a comma-separated or JSON-encoded string, which
   models often send, instead of failing with "Input should be a valid list".
 
+[1.0.0]: https://github.com/lordprime/Argus-Council/compare/v0.1.6...v1.0.0
 [0.1.6]: https://github.com/lordprime/Argus-Council/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/lordprime/Argus-Council/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/lordprime/Argus-Council/compare/v0.1.3...v0.1.4

@@ -1,3 +1,3 @@
 """Argus Council: autonomous, guarded multi-agent councils."""
 
-__version__ = "0.1.6"
+__version__ = "1.0.0"

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Argus Council",
-    "version": "0.1.6"
+    "version": "1.0.0"
   },
   "paths": {
     "/health/live": {
@@ -2592,7 +2592,7 @@
           "runs"
         ],
         "summary": "Delete Run",
-        "description": "Delete a run permanently (the UI moves runs to the trash first; see ``/trash``).",
+        "description": "Delete a run permanently (the UI moves runs to the trash first; see ``/trash``).\n\nSub-runs are refused (409): the parent's event log, graph and cost totals point at them, so\nthey are deleted with their parent (``runs.parent_run_id`` cascades), never on their own.",
         "operationId": "delete_run_api_v1_runs__run_id__delete",
         "security": [
           {
@@ -7420,7 +7420,7 @@
           "knowledge"
         ],
         "summary": "List Memory",
-        "description": "List memory items. ``council_id`` narrows to one council; ``scope=global`` to council-less items.\n``kind`` (repeatable) keeps those kinds; ``active`` hides expired and superseded notes. A query\nwithin one scope is ranked as agents recall (argus.knowledge.memory), without counting as a recall.",
+        "description": "List memory items. ``council_id`` narrows to one council; ``scope=global`` to council-less items.\n``kind`` (repeatable) keeps those kinds; ``active`` hides expired and superseded notes. A query\nwithin one scope is ranked as agents recall (argus.knowledge.memory), without counting as a recall.\nUnranked listings are newest first; a full page carries ``next_before``/``next_before_id``.",
         "operationId": "list_memory_api_v1_memory_get",
         "security": [
           {
@@ -7512,6 +7512,44 @@
               "default": false,
               "title": "Active"
             }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor: items last updated before this (unranked listings only)",
+              "title": "Before"
+            },
+            "description": "Cursor: items last updated before this (unranked listings only)"
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor tie-breaker: with `before`, also the items updated at exactly `before` whose id sorts below this (pass `next_before` and `next_before_id` from a page)",
+              "title": "Before Id"
+            },
+            "description": "Cursor tie-breaker: with `before`, also the items updated at exactly `before` whose id sorts below this (pass `next_before` and `next_before_id` from a page)"
           }
         ],
         "responses": {
@@ -8840,6 +8878,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }
@@ -8854,6 +8893,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }
@@ -9394,7 +9434,8 @@
                 "items": {
                   "$ref": "#/components/schemas/MemberIn"
                 },
-                "type": "array"
+                "type": "array",
+                "maxItems": 64
               },
               {
                 "type": "null"
@@ -9419,11 +9460,13 @@
           },
           "default_provider": {
             "type": "string",
+            "maxLength": 40,
             "title": "Default Provider",
             "default": "mock"
           },
           "default_model": {
             "type": "string",
+            "maxLength": 120,
             "title": "Default Model",
             "default": "mock-1"
           }
@@ -10163,7 +10206,8 @@
           },
           "command": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 4000
             },
             "type": "array",
             "maxItems": 50,
@@ -10171,15 +10215,22 @@
           },
           "headers": {
             "additionalProperties": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 8000
+            },
+            "propertyNames": {
+              "maxLength": 200,
+              "minLength": 1
             },
             "type": "object",
+            "maxProperties": 50,
             "title": "Headers",
             "description": "Extra headers (e.g. Authorization); for stdio, environment variables. Stored encrypted, never returned."
           },
           "tool_allow": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 200
             },
             "type": "array",
             "maxItems": 200,
@@ -10187,7 +10238,8 @@
           },
           "risk": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 64
             },
             "type": "array",
             "maxItems": 20,
@@ -10245,9 +10297,15 @@
             "anyOf": [
               {
                 "additionalProperties": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 8000
                 },
-                "type": "object"
+                "propertyNames": {
+                  "maxLength": 200,
+                  "minLength": 1
+                },
+                "type": "object",
+                "maxProperties": 50
               },
               {
                 "type": "null"
@@ -10259,7 +10317,8 @@
             "anyOf": [
               {
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 200
                 },
                 "type": "array",
                 "maxItems": 200
@@ -10274,7 +10333,8 @@
             "anyOf": [
               {
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 64
                 },
                 "type": "array",
                 "maxItems": 20
@@ -10656,7 +10716,8 @@
           },
           "tags": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 200
             },
             "type": "array",
             "maxItems": 20,
@@ -10753,7 +10814,8 @@
             "anyOf": [
               {
                 "items": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 200
                 },
                 "type": "array",
                 "maxItems": 20
@@ -12005,7 +12067,8 @@
           "provider": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 40
               },
               {
                 "type": "null"
@@ -12016,7 +12079,8 @@
           "model": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 120
               },
               {
                 "type": "null"

@@ -138,7 +138,7 @@ wheels = [
 
 [[package]]
 name = "argus-council"
-version = "0.1.6"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
