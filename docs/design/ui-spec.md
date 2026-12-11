@@ -523,11 +523,13 @@ Single-key shortcuts are active only when focus is not in a text field, and user
 | --- | --- | --- |
 | `run.status` | `{status, reason?, retryable?, queue_position?}` | Header pill, banners, nav dot. |
 | `run.plan` | `{version, steps:[{id, title, assignee_member_id, status, depends_on:[]}], diff?:{added:[],removed:[],changed:[]}}` | Plan card. |
-| `step.status` | `{step_id, status:"pending"\|"running"\|"done"\|"failed"\|"skipped", summary?}` | Plan card row. |
+| `step.status` | `{step_id, status:"pending"\|"running"\|"done"\|"failed"\|"skipped"\|"cancelled", summary?, reason?, member_id?, error_category?}` | Plan card row. A step stopped by the run (cancel, halt, a sibling's failure) closes as `cancelled`; a step that raised closes as `failed` with `member_id` and `error_category`. |
 | `member.status` | `{member_id, status:"idle"\|"thinking"\|"tool"\|"waiting"\|"held"\|"blocked"\|"error", detail?}` | Rail card. |
 | `thought.started` | `{thought_id, kind:"message"\|"reasoning"\|"plan"\|"rationale", visibility:"public"\|"summary"\|"hidden", reply_to?}` | New card (streaming). |
 | `thought.delta` | `{thought_id, text}` | Appended (batched per animation frame). |
 | `thought.completed` | `{thought_id, text_sha256, tokens:{in, out}, cost_usd, latency_ms, finish:"stop"\|"length"\|"intercepted"\|"error"}` | Finalize card; full text is the concatenation of deltas (sha for integrity). |
+| `thought.partial_usage` | `{thought_id, member_id, provider, model, tokens:{in, out}, cost_usd, estimated:true, reason:"stream_failed"\|"cancelled", error_category}` | Spend of a stream that stopped before the provider reported usage, estimated (about four characters a token) and charged to the run once. |
+| `oversight.failed` | `{overseer_member_id, target:{thought_id, member_id}, error_category, detail, fatal:false}` | An overseer could not review a thought; the thought went on unreviewed by it. |
 | `intercept.raised` | `{intercept_id, target:{thought_id?, tool_call_id?, member_id}, by:"user"\|"overseer", reason:"drift"\|"loop"\|"scope"\|"guardrail"\|"factual"\|"safety"\|"user", severity:"low"\|"medium"\|"high", action:"annotate"\|"hold"\|"block", note?}` | Thread under target; hold state. |
 | `correction.issued` | `{correction_id, intercept_id?, target_member_id\|"council", text, scope:"thought"\|"member"\|"council", force?:bool}` | Correction in thread / standing order chip on rail. |
 | `correction.resolved` | `{correction_id, outcome:"applied"\|"rejected"\|"overridden"\|"superseded", agent_reply?}` | Outcome pill. |
@@ -542,6 +544,7 @@ Single-key shortcuts are active only when focus is not in a text field, and user
 | `artifact.upserted` | `{artifact_id, kind:"file"\|"document"\|"export", path, mime, version, size, diff_stats?:{added, removed}, format?}` | Artifact row, tree badge. |
 | `artifact.deleted` | `{artifact_id, path}` | Tree badge D. |
 | `export.status` | `{export_id, format:"txt"\|"md"\|"latex"\|"pdf"\|"html", status:"queued"\|"generating"\|"ready"\|"failed", progress?, artifact_id?, error?}` | Export menu. |
+| `export.failed` | `{format, error, error_category, fatal:false}` | An output format could not be exported when the run finished; the deliverable is still in the workspace. |
 | `citation.added` | `{source_id, url, title, retrieved_at, reliability?, snippet, claim_refs:[{thought_id, quote}]}` | Sources tab. |
 | `guardrail.violation` | `{rule, limit, observed, action:"warned"\|"blocked"\|"truncated"\|"halted", target?:{member_id?, tool_call_id?}}` | Violation row, toast if halted. |
 | `budget.update` | `{used:{usd, tokens_in, tokens_out, steps, runtime_s}, limits:{usd?, tokens?, steps?, runtime_s?}, by_member:{[id]:{usd, tokens}}}` (≤ 1/s, coalesced) | Budget meter. |
@@ -549,7 +552,7 @@ Single-key shortcuts are active only when focus is not in a text field, and user
 | `subcouncil.spawned` / `subcouncil.status` | `{sub_run_id, council_id, delegate_member_id, status, budget_used_usd}` | Rail tree, timeline system row. |
 | `skill.loaded` | `{skill_id, name, member_id}` | System row (Everything density). |
 | `user.message` | `{text, target_member_id?\|"council"}` | Rendered as user bubble. |
-| `error` | `{code, message, details?}` | Toast; run banner if fatal (paired with `run.status=failed`). |
+| `error` | `{code, message, details?, category?, step_id?, member_id?}` | Toast; run banner if fatal (paired with `run.status=failed`). `step_id` and `member_id` name the step that raised it, when one did. |
 
 **Redaction:** the server masks secrets in `args`, `chunk` and `result_preview` before emitting, and sets
 `args_redacted`. The UI never tries to unmask them.

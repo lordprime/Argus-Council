@@ -152,7 +152,7 @@ class Browse(Tool):
                 },
             )
         except Exception as exc:
-            log.warning("browser.ledger_failed", error=type(exc).__name__)
+            log.warning("browser.ledger_failed", error=f"{type(exc).__name__}: {str(exc)[:200]}")
 
     async def _emit(self, ctx: ToolCallContext, type_: str, data: dict[str, Any]) -> None:
         await ctx.run.sink.emit(type_, data, actor=self._actor(ctx), step_id=ctx.step_id)

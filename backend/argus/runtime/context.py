@@ -8,7 +8,7 @@ import hashlib
 import mimetypes
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,9 @@ from argus.db.models import Artifact
 from argus.runtime.events import Actor, EventSink
 from argus.runtime.guardrails import LIMIT_LABELS, GuardrailBreach, GuardrailEngine, Violation
 from argus.services.llm import LLMRouter, UsageLedger
+
+# Thoughts whose producing piece of work is remembered for corrections (RunContext.note_thought).
+THOUGHT_SEATS_KEPT = 4_096
 
 
 class RunCancelled(Exception):
@@ -268,6 +271,11 @@ class Correction:
     by: str  # user | overseer role
     target_member_id: str | None = None
     intercept_id: str | None = None
+    # The piece of the member's work it is for (``AgentRunner.delivery``): set when it answers one
+    # thought (an overseer's annotation, the user's correction of a thought). None: the member's
+    # own work takes it at its next turn. A member may work several tasks at once (parallel steps,
+    # answers to teammates), and each correction reaches exactly one of them.
+    seat: str | None = None
 
 
 class PauseGate(asyncio.Event):
@@ -372,6 +380,9 @@ class RunContext:
         self.skills: dict[str, Any] = {}  # name -> SkillPackage available to this run
         # member id -> that member's private working notes (argus.runtime.scratchpad), in-process only.
         self.scratchpads: dict[str, Any] = {}
+        # thought id -> the piece of work that produced it (``note_thought``).
+        self.thought_seats: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self.active_seats: set[str] = set()
         # External notification hook (webhooks); set by the run manager.
         self.notify: Any = lambda event, data: None
 
@@ -624,12 +635,60 @@ class RunContext:
                 approval.future.set_result({"decision": "expired", "reason": reason})
 
     # -------------------------------------------------- corrections
-    def corrections_for(self, member_id: str) -> tuple[list[Correction], list[Correction]]:
-        """Return ``(one_shot, standing)`` corrections that apply to a member."""
+    def corrections_for(
+        self, member_id: str, seat: str | None = None, *, shared: bool = True
+    ) -> tuple[list[Correction], list[Correction]]:
+        """Return ``(one_shot, standing)`` corrections that apply to a member, taking the one-shot
+        ones off the queue.
+
+        ``seat`` names the piece of work asking (``AgentRunner.delivery``): it takes the
+        corrections addressed to it and, when ``shared``, the member's unaddressed ones. Without a
+        seat every queued correction is taken. The queue is read and cut without an ``await``, so
+        two tasks of one member never both take the same correction.
+        """
         # Council-wide one-shot corrections are fanned out per member when issued.
-        one_shot = self.controls.pending.pop(member_id, [])
+        queue = self.controls.pending.get(member_id)
+        one_shot: list[Correction] = []
+        if queue:
+            if seat is None and shared:
+                one_shot = list(queue)
+            else:
+                one_shot = [c for c in queue if c.seat == seat or (shared and c.seat is None)]
+            taken = {id(c) for c in one_shot}
+            queue[:] = [c for c in queue if id(c) not in taken]
+            if not queue:
+                self.controls.pending.pop(member_id, None)
         standing = self.controls.standing.get(member_id, []) + self.controls.standing.get("council", [])
         return one_shot, standing
+
+    def open_seat(self, seat: str) -> None:
+        """A piece of work started: corrections of its thoughts are addressed to it."""
+        self.active_seats.add(seat)
+
+    def release_corrections(self, member_id: str, seat: str) -> None:
+        """A piece of work ended: corrections still addressed to it go to the member's own work."""
+        self.active_seats.discard(seat)
+        for c in self.controls.pending.get(member_id, ()):
+            if c.seat == seat:
+                c.seat = None
+
+    def seat_of(self, member_id: str, thought_id: str | None) -> str | None:
+        """The piece of ``member_id``'s work, still under way, that produced ``thought_id`` (None
+        when the thought is unknown, another member's, or its work is done)."""
+        owner, seat = self.thought_seats.get(thought_id or "", ("", ""))
+        return seat if owner == member_id and seat in self.active_seats else None
+
+    def note_thought(self, thought_id: str, member_id: str, seat: str) -> None:
+        """Remember which piece of work produced a thought, so a correction of that thought
+        (``RunManager._correct``) reaches it. Only the newest thoughts are kept."""
+        self.thought_seats[thought_id] = (member_id, seat)
+        while len(self.thought_seats) > THOUGHT_SEATS_KEPT:
+            self.thought_seats.popitem(last=False)
+
+    def forget_member(self, member_id: str) -> None:
+        """Drop what is queued for a member that left the council (a helper)."""
+        self.controls.pending.pop(member_id, None)
+        self.controls.standing.pop(member_id, None)
 
     def corrections_for_peek(self, member_id: str) -> tuple[list[Correction], list[Correction]]:
         """Like ``corrections_for`` but without consuming one-shot corrections."""

@@ -32,12 +32,16 @@ def compact_history(
     budget_chars: int = HISTORY_BUDGET_CHARS,
     keep_recent: int = KEEP_RECENT_TOOL_RESULTS,
 ) -> int:
-    """Shrink older tool results in place, oldest first, until under budget. Returns chars saved."""
+    """Shrink older tool results in place, oldest first, until under budget. Returns chars saved.
+
+    Only tool results are ever cut (``keep_recent=0`` may cut the newest too), so the system
+    prompt and the task message always stay whole; each result is cut at most once, so the
+    pass ends even when the history cannot get under budget."""
     total = _chars(messages)
     if total <= budget_chars:
         return 0
     tool_idx = [i for i, m in enumerate(messages) if m.role == "tool"]
-    candidates = tool_idx[: max(len(tool_idx) - keep_recent, 0)]
+    candidates = tool_idx[: max(len(tool_idx) - max(keep_recent, 0), 0)]
     saved = 0
     for i in candidates:
         if total - saved <= budget_chars:
@@ -81,11 +85,18 @@ def history_chars(messages: list[Message]) -> int:
 def condense_split(messages: list[Message], keep_turns: int = KEEP_RECENT_TURNS) -> int | None:
     """Index where the verbatim tail starts: the ``keep_turns``-th newest assistant message, so the
     summarised middle (``messages[2:index]``) never separates a tool call from its result. None
-    when there is too little in between to be worth condensing."""
+    when there is too little in between to be worth condensing.
+
+    ``keep_turns`` of 0 condenses everything after the task message (``assistants[-0]`` would be
+    the oldest turn, which kept everything instead). The system prompt and the task message
+    (``messages[:2]``) are never in the summarised part."""
     assistants = [i for i, m in enumerate(messages) if m.role == "assistant" and i >= 2]
-    if len(assistants) <= keep_turns:
+    if keep_turns <= 0:
+        cut = len(messages)
+    elif len(assistants) <= keep_turns:
         return None
-    cut = assistants[-keep_turns]
+    else:
+        cut = assistants[-keep_turns]
     return cut if cut - 2 >= MIN_CONDENSE_MESSAGES else None
 
 

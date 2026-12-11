@@ -338,7 +338,9 @@ ad-hoc runs):
 
 Rows are deleted with their owner or council; deleting a run keeps them with `run_id` set to null.
 At the start of a run the graph loads the scope's newest 2,000 nodes and 8,000 edges from earlier
-runs. It then supplies the context: `upstream_digest` for a step's dependencies (instead of the
+runs. Earlier nodes come without their bodies (up to 100,000 characters each): labels, summaries
+and stored search terms are all the context and `graph_query` need, and `graph_read` reads a body
+when it is asked for one. It then supplies the context: `upstream_digest` for a step's dependencies (instead of the
 last 24,000 characters of raw output), `board_text` for the board, and `recall_text` for *What this
 council already knows*, which is computed once so the prompt prefix stays stable. `_upstream`
 emits `context.saved` with the raw and sent characters, and new nodes and edges are announced with
@@ -356,7 +358,9 @@ Every durable event gets a strictly increasing per-run `seq` and is stored in `r
 High-frequency events (`thought.delta`, `tool.call.output`, `budget.update`, `subcouncil.event`,
 `member.live`, `graph.updated`) are ephemeral: fanned out live but not stored, because their content is recoverable from durable
 events. Fan-out goes through Redis pub/sub when Redis is configured, so several API replicas can
-serve the same stream, and through an in-process broker otherwise.
+serve the same stream, and through an in-process broker otherwise. The sink stores events one at
+a time and publishes them in `seq` order, but a slow publish does not hold up storing the events
+after it.
 
 ```mermaid
 flowchart LR

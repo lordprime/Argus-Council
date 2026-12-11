@@ -46,6 +46,8 @@ class Thought:
     step_title: str
     final: bool  # True when the agent proposes this as its step result (no tool calls)
     event_id: str | None = None
+    # The piece of the member's work that thought it (AgentRunner.delivery): its notes go there.
+    seat: str | None = None
 
 
 @dataclass
@@ -204,19 +206,15 @@ class OverseerAgent:
             effort="low",
             metadata={"phase": "review", "role": self.role, "cache": False},
         )
-        try:
-            resp = await ctx.llm.complete(
-                req,
-                Route(self.provider, self.model),
-                db=None,
-                owner_id=ctx.owner_id,
-                fallbacks=self.fallbacks,
-                ledger=ctx.ledger,
-            )
-        except Exception as exc:
-            OVERSIGHT_FAILURES.labels(role_label(self.actor.role)).inc()
-            log.warning("oversight.review_failed", overseer=self.actor.name, error=str(exc)[:200])
-            return None
+        # A failure propagates to ThoughtBus._review_by, which records it and lets the thought go on.
+        resp = await ctx.llm.complete(
+            req,
+            Route(self.provider, self.model),
+            db=None,
+            owner_id=ctx.owner_id,
+            fallbacks=self.fallbacks,
+            ledger=ctx.ledger,
+        )
         ctx.engine.record_usage(resp.usage)
         ctx.by_member[self.actor.member_id or ""]["usd"] += resp.usage.cost_usd
         ctx.by_member[self.actor.member_id or ""]["tokens"] += resp.usage.total_tokens
@@ -242,12 +240,41 @@ class ThoughtBus:
         self.overseers = sorted(overseers, key=lambda o: _ROLE_PRIORITY.get(o.role, 9))
         rails = ctx.engine.rails
         self.loops = LoopDetector(rails.oversight.loop_threshold)
-        # Overseer notes without a correction, delivered to the member at its next turn.
-        self.notes: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        # Overseer notes without a correction, delivered to the member at its next turn, as
+        # ``(seat, by, note)``: the piece of work whose thought it is about takes it.
+        self.notes: dict[str, list[tuple[str | None, str, str]]] = defaultdict(list)
 
-    def take_notes(self, member_id: str) -> list[tuple[str, str]]:
-        """The overseers' notes for a member since its last turn, as ``(by, note)``."""
-        return self.notes.pop(member_id, [])
+    def take_notes(
+        self, member_id: str, seat: str | None = None, *, shared: bool = True
+    ) -> list[tuple[str, str]]:
+        """The overseers' notes for a member since its last turn, as ``(by, note)``.
+
+        Like ``RunContext.corrections_for``: ``seat`` takes the notes about its own thoughts and,
+        when ``shared``, the unaddressed ones; without a seat, all of them."""
+        queue = self.notes.get(member_id)
+        if not queue:
+            return []
+        if seat is None and shared:
+            taken, kept = list(queue), []
+        else:
+            taken = [n for n in queue if n[0] == seat or (shared and n[0] is None)]
+            kept = [n for n in queue if not (n[0] == seat or (shared and n[0] is None))]
+        if kept:
+            self.notes[member_id] = kept
+        else:
+            self.notes.pop(member_id, None)
+        return [(by, note) for _, by, note in taken]
+
+    def release_notes(self, member_id: str, seat: str) -> None:
+        """A piece of work ended: its notes go to the member's own work."""
+        queue = self.notes.get(member_id)
+        if queue:
+            self.notes[member_id] = [(None if s == seat else s, by, n) for s, by, n in queue]
+
+    def forget(self, member_id: str) -> None:
+        """Drop a member's notes and loop history (a helper that left the council)."""
+        self.notes.pop(member_id, None)
+        self.loops.forget(member_id)
 
     def _as_overseers_see_it(self, thought: Thought) -> Thought:
         """A member with a secret stance never gives it away, not even to the overseers."""
@@ -277,6 +304,7 @@ class ThoughtBus:
             thought.step_title,
             thought.final,
             thought.event_id,
+            thought.seat,
         )
 
     def _guardrail_verdicts(self, thought: Thought) -> list[Verdict]:
@@ -312,6 +340,39 @@ class ThoughtBus:
                 )
         return out
 
+    async def _review_by(self, overseer: OverseerAgent, thought: Thought) -> Verdict | None:
+        """One overseer's verdict, or None when its review failed. A failed review never stops the
+        thought: it is logged, counted and recorded on the run as ``oversight.failed``."""
+        try:
+            return await overseer.review(thought, self.ctx)
+        except Exception as exc:
+            from argus.runtime.context import RunCancelled
+            from argus.runtime.failures import categorize_exception
+            from argus.runtime.guardrails import GuardrailBreach
+
+            if isinstance(exc, RunCancelled | GuardrailBreach):
+                raise
+            OVERSIGHT_FAILURES.labels(role_label(overseer.actor.role)).inc()
+            detail = f"{type(exc).__name__}: {str(exc)[:200]}"
+            log.warning("oversight.review_failed", overseer=overseer.actor.name, error=detail)
+            try:
+                await self.ctx.sink.emit(
+                    "oversight.failed",
+                    {
+                        "overseer_member_id": overseer.actor.member_id,
+                        "target": {"thought_id": thought.thought_id, "member_id": thought.member.member_id},
+                        "error_category": str(categorize_exception(exc)),
+                        "detail": detail,
+                        "fatal": False,
+                    },
+                    actor=overseer.actor,
+                    step_id=thought.step_id,
+                    causation_id=thought.event_id,
+                )
+            except Exception as emit_exc:  # the record is best effort; the thought goes on
+                log.warning("oversight.failure_unrecorded", error=type(emit_exc).__name__)
+            return None
+
     async def review(self, thought: Thought) -> Verdict:
         """Run all reviewers, emit intercepts/corrections, and return the effective verdict."""
         rails = self.ctx.engine.rails
@@ -322,7 +383,7 @@ class ThoughtBus:
         if not any(v.action == "block" and v.deterministic for v in verdicts):
             wanted = [o for o in self.overseers if o.wants(thought, rails.oversight.monitor_sensitivity)]
             seen = self._as_overseers_see_it(thought) if wanted else thought
-            results = await asyncio.gather(*(o.review(seen, self.ctx) for o in wanted))
+            results = await asyncio.gather(*(self._review_by(o, seen) for o in wanted))
             ceiling = _RANK[rails.oversight.intercept_mode]
             for v in results:
                 if v is None or v.action == "pass":
@@ -366,7 +427,9 @@ class ThoughtBus:
                 )
             elif v.action == "annotate" and v.note and thought.member.member_id:
                 # An annotation without a correction still reaches the member: "[Note from X]".
-                self.notes[thought.member.member_id].append((v.by.name or v.by.role or "overseer", v.note))
+                self.notes[thought.member.member_id].append(
+                    (thought.seat, v.by.name or v.by.role or "overseer", v.note)
+                )
             if _RANK[v.action] > _RANK[effective.action]:
                 effective = v
         if len(verdicts) > 1 and effective.action != "pass":

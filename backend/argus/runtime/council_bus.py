@@ -59,6 +59,8 @@ DEMANDS = ("proof", "counterexample", "clarification")
 OPEN_CHALLENGE = frozenset({"open", "unsupported"})  # waiting for the target's answer
 CLAIM_DIGEST = 12  # claims shown in each member's instructions
 # Phrases that would give away a secret stance (the devil's advocate), with neutral replacements.
+# None may match across a sentence break (agent._ReasoningStream.BREAKS): a phrase is made of words,
+# spaces, hyphens and apostrophes only.
 _GIVEAWAYS = (
     (re.compile(r"\bdevil(?:'|" + chr(0x2019) + r")?s[\s-]+advocates?\b", re.I), "sceptic"),
     (
@@ -299,7 +301,7 @@ class CouncilBus:
                 },
             )
         except Exception as exc:  # the ledger is a record, never a dependency of the conversation
-            log.warning("a2a.ledger_failed", error=str(exc)[:200])
+            log.warning("a2a.ledger_failed", error=f"{type(exc).__name__}: {str(exc)[:200]}")
         shown = dict(msg)
         text = text_of(msg)
         if len(text) > EVENT_TEXT:

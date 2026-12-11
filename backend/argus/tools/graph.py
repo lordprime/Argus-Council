@@ -67,7 +67,7 @@ class GraphRead(Tool):
         if graph is None:
             return ToolResult.error(_OFF)
         await graph.ready()
-        text = graph.read(args.node_id.strip().strip("[]\"'"))
+        text = await graph.read_full(args.node_id.strip().strip("[]\"'"))
         if text is None:
             return ToolResult.error(
                 f"No node {args.node_id} in the council's graph. Find ids with graph_query first."

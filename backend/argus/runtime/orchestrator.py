@@ -17,6 +17,7 @@ from argus.runtime.agent import AgentOutcome, AgentRunner, MemberSpec
 from argus.runtime.context import RunCancelled, RunContext
 from argus.runtime.council_bus import CouncilBus
 from argus.runtime.debate import Debate
+from argus.runtime.failures import categorize_exception
 from argus.runtime.graph import UPSTREAM_CHARS, graph_for
 from argus.runtime.guardrails import GuardrailBreach, ReportPolicy
 from argus.runtime.oversight import OverseerAgent, ThoughtBus, parse_json_object
@@ -143,8 +144,15 @@ class CouncilOrchestrator:
             self.members.append(member)
 
     def remove_member(self, member_id: str) -> None:
-        for m in [m for m in self.members if m.id == member_id and m.ephemeral]:
+        """A helper leaves: it is off the roster, and what the run kept for it (overseer notes, loop
+        history, queued corrections) is dropped, so a run with many helpers does not grow without
+        bound."""
+        gone = [m for m in self.members if m.id == member_id and m.ephemeral]
+        for m in gone:
             self.members.remove(m)
+        if gone:
+            self.bus.forget(member_id)
+            self.ctx.forget_member(member_id)
 
     def runner(self, member: MemberSpec, seat: str | None = None) -> AgentRunner:
         return AgentRunner(member, self.ctx, self.tools, self.bus, self.brief, seat=seat)
@@ -279,40 +287,87 @@ class CouncilOrchestrator:
                 actor=step.assignee.actor,
                 step_id=step.id,
             )
-            upstream = await self._upstream(step)
             try:
-                outcome: AgentOutcome = await self.runner(step.assignee).run_task(
-                    step.instructions,
-                    step_id=step.id,
-                    step_title=step.title,
-                    context=upstream,
-                )
-            except (ProviderError, NotFound) as exc:
-                # A provider that keeps failing (after retries and fallbacks) or was removed fails
-                # this step only: its dependants are skipped and the rest of the plan goes on.
-                log.warning("orchestrator.step_provider_failed", step=step.id, error=str(exc)[:200])
-                outcome = AgentOutcome(
-                    "", ok=False, reason=f"provider error: {type(exc).__name__}: {str(exc)[:300]}"
-                )
-                await self.ctx.sink.emit(
-                    "member.status",
-                    {"member_id": step.assignee.id, "status": "idle"},
-                    actor=step.assignee.actor,
-                )
-            step.output = outcome.text
-            step.status = "done" if outcome.ok else "failed"
-            if outcome.ok and outcome.text:
-                # On the board, so members working in parallel see it at their next turn.
-                await self.council.post_board(
-                    step.assignee, f"Step done: {step.title}", outcome.text[:1_500], step_id=step.id
-                )
+                await self._work_step(step)
+            except BaseException as exc:
+                # Every step that started gets a closing status, so its timeline never stays open:
+                # cancelled when the run stops (or a sibling's failure stops it), failed, with the
+                # member, step and error category, when it raised.
+                await self._close_step(step, exc)
+                raise
+
+    async def _work_step(self, step: Step) -> None:
+        upstream = await self._upstream(step)
+        try:
+            outcome: AgentOutcome = await self.runner(step.assignee).run_task(
+                step.instructions,
+                step_id=step.id,
+                step_title=step.title,
+                context=upstream,
+            )
+        except (ProviderError, NotFound) as exc:
+            # A provider that keeps failing (after retries and fallbacks) or was removed fails
+            # this step only: its dependants are skipped and the rest of the plan goes on.
+            log.warning("orchestrator.step_provider_failed", step=step.id, error=str(exc)[:200])
+            outcome = AgentOutcome(
+                "", ok=False, reason=f"provider error: {type(exc).__name__}: {str(exc)[:300]}"
+            )
+            await self.ctx.sink.emit(
+                "member.status",
+                {"member_id": step.assignee.id, "status": "idle"},
+                actor=step.assignee.actor,
+            )
+        step.output = outcome.text
+        if outcome.ok and outcome.text:
+            # On the board, so members working in parallel see it at their next turn.
+            await self.council.post_board(
+                step.assignee, f"Step done: {step.title}", outcome.text[:1_500], step_id=step.id
+            )
+        step.status = "done" if outcome.ok else "failed"
+        await self.ctx.sink.emit(
+            "step.status",
+            {
+                "step_id": step.id,
+                "status": step.status,
+                "summary": outcome.text[:500],
+                "reason": outcome.reason,
+            },
+            actor=step.assignee.actor,
+            step_id=step.id,
+        )
+
+    async def _close_step(self, step: Step, exc: BaseException) -> None:
+        """Record the end of a step that stopped with ``exc`` (best effort: never masks ``exc``)."""
+        if step.status not in ("running", "pending"):
+            return  # its status was already recorded
+        category = categorize_exception(exc)
+        if isinstance(exc, asyncio.CancelledError | RunCancelled):
+            status, reason = "cancelled", "cancelled"
+        elif isinstance(exc, GuardrailBreach):
+            status, reason = "cancelled", f"run halted: {exc.violation.rule}"
+        else:
+            status, reason = "failed", f"{type(exc).__name__}: {str(exc)[:300]}"
+            log.warning(
+                "orchestrator.step_crashed",
+                step=step.id,
+                member=step.assignee.name,
+                category=str(category),
+                error=reason,
+            )
+            # The run's ``error`` event (RunManager._drive) names the step and member it came from.
+            with contextlib.suppress(AttributeError, TypeError):
+                if getattr(exc, "argus_where", None) is None:
+                    exc.argus_where = {"step_id": step.id, "member_id": step.assignee.id}  # type: ignore[union-attr]
+        step.status = status
+        with contextlib.suppress(Exception):
             await self.ctx.sink.emit(
                 "step.status",
                 {
                     "step_id": step.id,
-                    "status": step.status,
-                    "summary": outcome.text[:500],
-                    "reason": outcome.reason,
+                    "status": status,
+                    "reason": reason,
+                    "member_id": step.assignee.id,
+                    "error_category": str(category),
                 },
                 actor=step.assignee.actor,
                 step_id=step.id,

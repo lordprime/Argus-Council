@@ -75,10 +75,17 @@ class RunnerError(Exception):
         self.message = message
 
 
+def _known_secrets(values: tuple[str, ...]) -> re.Pattern[str] | None:
+    """One pattern for every known secret value, longest first: a single pass over the text, and
+    a secret that contains another is replaced whole instead of leaving its remainder behind."""
+    unique = sorted({v for v in values if v}, key=len, reverse=True)
+    return re.compile("|".join(re.escape(v) for v in unique)) if unique else None
+
+
 def redact(text: str, secrets_: list[str] | None = None) -> str:
-    for value in secrets_ or []:
-        if value:
-            text = text.replace(value, "[REDACTED]")
+    known = _known_secrets(tuple(secrets_ or ()))
+    if known is not None:
+        text = known.sub("[REDACTED]", text)
     for pat in _SECRET_RES:
         text = pat.sub(
             lambda m: m.group(1) + m.group(2) + "[REDACTED]" if m.lastindex else "[REDACTED]", text

@@ -430,7 +430,13 @@ class RunManager:
                 await _best_effort(
                     ctx.sink.emit(
                         "error",
-                        {"code": "run_failed", "message": error, "category": str(categorize_exception(exc))},
+                        {
+                            "code": "run_failed",
+                            "message": error,
+                            "category": str(categorize_exception(exc)),
+                            # The step and member it came from, when a step raised it.
+                            **(getattr(exc, "argus_where", None) or {}),
+                        },
                     ),
                     "run.error_unrecorded",
                 )
@@ -545,7 +551,21 @@ class RunManager:
                 else:
                     await export_markdown(ctx.workspace, markdown, fmt, title=ctx.topic, run_meta=meta)
             except Exception as exc:
-                log.warning("run.export_failed", format=fmt, error=str(exc)[:200])
+                error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                log.warning("run.export_failed", format=fmt, error=error)
+                # Not fatal (the deliverable is in the workspace), but shown on the run's timeline.
+                await _best_effort(
+                    ctx.sink.emit(
+                        "export.failed",
+                        {
+                            "format": fmt,
+                            "error": error,
+                            "error_category": str(categorize_exception(exc)),
+                            "fatal": False,
+                        },
+                    ),
+                    "run.export_event_unrecorded",
+                )
 
     def pending_approvals(self, run_id: uuid.UUID) -> int:
         """Approval requests on a live run (in this process) still waiting for the user."""
@@ -741,7 +761,15 @@ class RunManager:
             )
             await ctx.sink.emit("member.status", {"member_id": member_id, "status": "held"}, actor=user)
             if cmd.get("text"):
-                await self._correct(live, member_id, cmd["text"], cmd.get("scope") or "thought", user, iid)
+                await self._correct(
+                    live,
+                    member_id,
+                    cmd["text"],
+                    cmd.get("scope") or "thought",
+                    user,
+                    iid,
+                    thought_id=target.get("thought_id"),
+                )
                 await self.release(run_id, member_id)
             return {"intercept_id": iid}
         if kind == "release":
@@ -749,7 +777,15 @@ class RunManager:
             return {}
         if kind == "correct":
             scope = cmd.get("scope") or ("member" if member_id else "council")
-            cid = await self._correct(live, member_id, cmd["text"], scope, user, target.get("intercept_id"))
+            cid = await self._correct(
+                live,
+                member_id,
+                cmd["text"],
+                scope,
+                user,
+                target.get("intercept_id"),
+                thought_id=target.get("thought_id"),
+            )
             if member_id:
                 await self.release(run_id, member_id)
             return {"correction_id": cid}
@@ -806,12 +842,18 @@ class RunManager:
         scope: str,
         user: Actor,
         intercept_id: str | None,
+        *,
+        thought_id: str | None = None,
     ) -> str:
         ctx = live.ctx
         cid = f"cor_{uuid.uuid4().hex[:12]}"
         targets = [member_id] if member_id else [m.id for m in live.members]
+        # A correction of one thought goes to the piece of work that thought it, if still under way.
+        seat = ctx.seat_of(member_id, thought_id) if member_id and scope == "thought" else None
         for t in targets:
-            corr = Correction(cid, text, scope, "user", target_member_id=t, intercept_id=intercept_id)
+            corr = Correction(
+                cid, text, scope, "user", target_member_id=t, intercept_id=intercept_id, seat=seat
+            )
             if scope in ("member", "council"):
                 ctx.controls.standing["council" if scope == "council" else t].append(corr)
                 if scope == "council":

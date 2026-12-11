@@ -225,6 +225,20 @@ Every outbound MCP or A2A call an agent makes appears on the stream as a `protoc
 event carrying the protocol, peer, method, status, latency and the matching ledger entry's
 `ledger_id` and `hash` ([Ledger](../protocols.md#ledger)).
 
+### Failures and partial spend
+
+Problems that do not stop the run are still on its timeline:
+
+| Event | When |
+| --- | --- |
+| `oversight.failed` | An overseer could not review a thought (its provider failed). The thought goes on; the event names the overseer, the thought and the error category. |
+| `export.failed` | An output format (for example PDF) could not be exported when the run finished. The deliverable is still in the workspace. |
+| `thought.partial_usage` | A model's answer stopped part-way (its stream broke, or the run was stopped). What it had already used is charged to the run's budget once, as an estimate (`estimated: true`). |
+
+A step the run stops part-way (cancel, a halt, another step's failure) ends with `step.status`
+`cancelled`. A step that fails with an unexpected error ends with `step.status` `failed`, naming the
+member and the error category, and the run's `error` event names the step and member too.
+
 ### Skill events
 
 `use_skill` and `skill_read` save the exact text the agent received, once per run, as a run

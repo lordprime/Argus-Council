@@ -66,7 +66,7 @@ async def ledger_skill(
             detail={"member_id": ctx.member_id, "path": path},
         )
     except Exception as exc:  # the ledger is a record, never a dependency
-        log.warning("skill.ledger_failed", method=method, error=type(exc).__name__)
+        log.warning("skill.ledger_failed", method=method, error=f"{type(exc).__name__}: {str(exc)[:200]}")
 
 
 class UseSkill(Tool):

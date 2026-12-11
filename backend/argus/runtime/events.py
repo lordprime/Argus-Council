@@ -227,11 +227,14 @@ def is_transient_db_error(exc: BaseException) -> bool:
 class EventSink:
     """Single writer for one run's events: assigns seq, persists, publishes.
 
-    Sequence integrity: ``seq`` only advances for an event that was stored, transient database
-    errors are retried, and listeners and the broker are fed inside the lock so live subscribers
-    see durable events in ``seq`` order. Once a terminal ``run.status`` is stored the sink is
-    closed: later durable events (e.g. from a straggling task) are dropped instead of being
-    persisted after the run's final status.
+    Sequence integrity: ``seq`` only advances for an event that was stored, and transient database
+    errors are retried. Listeners (in-process, synchronous) are fed inside the write lock. The
+    broker is fed in ``seq`` order too, but outside it: each event, while it still holds the write
+    lock, takes its place in a chain in which it publishes only after the event before it has. So
+    the next events are stored while a slow publish is under way, and live subscribers still see
+    events in ``seq`` order. Once a terminal ``run.status`` is stored the sink is closed: later durable
+    events (e.g. from a straggling task) are dropped instead of being persisted after the run's
+    final status.
     """
 
     def __init__(
@@ -249,6 +252,8 @@ class EventSink:
         self.seq = start_seq
         self.closed = False
         self._lock = asyncio.Lock()
+        # Done when the last event handed to the broker has been published (see ``emit``).
+        self._published: asyncio.Future[None] | None = None
         self.listeners: list[Any] = []  # in-process observers (e.g. snapshot state)
 
     async def emit(
@@ -288,10 +293,22 @@ class EventSink:
                     listener(env)
                 except Exception as exc:
                     log.warning("events.listener_failed", error=str(exc)[:200])
-            try:
-                await self.broker.publish(str(self.run_id), env.dumps())
-            except Exception as exc:
-                log.warning("events.publish_failed", error=str(exc)[:200])
+            # Take this event's place in the publish order before letting the next event in.
+            before, mine = self._published, asyncio.get_running_loop().create_future()
+            self._published = mine
+        try:
+            if before is not None and not before.done():
+                await asyncio.shield(before)
+            await self.broker.publish(str(self.run_id), env.dumps())
+        except Exception as exc:
+            log.warning("events.publish_failed", error=str(exc)[:200])
+        finally:
+            # The next event publishes once this one has (or, if this emit was cancelled while it
+            # waited, once the one before has), so the order holds either way.
+            if before is None or before.done():
+                mine.set_result(None)
+            else:
+                before.add_done_callback(lambda _: mine.done() or mine.set_result(None))
         return env
 
     async def _persist_with_retry(self, env: Envelope) -> Envelope:

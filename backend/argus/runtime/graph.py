@@ -180,6 +180,9 @@ class Node:
     length: int = 0
     prior: bool = False  # from an earlier run of the council
     row_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    # An earlier run's node is loaded without its body (``CouncilGraph.load_body`` reads it when it
+    # is needed); ``body`` then holds only what this run appended to it.
+    lazy: bool = False
 
     def index(self) -> None:
         self.terms, self.length = term_counts(
@@ -261,16 +264,33 @@ class CouncilGraph:
         return cond
 
     async def _load_prior(self) -> None:
+        """Load the council's earlier knowledge: the newest ``PRIOR_NODES`` nodes without their
+        bodies (up to 100,000 chars each; summaries, labels and stored search terms are what the
+        context and graph_query use) and the newest ``PRIOR_EDGES`` edges. ``load_body`` reads a
+        body when graph_read asks for one."""
         prior_run = or_(GraphNode.run_id.is_(None), GraphNode.run_id != self.run_id)
         async with self.ctx.sessionmaker() as s:
             rows = (
                 await s.execute(
-                    select(GraphNode)
+                    select(
+                        GraphNode.id,
+                        GraphNode.key,
+                        GraphNode.type,
+                        GraphNode.label,
+                        GraphNode.summary,
+                        GraphNode.author,
+                        GraphNode.status,
+                        GraphNode.confidence,
+                        GraphNode.run_id,
+                        GraphNode.meta,
+                        GraphNode.terms,
+                        GraphNode.length,
+                    )
                     .where(*self._scope(GraphNode), prior_run)
                     .order_by(GraphNode.created_at.desc())
                     .limit(PRIOR_NODES)
                 )
-            ).scalars()
+            ).all()
             for r in rows:
                 if r.key in self.nodes:
                     continue  # this run's own node, or a newer copy of the same key
@@ -279,7 +299,6 @@ class CouncilGraph:
                     type=r.type,
                     label=r.label,
                     summary=r.summary,
-                    body=r.body,
                     author=r.author,
                     status=r.status,
                     confidence=r.confidence,
@@ -289,6 +308,7 @@ class CouncilGraph:
                     length=r.length,
                     prior=True,
                     row_id=r.id,
+                    lazy=True,
                 )
             edge_rows = (
                 await s.execute(
@@ -303,6 +323,31 @@ class CouncilGraph:
             ).all()
         for src, dst, relation, author in edge_rows:
             self._link(Edge(src, dst, relation, author), persist=False)
+
+    async def load_body(self, key: str) -> Node | None:
+        """The node ``key`` with its full body (an earlier run's body is read on first use)."""
+        node = self.nodes.get(key)
+        if node is None or not node.lazy:
+            return node
+        async with self.ctx.sessionmaker() as s:
+            stored = (await s.execute(select(GraphNode.body).where(GraphNode.id == node.row_id))).scalar()
+        if node.lazy:  # not filled in by a write meanwhile
+            self._fill(node, stored or "")
+        return node
+
+    @staticmethod
+    def _fill(node: Node, stored: str) -> None:
+        """Put a lazily loaded node's stored body back in front of what this run appended."""
+        appended = node.body
+        node.body = f"{stored}{appended}"[:BODY_CHARS]
+        node.lazy = False
+        if appended:
+            node.index()
+
+    async def read_full(self, key: str) -> str | None:
+        """``read`` with the node's full body loaded first (what graph_read returns)."""
+        await self.load_body(key.strip())
+        return self.read(key)
 
     # ------------------------------------------------------------ building
     def _name(self, member_id: str | None, fallback: str = "") -> str:
@@ -598,7 +643,13 @@ class CouncilGraph:
             return
         stance, argument = str(data.get("stance") or ""), str(data.get("argument") or "")
         node.body = f"{node.body}\n\n{author} ({stance}): {argument}"[:BODY_CHARS]
-        node.index()
+        if node.lazy:
+            # The stored body is joined back when the node is written (or read); meanwhile the
+            # search terms gain the answer's words.
+            for term, n in term_counts(node.body)[0].items():
+                node.terms[term] = node.terms.get(term, 0) + n
+        else:
+            node.index()
         claim = node.meta.get("claim_id")
         for e in data.get("evidence") or []:
             ref = self._evidence_for(str(e.get("source") if isinstance(e, dict) else e), author)
@@ -731,6 +782,11 @@ class CouncilGraph:
                         )
                     await s.flush()
                     for n in dirty:
+                        if n.lazy:  # an earlier run's node: never overwrite its body with a part
+                            stored = (
+                                await s.execute(select(GraphNode.body).where(GraphNode.id == n.row_id))
+                            ).scalar()
+                            self._fill(n, stored or "")
                         await s.execute(
                             update(GraphNode)
                             .where(GraphNode.id == n.row_id)

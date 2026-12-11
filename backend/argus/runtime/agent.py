@@ -8,6 +8,7 @@ executed; the agent regenerates with the correction in context.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import re
@@ -25,7 +26,15 @@ from argus.core.logging import get_logger
 from argus.core.metrics import TOOL_CALLS, TOOL_LATENCY, tool_label
 from argus.providers.base import ProviderError
 from argus.providers.cli.provider import CLI_PROVIDERS
-from argus.providers.types import CompletionRequest, CompletionResponse, Message, SystemPrompt, ToolCall
+from argus.providers.pricing import estimate_cost
+from argus.providers.types import (
+    CompletionRequest,
+    CompletionResponse,
+    Message,
+    SystemPrompt,
+    ToolCall,
+    Usage,
+)
 from argus.runtime.context import Correction, RunCancelled, RunContext
 from argus.runtime.council_bus import conceal
 from argus.runtime.events import Actor
@@ -50,6 +59,7 @@ from argus.tools.base import Tool, ToolCallContext, ToolRegistry, ToolResult
 log = get_logger(__name__)
 
 PREVIEW_CHARS = 2000
+CHARS_PER_TOKEN = 4  # the estimate for a stream that stopped before the provider reported usage
 CONDENSE_MAX_TOKENS = 2_000
 # The skill index is re-sent every turn; descriptions (up to 20,000 words) are cut to this there and
 # use_skill returns them in full.
@@ -76,17 +86,26 @@ def _conceal_args(member: MemberSpec, value: Any) -> Any:
 class _ReasoningStream:
     """A member's streamed reasoning, as ``thought.reasoning.delta`` chunks may show it.
 
-    For a member with a secret stance the whole text so far is concealed on every chunk and the
-    last ``HOLD`` characters are held back, so a giveaway phrase split across chunks is replaced
-    before any of it is sent; the complete, concealed text arrives on ``thought.completed``.
+    For a member with a secret stance the text so far is concealed on every chunk and the last
+    ``HOLD`` characters are held back, so a giveaway phrase split across chunks is replaced before
+    any of it is sent; the complete, concealed text arrives on ``thought.completed``.
+
+    Only the part after the last sent sentence break is concealed again on each chunk: no giveaway
+    phrase (``council_bus._GIVEAWAYS``) can contain one of ``BREAKS``, so the text concealed in two
+    parts split after a break is the text concealed whole. That keeps a long stream linear instead
+    of re-reading everything on every chunk, with the same output.
     """
 
     HOLD = 160
+    BREAKS = '.,;:!?()[]{}<>"|*`'
+    WINDOW = 4 * HOLD  # the unsent part is split off once the concealed window is this long
 
     def __init__(self, member: MemberSpec) -> None:
         self.member = member
         self._parts: list[str] = []
-        self._sent = 0
+        self._sent = 0  # characters of concealed text sent so far
+        self._tail = ""  # the raw text after the last split
+        self._base = 0  # length of the concealed text before ``_tail`` (all of it sent)
 
     @property
     def text(self) -> str:
@@ -96,12 +115,26 @@ class _ReasoningStream:
         self._parts.append(chunk)
         if not self.member.stance:
             return chunk
-        shown = conceal(self.member, self.text)
-        upto = len(shown) - self.HOLD
+        self._tail += chunk
+        shown = conceal(self.member, self._tail)
+        upto = self._base + len(shown) - self.HOLD
         if upto <= self._sent:
             return ""
-        out, self._sent = shown[self._sent : upto], upto
+        out = shown[self._sent - self._base : upto - self._base]
+        self._sent = upto
+        if len(self._tail) > self.WINDOW:
+            self._split()
         return out
+
+    def _split(self) -> None:
+        """Move the sent head of the window, up to its last break, out of the window."""
+        end = len(self._tail) - 2 * self.HOLD
+        cut = max(self._tail.rfind(c, 0, end) for c in self.BREAKS) + 1
+        if cut <= 0:
+            return
+        head = conceal(self.member, self._tail[:cut])
+        if self._base + len(head) <= self._sent:
+            self._tail, self._base = self._tail[cut:], self._base + len(head)
 
 
 # A provider refusing a prompt for its size (Anthropic, OpenAI-compatible, Gemini wording).
@@ -335,6 +368,10 @@ class AgentRunner:
         # seat of its own, so it never shares a CLI agent's vendor session with the member's step,
         # which may be running at the same time.
         self.seat = seat
+        # This piece of work's address for corrections and overseer notes about its own thoughts
+        # (RunContext.corrections_for): one member may work several tasks at once (parallel steps,
+        # answers on seats of their own), and each correction reaches the one it is for, once.
+        self.delivery = seat or f"{member.id}#{uuid.uuid4().hex[:10]}"
         self._read: set[str] = set()  # teammates' messages this answer task has already shown
         self._summary = ""  # the latest condensed record of this task's earlier turns
 
@@ -479,6 +516,7 @@ class AgentRunner:
     async def _think(self, messages: list[Message], step_id: str | None, phase: str) -> tuple[str, str, Any]:
         """Stream one LLM turn as a thought. Returns ``(thought_id, event_id, response)``."""
         thought_id = f"th_{uuid.uuid4().hex[:12]}"
+        self.ctx.note_thought(thought_id, self.member.id, self.delivery)
         actor = self.member.actor
         started = await self.ctx.sink.emit(
             "thought.started",
@@ -522,11 +560,16 @@ class AgentRunner:
         primary = original
         fallbacks = list(self.member.fallbacks)
         streamed = False
+        received = 0  # chars of output this stream delivered (text, reasoning, tool calls)
         failure: Exception | None = None
         thinking = _ReasoningStream(self.member) if reasoning != "off" else None
         try:
             # The router retries retryable errors that happen before any output was produced.
             async for ev in self.ctx.llm.stream(req, primary, owner_id=self.ctx.owner_id):
+                if ev.type in ("text", "thinking"):
+                    received += len(ev.text)
+                elif ev.type == "tool_call" and ev.tool_call is not None:
+                    received += len(ev.tool_call.name) + len(json.dumps(ev.tool_call.arguments, default=str))
                 if ev.type == "text" and ev.text:
                     streamed = True
                     await self.ctx.sink.emit(
@@ -558,6 +601,9 @@ class AgentRunner:
             # (bad session, invalid request) fail the turn. They are never retried in place.
             retryable = isinstance(exc, ProviderError) and exc.retryable
             cli_fallback = getattr(exc, "fallback", None)
+            # What the broken stream already used is spent whatever happens next.
+            if response is None:
+                await self._charge_partial(req, primary, received, thought_id, step_id, exc)
             if cli_fallback is False or (not fallbacks and not retryable):
                 raise
             failure = exc
@@ -570,6 +616,15 @@ class AgentRunner:
             if cli_fallback and fallbacks:
                 # Do not re-run a CLI that just hit its limit: go straight to the next route.
                 primary, fallbacks = fallbacks[0], fallbacks[1:]
+        except BaseException as exc:
+            # Cancelled (the run stopping, a sibling step failing) or broken part-way: charge what
+            # the stream used before it stopped, then let the stop go on.
+            if response is None:
+                usage = self._book_partial(req, primary, received)
+                if usage is not None:
+                    with contextlib.suppress(Exception):  # the charge stands; the record is best effort
+                        await self._emit_partial(usage, primary, thought_id, step_id, exc)
+            raise
         if response is None:
             response = await self.ctx.llm.complete(
                 req,
@@ -643,6 +698,72 @@ class AgentRunner:
             tail = response.content or ", ".join(f"calling {c.name}" for c in response.tool_calls)
             await bus.set_live(self.member, getattr(self, "_live_task", "") or phase, tail)
         return thought_id, done.id, response
+
+    def _book_partial(self, req: CompletionRequest, route: Route, received: int) -> Usage | None:
+        """Charge the run for a stream that stopped before its final response: the provider's own
+        figures are only in that response, so the tokens are estimated (about four characters a
+        token) from the prompt sent and the output received. Returns the usage booked, or None when
+        nothing was received (the router retries such attempts, and they produce no output).
+
+        Called once per stream, on the path that ends it, so a retry or fallback that follows is
+        charged by its own response only. CLI agents are skipped: their vendor session keeps its
+        own account, and their turns are not billed per token here.
+        """
+        if received <= 0 or route.provider in CLI_PROVIDERS:
+            return None
+        prompt = sum(
+            len(m.content) + sum(len(json.dumps(c.arguments, default=str)) for c in m.tool_calls)
+            for m in req.messages
+        )
+        usage = Usage(
+            input_tokens=-(-prompt // CHARS_PER_TOKEN), output_tokens=-(-received // CHARS_PER_TOKEN)
+        )
+        usage.cost_usd = estimate_cost(route.model, usage)
+        self.ctx.ledger.record(
+            CompletionResponse(provider=route.provider, model=route.model, finish_reason="error", usage=usage)
+        )
+        self.ctx.engine.record_usage(usage)
+        spent = self.ctx.by_member[self.member.id]
+        spent["usd"] += usage.cost_usd
+        spent["tokens"] += usage.total_tokens
+        return usage
+
+    async def _emit_partial(
+        self, usage: Usage, route: Route, thought_id: str, step_id: str | None, exc: BaseException
+    ) -> None:
+        cancelled = isinstance(exc, asyncio.CancelledError | RunCancelled)
+        await self.ctx.sink.emit(
+            "thought.partial_usage",
+            {
+                "thought_id": thought_id,
+                "member_id": self.member.id,
+                "provider": route.provider,
+                "model": route.model,
+                "tokens": {"in": usage.input_tokens, "out": usage.output_tokens},
+                "cost_usd": usage.cost_usd,
+                "estimated": True,
+                "reason": "cancelled" if cancelled else "stream_failed",
+                "error_category": str(categorize_exception(exc)),
+            },
+            actor=self.member.actor,
+            step_id=step_id,
+        )
+
+    async def _charge_partial(
+        self,
+        req: CompletionRequest,
+        route: Route,
+        received: int,
+        thought_id: str,
+        step_id: str | None,
+        exc: BaseException,
+    ) -> None:
+        usage = self._book_partial(req, route, received)
+        if usage is not None:
+            try:
+                await self._emit_partial(usage, route, thought_id, step_id, exc)
+            except Exception as emit_exc:  # the charge stands; the record is best effort
+                log.warning("agent.partial_usage_unrecorded", error=type(emit_exc).__name__)
 
     # ------------------------------------------------------------ tools
     async def _run_tool(self, call: ToolCall, step_id: str | None, cause: str | None) -> ToolResult:
@@ -894,7 +1015,9 @@ class AgentRunner:
                 },
             )
         except Exception as exc:
-            log.warning("agent.ledger_failed", tool=tool.name, error=type(exc).__name__)
+            log.warning(
+                "agent.ledger_failed", tool=tool.name, error=f"{type(exc).__name__}: {str(exc)[:200]}"
+            )
 
     # ------------------------------------------------------------ context
     async def _think_fitted(
@@ -1044,12 +1167,15 @@ class AgentRunner:
 
     # ------------------------------------------------------------ main loop
     def _apply_corrections(self, messages: list[Message]) -> list[Correction]:
-        one_shot, _ = self.ctx.corrections_for(self.member.id)
+        # An answer task (``seat``) takes only what is addressed to it; the member's own work also
+        # takes what is addressed to the member as a whole.
+        own = self.seat is None
+        one_shot, _ = self.ctx.corrections_for(self.member.id, self.delivery, shared=own)
         for c in one_shot:
             messages.append(Message.user(f"[Correction from {c.by}] {c.text}"))
         # Overseer annotations without a correction (argus.runtime.oversight.ThoughtBus.notes).
         take_notes = getattr(self.bus, "take_notes", None)
-        for by, note in take_notes(self.member.id) if take_notes else []:
+        for by, note in take_notes(self.member.id, self.delivery, shared=own) if take_notes else []:
             messages.append(Message.user(f"[Note from {by}] {note}"))
         inbox = [
             m
@@ -1130,11 +1256,17 @@ class AgentRunner:
             return AgentOutcome(answer, ok=True, reason="replayed")
         self._live_task = (step_title or next(iter(task.strip().splitlines()), "") or phase)[:160]
         bus = self.ctx.extra.get("council_bus")
+        self.ctx.open_seat(self.delivery)
         try:
             outcome = await self._run_task(
                 task, step_id=step_id, step_title=step_title, context=context, phase=phase
             )
         finally:
+            # Whatever is still addressed to this piece of work goes to the member's own work.
+            self.ctx.release_corrections(self.member.id, self.delivery)
+            release = getattr(self.bus, "release_notes", None)
+            if release is not None:
+                release(self.member.id, self.delivery)
             if bus is not None:
                 await bus.clear_live(self.member, self._live_task)
         await self.ctx.sink.emit(
@@ -1236,6 +1368,7 @@ class AgentRunner:
                 step_title or task[:120],
                 final=not resp.tool_calls,
                 event_id=event_id,
+                seat=self.delivery,
             )
             verdict = await self.bus.review(thought)
             if verdict.action in ("hold", "block"):
@@ -1269,6 +1402,8 @@ class AgentRunner:
                         verdict.correction,
                         "thought",
                         verdict.by.name or "overseer",
+                        target_member_id=self.member.id,
+                        seat=self.delivery,
                     )
                 )
             corrections_this_thought = 0
