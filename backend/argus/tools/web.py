@@ -409,19 +409,35 @@ def playwright_available() -> bool:
     return importlib.util.find_spec("playwright") is not None
 
 
-async def render_page(
-    url: str, *, allow_domains: list[str], block_private: bool, resolver: Resolver
-) -> tuple[str, str]:
-    """(final url, rendered HTML) of ``url`` loaded in headless Chromium (no stealth of any kind).
+# WebSocket schemes and the HTTP scheme whose URL shape and address rule they are held to.
+_SOCKET_SCHEMES = {"ws": "http", "wss": "https"}
+_ANY_URL = re.compile(r".*")
 
-    The page's own navigations are held to the full ``check_url`` policy and every other request
-    it makes to the private-address rule. Chromium resolves names itself, so this is the same
-    check web_fetch makes before connecting, not the connect-time pinning of ``guarded_client``;
-    the final URL is checked again and the page discarded if it ended up somewhere disallowed.
+
+async def check_subresource(target: str, *, block_private: bool, resolver: Resolver) -> None:
+    """Raise ``FetchBlocked`` unless a page may load ``target`` (a subresource or a WebSocket).
+
+    ``ws://`` and ``wss://`` are held to the same URL shape and private-address rule as an
+    ``http://`` or ``https://`` subresource, so a page's own sockets cannot reach the inside either.
     """
-    from playwright.async_api import async_playwright
+    scheme, sep, rest = target.partition("://")
+    if sep and scheme.lower() in _SOCKET_SCHEMES:
+        target = f"{_SOCKET_SCHEMES[scheme.lower()]}://{rest}"
+    if not re.fullmatch(_URL_SHAPE, target, re.IGNORECASE):
+        raise FetchBlocked("unsupported URL")
+    host = (urlparse(target).hostname or "").rstrip(".")
+    try:
+        ips = await resolver(host)
+    except OSError as exc:
+        raise FetchBlocked(f"could not resolve {host}") from exc
+    if not ips or any(_ip_blocked(ip, allow_private=not block_private) for ip in ips):
+        raise FetchBlocked("private address")
 
-    await check_url(url, allow_domains, block_private, resolver)
+
+def request_guard(
+    main_frame: Callable[[], Any], *, allow_domains: list[str], block_private: bool, resolver: Resolver
+) -> Callable[[Any], Awaitable[None]]:
+    """Route handler holding the page's navigations to ``check_url`` and the rest to the address rule."""
 
     async def guard(route: Any) -> None:
         req = route.request
@@ -430,19 +446,75 @@ async def render_page(
             await route.continue_()
             return
         try:
-            if not re.fullmatch(_URL_SHAPE, target, re.IGNORECASE):
-                raise FetchBlocked("unsupported URL")
-            if req.is_navigation_request() and req.frame == page.main_frame:
+            if req.is_navigation_request() and req.frame == main_frame():
+                if not re.fullmatch(_URL_SHAPE, target, re.IGNORECASE):
+                    raise FetchBlocked("unsupported URL")
                 await check_url(target, allow_domains, block_private, resolver)
             else:
-                host = (urlparse(target).hostname or "").rstrip(".")
-                ips = await resolver(host)
-                if not ips or any(_ip_blocked(ip, allow_private=not block_private) for ip in ips):
-                    raise FetchBlocked("private address")
+                await check_subresource(target, block_private=block_private, resolver=resolver)
         except (FetchBlocked, OSError):
             await route.abort()
             return
         await route.continue_()
+
+    return guard
+
+
+def socket_guard(*, block_private: bool, resolver: Resolver) -> Callable[[Any], Awaitable[None]]:
+    """WebSocket route handler: connects only sockets ``check_subresource`` allows, closes the rest.
+
+    ``context.route`` never sees WebSocket handshakes, so without this a page could open a socket
+    to a private or metadata address that its HTTP requests are refused.
+    """
+
+    async def guard(ws: Any) -> None:
+        try:
+            await check_subresource(ws.url, block_private=block_private, resolver=resolver)
+        except (FetchBlocked, OSError):
+            log.info("web.render_socket_blocked", url=ws.url[:200])
+            await ws.close(code=1008, reason="blocked by the egress policy")
+            return
+        ws.connect_to_server()
+
+    return guard
+
+
+async def install_guards(
+    context: Any,
+    main_frame: Callable[[], Any],
+    *,
+    allow_domains: list[str],
+    block_private: bool,
+    resolver: Resolver,
+) -> None:
+    """Hold every request and WebSocket a rendered page opens to the egress policy.
+
+    Fails closed: a Playwright without ``route_web_socket`` (before 1.48) cannot police sockets,
+    so the page is not rendered at all and the fetched copy is used instead.
+    """
+    if not callable(getattr(context, "route_web_socket", None)):
+        raise FetchBlocked("this Playwright cannot hold WebSockets to the egress policy (needs 1.48+)")
+    requests = request_guard(
+        main_frame, allow_domains=allow_domains, block_private=block_private, resolver=resolver
+    )
+    await context.route("**/*", requests)
+    await context.route_web_socket(_ANY_URL, socket_guard(block_private=block_private, resolver=resolver))
+
+
+async def render_page(
+    url: str, *, allow_domains: list[str], block_private: bool, resolver: Resolver
+) -> tuple[str, str]:
+    """(final url, rendered HTML) of ``url`` loaded in headless Chromium (no stealth of any kind).
+
+    The page's own navigations are held to the full ``check_url`` policy and every other request
+    and WebSocket it opens to the private-address rule (see ``install_guards``). Chromium resolves
+    names itself, so this is the same check web_fetch makes before connecting, not the
+    connect-time pinning of ``guarded_client``; the final URL is checked again and the page
+    discarded if it ended up somewhere disallowed.
+    """
+    from playwright.async_api import async_playwright
+
+    await check_url(url, allow_domains, block_private, resolver)
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
@@ -450,7 +522,14 @@ async def render_page(
             context = await browser.new_context(
                 user_agent=USER_AGENT, locale="en-US", service_workers="block", accept_downloads=False
             )
-            await context.route("**/*", guard)
+            page: Any = None
+            await install_guards(
+                context,
+                lambda: page.main_frame if page is not None else None,
+                allow_domains=allow_domains,
+                block_private=block_private,
+                resolver=resolver,
+            )
             page = await context.new_page()
             await page.goto(url, wait_until="networkidle", timeout=RENDER_TIMEOUT_S * 1000)
             final = page.url
