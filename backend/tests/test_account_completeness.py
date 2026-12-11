@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from argus.db.base import Base
 from argus.db.models import (
+    AgentPerformance,
     Artifact,
     AuditEvent,
     CliCredential,
@@ -28,6 +29,7 @@ from argus.db.models import (
     McpServer,
     MemoryItem,
     Notification,
+    PerformanceOutcome,
     ProviderConfig,
     RemoteAgent,
     Run,
@@ -75,6 +77,13 @@ async def _seed_everything(app, uid: uuid.UUID, email: str) -> dict[str, uuid.UU
         s.add(sub)
         await s.flush()
         s.add(RunEvent(run_id=run.id, seq=1, event_id="e1", type="run.status", ts=NOW, payload={}))
+        seat = {"run_id": run.id, "owner_id": uid, "run_at": NOW, "mode": "general", "metrics_version": 1}
+        s.add(AgentPerformance(**seat, run_status="completed", member_id="m1", counts={"thoughts": 1}))
+        s.add(
+            PerformanceOutcome(
+                **seat, kind="challenge", source_key="h1", a_member_id="m1", b_member_id="m2", result=1.0
+            )
+        )
         root = _blob_root(app)
         for rid in (run.id, sub.id):
             (root / str(rid)).mkdir(parents=True, exist_ok=True)

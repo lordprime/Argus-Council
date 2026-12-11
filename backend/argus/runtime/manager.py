@@ -19,6 +19,7 @@ from argus.core.errors import ArgusError, Conflict, ExportFailed, GuardrailViola
 from argus.core.logging import fresh_log_context, get_logger
 from argus.core.metrics import RUN_DURATION, RUNS_ACTIVE, RUNS_FINISHED, RUNS_STARTED
 from argus.db.models import Run, RunEvent
+from argus.evaluation.recorder import record_run
 from argus.knowledge.service import linked_summary
 from argus.runtime.agent import MemberSpec
 from argus.runtime.context import Correction, RunCancelled, RunContext
@@ -458,6 +459,8 @@ class RunManager:
         await _best_effort(ctx.budget_update(final=True), "run.budget_unrecorded")
         if status == "completed" and ctx.depth == 0 and ctx.engine.rails.memory.episodic:
             await _best_effort(self._record_episode(ctx, result), "run.episode_unrecorded")
+        # Before the status write, so the status and the terminal event stay back to back.
+        await self._record_performance(ctx, status)
         await _retry(
             lambda: self._set(
                 ctx.run_id,
@@ -507,6 +510,19 @@ class RunManager:
                 outcome=result,
             )
             await s.commit()
+
+    async def _record_performance(self, ctx: RunContext, status: str) -> None:
+        """Store the run's performance records (argus.evaluation). Never fails the run: a failure is
+        logged and noted in the run's events, and the records can be recomputed later."""
+        try:
+            await record_run(self.sessionmaker, ctx.run_id, status=status)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            log.warning("run.performance_unrecorded", run_id=str(ctx.run_id), error=error)
+            await _best_effort(
+                ctx.sink.emit("performance.record_failed", {"error": error}),
+                "run.performance_event_unrecorded",
+            )
 
     async def _auto_export(self, ctx: RunContext, markdown: str) -> None:
         from argus.services.exports import export_markdown, export_report

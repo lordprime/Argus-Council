@@ -626,3 +626,73 @@ class FeatureSwitch(Base):
     updated_by_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+
+
+# ---------------------------------------------------------------- performance records (argus.evaluation)
+class AgentPerformance(IdMixin, TimestampMixin, Base):
+    """How one seat did in one run, recorded when the run finished (argus.evaluation).
+
+    ``counts`` holds numerators and denominators so records add up exactly over runs; ``scores``
+    the ratios for this run alone. Seat, model and mode are copied in, so renaming a seat or
+    changing a council later does not rewrite history. Recording a run again replaces its rows of
+    the same ``metrics_version``.
+    """
+
+    __tablename__ = "agent_performance"
+    __table_args__ = (
+        UniqueConstraint("run_id", "member_id", "metrics_version"),
+        Index("ix_agent_performance_owner_run_at", "owner_id", "run_at"),
+    )
+
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("runs.id", ondelete="CASCADE"), index=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
+    council_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("councils.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # when the run was created
+    run_status: Mapped[str] = mapped_column(String(24))
+    mode: Mapped[str] = mapped_column(String(32))
+    member_id: Mapped[str] = mapped_column(String(64))
+    member_name: Mapped[str] = mapped_column(String(120), default="")
+    role: Mapped[str] = mapped_column(String(64), default="")
+    provider: Mapped[str] = mapped_column(String(64), default="")
+    model: Mapped[str] = mapped_column(String(200), default="")
+    metrics_version: Mapped[int] = mapped_column(Integer)
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    counts: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    scores: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    context: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
+class PerformanceOutcome(Base):
+    """One pairwise outcome between two seats of a run (who won a settled challenge), the ledger the
+    Bradley-Terry ratings are fitted from. Seat, role and model are copied in."""
+
+    __tablename__ = "performance_outcomes"
+    __table_args__ = (
+        UniqueConstraint("run_id", "kind", "source_key", "metrics_version"),
+        Index("ix_performance_outcomes_owner_run_at", "owner_id", "run_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("runs.id", ondelete="CASCADE"), index=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
+    council_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("councils.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    mode: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(24))  # "challenge"
+    source_key: Mapped[str] = mapped_column(String(80))  # e.g. the challenge id
+    metrics_version: Mapped[int] = mapped_column(Integer)
+    a_member_id: Mapped[str] = mapped_column(String(64))
+    a_role: Mapped[str] = mapped_column(String(64), default="")
+    a_model: Mapped[str] = mapped_column(String(270), default="")  # "provider/model"
+    b_member_id: Mapped[str] = mapped_column(String(64))
+    b_role: Mapped[str] = mapped_column(String(64), default="")
+    b_model: Mapped[str] = mapped_column(String(270), default="")
+    result: Mapped[float] = mapped_column(Float)  # 1: a won, 0: b won, 0.5: a tie
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

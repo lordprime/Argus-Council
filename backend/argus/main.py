@@ -31,6 +31,7 @@ from argus.api.v1 import (
     mfa,
     notifications,
     observability,
+    performance,
     providers,
     runs,
     skills,
@@ -312,6 +313,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(skills.router, prefix=api)
     app.include_router(connections.router, prefix=api)
     app.include_router(observability.router, prefix=api)
+    app.include_router(performance.router, prefix=api)
     app.include_router(webhooks.router, prefix=api)
     app.include_router(data.router, prefix=api)
     app.include_router(knowledge.router, prefix=api)
