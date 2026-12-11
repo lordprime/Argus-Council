@@ -14,6 +14,42 @@ A major upgrade, in progress: a full audit of the platform with its fixes, and n
 memory, retrieval, computation, data management, error handling and agent performance records. The
 version number is set when the release is cut.
 
+### Added
+
+- **Agent performance records.** Every finished run (completed, failed or cancelled) records one
+  entry per council seat, taken from the run's events with no model calls: participation, tokens,
+  cost and latency; task and tool outcomes with error types; claims, citation coverage and
+  citation validity (a cited URL must have been read or seen in the run, so fabricated citations
+  are counted); challenges raised, received, upheld and conceded; calibration of stated confidence
+  against the council's verdict (Brier, log loss, ECE, ACE, AUROC); stance changes, including
+  changes toward the majority; votes (abstained, with the result, pivotal); oversight interventions,
+  guardrail violations and provider failures; and a blame guess for failed runs. Numerators and
+  denominators are stored so totals aggregate exactly, and every record carries its metrics
+  version. Formulas and their sources are in `docs/concepts/performance.md`.
+- **`/api/v1/performance`**: a run's records and `POST .../recompute`; aggregates per role, model or
+  council with Wilson intervals, shrunk rates and run-clustered errors; a Bradley-Terry leaderboard
+  with seeded bootstrap intervals (unrated below 20 comparisons from 5 runs); and a recent-versus-
+  baseline regression check (Newcombe, two-proportion and Mann-Whitney tests, Holm-adjusted).
+- **Agent scratchpad (short-term memory).** `scratchpad_write` and `scratchpad_read` give each member
+  private working notes for one run, shown in every turn so they survive condensing. Old notes fold
+  into one-line headlines when the scratchpad is full (guardrails `memory.scratchpad_entries`,
+  `memory.scratchpad_chars`).
+- **Long-term memory kinds**: episodic, semantic and procedural, with importance, expiry and
+  supersession. `PATCH /memory/{id}`, and `kind` and `active` filters on `GET /memory`.
+- **Run episodes** (guardrail `memory.episodic`, off by default): each completed top-level run is
+  remembered as one episodic note of its council (the question and the outcome's headline).
+- **Knowledge search pipeline**: RM3 query expansion, Reciprocal Rank Fusion, near-duplicate removal
+  (SimHash and term overlap) and MMR diversification, with per-hit scores and provenance and a
+  `pipeline` summary. Agents get it by default; the REST search keeps plain BM25 order unless
+  `expand`, `dedup` or `diversify` is set. Large scopes are prefiltered in the database and still
+  ranked as a full scan would rank them.
+- **Computation tools** `calculate` (a whitelisted arithmetic evaluator with bounded results),
+  `statistics` (summary statistics, quantiles, correlation, linear regression, Wilson intervals)
+  and `unit_convert`, granted to the working roles.
+- **Error categories** on failed tool calls, provider fallbacks and run errors (`error_category`:
+  provider, timeout, validation, permission, not found, guardrail, tool bug and others).
+- A `before_id` cursor for notifications, alongside `before`.
+
 ### Security
 
 - **Skill frontmatter refuses YAML anchors and aliases.** `yaml.safe_load` still expands them, so a
@@ -33,6 +69,18 @@ version number is set when the release is cut.
   timeouts apply per read, so a receiver that dripped a byte every few seconds held an attempt, and
   the worker's lock, indefinitely. Deliveries now run outside the claim lock, and a claim's lease
   (180 s) outlasts a whole batch, so a slow batch is no longer claimed and delivered twice.
+
+### Changed
+
+- `memory_search` ranks by relevance, recency (half-lives per kind), importance and use, drops weak
+  matches, diversifies results and counts each recall. A write with an existing key updates that
+  note instead of adding a copy.
+- `knowledge_search` returns 8 passages by default (20 at most).
+- Skills keep their newest 20 versions.
+- Account export includes performance records.
+- Migrations 0025 to 0027: memory item fields and a unique key scope, the `agent_performance` and
+  `performance_outcomes` tables, and at most one research library per owner (extra libraries are
+  kept as ordinary knowledge bases).
 
 ### Fixed
 
@@ -76,6 +124,12 @@ version number is set when the release is cut.
   afterwards, so older matches were never returned.
 - A skill archive whose only `SKILL.md` is macOS metadata (`__MACOSX/`, `._*`) is rejected with a
   400 instead of failing with a 500.
+- Concurrent `memory_write` calls with one key no longer create duplicate notes.
+- A2A `message/send` with malformed metadata answers `INVALID_PARAMS` instead of a 500.
+- A webhook update with `"events": null` no longer clears the hook's event list.
+- Notification pages no longer skip or repeat items that share a timestamp.
+- Two runs creating the research library at once no longer fail, and ledger verification reads the
+  ledger in batches instead of loading it whole.
 
 ## [0.1.6] - 2026-12-04
 

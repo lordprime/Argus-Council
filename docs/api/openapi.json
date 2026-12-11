@@ -5676,6 +5676,508 @@
         }
       }
     },
+    "/api/v1/performance/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "performance"
+        ],
+        "summary": "Run Performance",
+        "description": "The seat records and pairwise outcomes stored for one run (empty until it has finished).",
+        "operationId": "run_performance_api_v1_performance_runs__run_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPerformanceOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/performance/runs/{run_id}/recompute": {
+      "post": {
+        "tags": [
+          "performance"
+        ],
+        "summary": "Recompute",
+        "description": "Extract the run's records again from its events, replacing the stored ones (idempotent).",
+        "operationId": "recompute_api_v1_performance_runs__run_id__recompute_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecomputeOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/performance/aggregates": {
+      "get": {
+        "tags": [
+          "performance"
+        ],
+        "summary": "Aggregates",
+        "description": "Per group sums, rates with Wilson intervals and shrunk values, clustered means and calibration.",
+        "operationId": "aggregates_api_v1_performance_aggregates_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "role",
+                "model",
+                "provider",
+                "council",
+                "mode",
+                "member"
+              ],
+              "type": "string",
+              "default": "role",
+              "title": "Group By"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "council_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Council Id"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Role"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 270
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "default": "task_success_rate",
+              "title": "Sort"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AggregatesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/performance/leaderboard": {
+      "get": {
+        "tags": [
+          "performance"
+        ],
+        "summary": "Leaderboard",
+        "description": "Bradley-Terry ratings from pairwise outcomes (challenges won and lost), with bootstrap intervals.",
+        "operationId": "leaderboard_api_v1_performance_leaderboard_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "model",
+                "role",
+                "member"
+              ],
+              "type": "string",
+              "default": "model",
+              "title": "Entity"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 90,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "council_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Council Id"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaderboardOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/performance/regressions": {
+      "get": {
+        "tags": [
+          "performance"
+        ],
+        "summary": "Regressions",
+        "description": "Each group's last ``recent_days`` against the ``baseline_days`` before them.",
+        "operationId": "regressions_api_v1_performance_regressions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "role",
+                "model",
+                "provider",
+                "council",
+                "mode",
+                "member"
+              ],
+              "type": "string",
+              "default": "model",
+              "title": "Group By"
+            }
+          },
+          {
+            "name": "recent_days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 90,
+              "minimum": 1,
+              "default": 7,
+              "title": "Recent Days"
+            }
+          },
+          {
+            "name": "baseline_days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 30,
+              "title": "Baseline Days"
+            }
+          },
+          {
+            "name": "council_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Council Id"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "alpha",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "default": 0.05,
+              "title": "Alpha"
+            }
+          },
+          {
+            "name": "min_effect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "maximum": 1,
+              "minimum": 0,
+              "default": 0.05,
+              "title": "Min Effect"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegressionsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/webhooks/events": {
       "get": {
         "tags": [
@@ -6311,6 +6813,42 @@
               ],
               "title": "Kb"
             }
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Add RM3 pseudo-relevance-feedback terms and fuse both rankings (RRF)",
+              "default": false,
+              "title": "Expand"
+            },
+            "description": "Add RM3 pseudo-relevance-feedback terms and fuse both rankings (RRF)"
+          },
+          {
+            "name": "dedup",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Drop near-duplicate passages",
+              "default": false,
+              "title": "Dedup"
+            },
+            "description": "Drop near-duplicate passages"
+          },
+          {
+            "name": "diversify",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Re-rank for diversity (MMR, lambda 0.7)",
+              "default": false,
+              "title": "Diversify"
+            },
+            "description": "Re-rank for diversity (MMR, lambda 0.7)"
           }
         ],
         "responses": {
@@ -6812,6 +7350,42 @@
               "default": 10,
               "title": "K"
             }
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Add RM3 pseudo-relevance-feedback terms and fuse both rankings (RRF)",
+              "default": false,
+              "title": "Expand"
+            },
+            "description": "Add RM3 pseudo-relevance-feedback terms and fuse both rankings (RRF)"
+          },
+          {
+            "name": "dedup",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Drop near-duplicate passages",
+              "default": false,
+              "title": "Dedup"
+            },
+            "description": "Drop near-duplicate passages"
+          },
+          {
+            "name": "diversify",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Re-rank for diversity (MMR, lambda 0.7)",
+              "default": false,
+              "title": "Diversify"
+            },
+            "description": "Re-rank for diversity (MMR, lambda 0.7)"
           }
         ],
         "responses": {
@@ -6846,7 +7420,7 @@
           "knowledge"
         ],
         "summary": "List Memory",
-        "description": "List memory items. ``council_id`` narrows to one council; ``scope=global`` to council-less items.",
+        "description": "List memory items. ``council_id`` narrows to one council; ``scope=global`` to council-less items.\n``kind`` (repeatable) keeps those kinds; ``active`` hides expired and superseded notes. A query\nwithin one scope is ranked as agents recall (argus.knowledge.memory), without counting as a recall.",
         "operationId": "list_memory_api_v1_memory_get",
         "security": [
           {
@@ -6903,6 +7477,40 @@
               "minimum": 1,
               "default": 200,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "episodic",
+                      "semantic",
+                      "procedural"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "active",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Active"
             }
           }
         ],
@@ -6979,6 +7587,64 @@
       }
     },
     "/api/v1/memory/{item_id}": {
+      "patch": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Update Memory",
+        "operationId": "update_memory_api_v1_memory__item_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Memory Api V1 Memory  Item Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "knowledge"
@@ -7357,6 +8023,25 @@
               "title": "Before"
             },
             "description": "Cursor: notifications created before this"
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cursor tie-breaker: with `before`, also the notifications created at exactly `before` whose id sorts below this (pass `next_before` and `next_before_id` from a page)",
+              "title": "Before Id"
+            },
+            "description": "Cursor tie-breaker: with `before`, also the notifications created at exactly `before` whose id sorts below this (pass `next_before` and `next_before_id` from a page)"
           }
         ],
         "responses": {
@@ -7847,6 +8532,60 @@
         "type": "object",
         "title": "AdminUserPatch"
       },
+      "AggregatesOut": {
+        "properties": {
+          "group_by": {
+            "type": "string",
+            "title": "Group By"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Until"
+          },
+          "metrics_version": {
+            "type": "integer",
+            "title": "Metrics Version"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/GroupOut"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metrics"
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_by",
+          "since",
+          "until",
+          "metrics_version",
+          "records",
+          "truncated",
+          "groups",
+          "metrics"
+        ],
+        "title": "AggregatesOut"
+      },
       "ApiKeyCreated": {
         "properties": {
           "id": {
@@ -8183,6 +8922,113 @@
         "type": "object",
         "title": "BudgetIn",
         "description": "Change a live run's budget: raise it now (``add_*``) and/or set its reserve (``buffer_*``)."
+      },
+      "CalibrationOut": {
+        "properties": {
+          "n": {
+            "type": "number",
+            "title": "N"
+          },
+          "pairs_kept": {
+            "type": "integer",
+            "title": "Pairs Kept"
+          },
+          "brier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brier"
+          },
+          "brier_se": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brier Se"
+          },
+          "log_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Log Loss"
+          },
+          "overconfidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overconfidence"
+          },
+          "ece": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ece"
+          },
+          "ace": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ace"
+          },
+          "auroc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auroc"
+          },
+          "sufficient": {
+            "type": "boolean",
+            "title": "Sufficient"
+          }
+        },
+        "type": "object",
+        "required": [
+          "n",
+          "pairs_kept",
+          "brier",
+          "brier_se",
+          "log_loss",
+          "overconfidence",
+          "ece",
+          "ace",
+          "auroc",
+          "sufficient"
+        ],
+        "title": "CalibrationOut"
       },
       "ChatMessageIn": {
         "properties": {
@@ -8881,6 +9727,70 @@
         ],
         "title": "FeaturePatch"
       },
+      "GroupOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "seat_records": {
+            "type": "integer",
+            "title": "Seat Records"
+          },
+          "rates": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RateOut"
+            },
+            "type": "object",
+            "title": "Rates"
+          },
+          "means": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MeanOut"
+            },
+            "type": "object",
+            "title": "Means"
+          },
+          "ratios": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RatioOut"
+            },
+            "type": "object",
+            "title": "Ratios"
+          },
+          "calibration": {
+            "$ref": "#/components/schemas/CalibrationOut"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "runs",
+          "seat_records",
+          "rates",
+          "means",
+          "ratios",
+          "calibration",
+          "counts"
+        ],
+        "title": "GroupOut"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -9019,6 +9929,187 @@
           "knowledge_base_ids"
         ],
         "title": "KnowledgeLinkIn"
+      },
+      "LeaderboardEntryOut": {
+        "properties": {
+          "entity": {
+            "type": "string",
+            "title": "Entity"
+          },
+          "rating": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rating"
+          },
+          "lo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lo"
+          },
+          "hi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hi"
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank"
+          },
+          "comparisons": {
+            "type": "integer",
+            "title": "Comparisons"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "wins": {
+            "type": "number",
+            "title": "Wins"
+          },
+          "win_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Win Rate"
+          },
+          "win_rate_lo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Win Rate Lo"
+          },
+          "win_rate_hi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Win Rate Hi"
+          },
+          "provisional": {
+            "type": "boolean",
+            "title": "Provisional"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity",
+          "rating",
+          "lo",
+          "hi",
+          "rank",
+          "comparisons",
+          "runs",
+          "wins",
+          "win_rate",
+          "win_rate_lo",
+          "win_rate_hi",
+          "provisional"
+        ],
+        "title": "LeaderboardEntryOut"
+      },
+      "LeaderboardOut": {
+        "properties": {
+          "entity": {
+            "type": "string",
+            "title": "Entity"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "metrics_version": {
+            "type": "integer",
+            "title": "Metrics Version"
+          },
+          "outcomes": {
+            "type": "integer",
+            "title": "Outcomes"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "min_comparisons": {
+            "type": "integer",
+            "title": "Min Comparisons"
+          },
+          "min_runs": {
+            "type": "integer",
+            "title": "Min Runs"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/LeaderboardEntryOut"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity",
+          "kind",
+          "since",
+          "metrics_version",
+          "outcomes",
+          "truncated",
+          "min_comparisons",
+          "min_runs",
+          "entries"
+        ],
+        "title": "LeaderboardOut"
       },
       "LoginIn": {
         "properties": {
@@ -9241,6 +10332,77 @@
         },
         "type": "object",
         "title": "McpServerPatch"
+      },
+      "MeanOut": {
+        "properties": {
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "total": {
+            "type": "number",
+            "title": "Total"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "se": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Se"
+          },
+          "lo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lo"
+          },
+          "hi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hi"
+          },
+          "sufficient": {
+            "type": "boolean",
+            "title": "Sufficient"
+          }
+        },
+        "type": "object",
+        "required": [
+          "n",
+          "total",
+          "mean",
+          "se",
+          "lo",
+          "hi",
+          "sufficient"
+        ],
+        "title": "MeanOut"
       },
       "MemberIn": {
         "properties": {
@@ -9511,6 +10673,59 @@
               }
             ],
             "title": "Council Id"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "episodic",
+                  "semantic",
+                  "procedural"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "importance": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importance"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes"
           }
         },
         "type": "object",
@@ -9518,6 +10733,92 @@
           "text"
         ],
         "title": "MemoryIn"
+      },
+      "MemoryPatch": {
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "episodic",
+                  "semantic",
+                  "procedural"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "importance": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importance"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          }
+        },
+        "type": "object",
+        "title": "MemoryPatch"
       },
       "MfaChallengeOut": {
         "properties": {
@@ -9565,6 +10866,59 @@
           "recovery_codes_left"
         ],
         "title": "MfaStatusOut"
+      },
+      "PairOutcomeOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "a_member_id": {
+            "type": "string",
+            "title": "A Member Id"
+          },
+          "a_role": {
+            "type": "string",
+            "title": "A Role"
+          },
+          "a_model": {
+            "type": "string",
+            "title": "A Model"
+          },
+          "b_member_id": {
+            "type": "string",
+            "title": "B Member Id"
+          },
+          "b_role": {
+            "type": "string",
+            "title": "B Role"
+          },
+          "b_model": {
+            "type": "string",
+            "title": "B Model"
+          },
+          "result": {
+            "type": "number",
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "source_key",
+          "a_member_id",
+          "a_role",
+          "a_model",
+          "b_member_id",
+          "b_role",
+          "b_model",
+          "result"
+        ],
+        "title": "PairOutcomeOut"
       },
       "PasswordCodeIn": {
         "properties": {
@@ -10149,6 +11503,131 @@
         ],
         "title": "ProviderTestOut"
       },
+      "RateOut": {
+        "properties": {
+          "k": {
+            "type": "number",
+            "title": "K"
+          },
+          "n": {
+            "type": "number",
+            "title": "N"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          },
+          "lo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lo"
+          },
+          "hi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hi"
+          },
+          "shrunk": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shrunk"
+          },
+          "sufficient": {
+            "type": "boolean",
+            "title": "Sufficient"
+          }
+        },
+        "type": "object",
+        "required": [
+          "k",
+          "n",
+          "rate",
+          "lo",
+          "hi",
+          "shrunk",
+          "sufficient"
+        ],
+        "title": "RateOut"
+      },
+      "RatioOut": {
+        "properties": {
+          "num": {
+            "type": "number",
+            "title": "Num"
+          },
+          "den": {
+            "type": "number",
+            "title": "Den"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "num",
+          "den",
+          "value"
+        ],
+        "title": "RatioOut"
+      },
+      "RecomputeOut": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "metrics_version": {
+            "type": "integer",
+            "title": "Metrics Version"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "metrics_version",
+          "records"
+        ],
+        "title": "RecomputeOut"
+      },
       "RecoveryCodesOut": {
         "properties": {
           "recovery_codes": {
@@ -10204,6 +11683,193 @@
           "password"
         ],
         "title": "RegisterIn"
+      },
+      "RegressionOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "higher_is_better": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Higher Is Better"
+          },
+          "recent": {
+            "$ref": "#/components/schemas/SideOut"
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/SideOut"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect"
+          },
+          "lo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lo"
+          },
+          "hi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hi"
+          },
+          "p": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P"
+          },
+          "p_adjusted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Adjusted"
+          },
+          "tested": {
+            "type": "boolean",
+            "title": "Tested"
+          },
+          "regressed": {
+            "type": "boolean",
+            "title": "Regressed"
+          },
+          "improved": {
+            "type": "boolean",
+            "title": "Improved"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "metric",
+          "kind",
+          "higher_is_better",
+          "recent",
+          "baseline",
+          "effect",
+          "lo",
+          "hi",
+          "p",
+          "p_adjusted",
+          "tested",
+          "regressed",
+          "improved"
+        ],
+        "title": "RegressionOut"
+      },
+      "RegressionsOut": {
+        "properties": {
+          "group_by": {
+            "type": "string",
+            "title": "Group By"
+          },
+          "recent_since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recent Since"
+          },
+          "baseline_since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Baseline Since"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Until"
+          },
+          "metrics_version": {
+            "type": "integer",
+            "title": "Metrics Version"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "min_recent": {
+            "type": "integer",
+            "title": "Min Recent"
+          },
+          "min_baseline": {
+            "type": "integer",
+            "title": "Min Baseline"
+          },
+          "alpha": {
+            "type": "number",
+            "title": "Alpha"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/RegressionOut"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_by",
+          "recent_since",
+          "baseline_since",
+          "until",
+          "metrics_version",
+          "truncated",
+          "min_recent",
+          "min_baseline",
+          "alpha",
+          "results"
+        ],
+        "title": "RegressionsOut"
       },
       "RemoteAgentIn": {
         "properties": {
@@ -10925,6 +12591,41 @@
         ],
         "title": "RunOut"
       },
+      "RunPerformanceOut": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "metrics_version": {
+            "type": "integer",
+            "title": "Metrics Version"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/SeatRecordOut"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/PairOutcomeOut"
+            },
+            "type": "array",
+            "title": "Outcomes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "metrics_version",
+          "records",
+          "outcomes"
+        ],
+        "title": "RunPerformanceOut"
+      },
       "SeatIn": {
         "properties": {
           "role": {
@@ -10972,6 +12673,134 @@
         ],
         "title": "SeatIn"
       },
+      "SeatRecordOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "council_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Council Id"
+          },
+          "run_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Run At"
+          },
+          "run_status": {
+            "type": "string",
+            "title": "Run Status"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "member_id": {
+            "type": "string",
+            "title": "Member Id"
+          },
+          "member_name": {
+            "type": "string",
+            "title": "Member Name"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "metrics_version": {
+            "type": "integer",
+            "title": "Metrics Version"
+          },
+          "tokens_in": {
+            "type": "integer",
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "type": "integer",
+            "title": "Tokens Out"
+          },
+          "cost_usd": {
+            "type": "number",
+            "title": "Cost Usd"
+          },
+          "latency_ms": {
+            "type": "integer",
+            "title": "Latency Ms"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "scores": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Scores"
+          },
+          "context": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "run_id",
+          "council_id",
+          "run_at",
+          "run_status",
+          "mode",
+          "member_id",
+          "member_name",
+          "role",
+          "provider",
+          "model",
+          "metrics_version",
+          "tokens_in",
+          "tokens_out",
+          "cost_usd",
+          "latency_ms",
+          "counts",
+          "scores",
+          "context"
+        ],
+        "title": "SeatRecordOut"
+      },
       "SetupOut": {
         "properties": {
           "secret": {
@@ -10989,6 +12818,42 @@
           "otpauth_uri"
         ],
         "title": "SetupOut"
+      },
+      "SideOut": {
+        "properties": {
+          "k": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "K"
+          },
+          "n": {
+            "type": "number",
+            "title": "N"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "n",
+          "value"
+        ],
+        "title": "SideOut"
       },
       "SkillIn": {
         "properties": {
