@@ -143,3 +143,43 @@ def test_stdlib_logs_rendered_through_structlog(capsys):
     assert parsed["event"] == "plain stdlib line"
     assert parsed["level"] == "warning"
     assert parsed["logger"] == "uvicorn.error"
+
+
+async def test_validation_error_inside_a_handler_is_a_422_envelope(app, client):
+    from pydantic import BaseModel, Field
+
+    class Limits(BaseModel):
+        usd: float = Field(ge=0)
+
+    async def validates(payload: dict) -> dict:
+        return Limits.model_validate(payload).model_dump()
+
+    app.add_api_route("/api/v1/_test/validates", validates, methods=["POST"])
+    r = await client.post(
+        "/api/v1/_test/validates",
+        json={"usd": -1, "secret": "sk-do-not-echo"},
+        headers={"X-Request-ID": "v-1"},
+    )
+    assert r.status_code == 422, r.text
+    body = r.json()["error"]
+    assert body["code"] == "validation_error" and body["request_id"] == "v-1"
+    assert body["message"].startswith("usd:")
+    assert body["details"]["errors"][0]["loc"] == ["usd"]
+    # The submitted values are never echoed back.
+    assert "sk-do-not-echo" not in r.text
+    assert "input" not in body["details"]["errors"][0]
+
+
+async def test_response_validation_failure_stays_an_internal_error(app, client):
+    from pydantic import BaseModel
+
+    class Out(BaseModel):
+        n: int
+
+    async def broken() -> dict:
+        return {"n": "not a number"}
+
+    app.add_api_route("/api/v1/_test/broken-response", broken, methods=["GET"], response_model=Out)
+    r = await client.get("/api/v1/_test/broken-response")
+    assert r.status_code == 500
+    assert r.json()["error"]["code"] == "internal_error"

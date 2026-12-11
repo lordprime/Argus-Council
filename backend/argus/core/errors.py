@@ -9,6 +9,7 @@ import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
@@ -115,10 +116,10 @@ def error_response(
     )
 
 
-def _validation_message(errors: list[dict[str, Any]]) -> str:
+def _validation_message(errors: list[dict[str, Any]], *, skip: int = 1) -> str:
     parts = []
     for e in errors[:5]:
-        loc = ".".join(str(x) for x in e.get("loc", ())[1:]) or "request"
+        loc = ".".join(str(x) for x in e.get("loc", ())[skip:]) or "request"
         parts.append(f"{loc}: {e.get('msg', 'invalid')}")
     return "; ".join(parts) or "Invalid request"
 
@@ -147,6 +148,19 @@ def install_error_handlers(app: FastAPI) -> None:
         ][:20]
         return error_response(
             request, 422, "validation_error", _validation_message(errors), details={"errors": errors}
+        )
+
+    @app.exception_handler(ValidationError)
+    async def _model_validation_error(request: Request, exc: ValidationError) -> JSONResponse:
+        # A model built inside a handler from the request's data (not FastAPI's own request parsing,
+        # and not response serialisation, which raises ResponseValidationError and stays a 500).
+        # Its locations have no "body"/"query" prefix; submitted values are dropped as above.
+        errors = [
+            {"loc": list(e.get("loc", ())), "msg": str(e.get("msg", "")), "type": str(e.get("type", ""))}
+            for e in exc.errors(include_url=False)
+        ][:20]
+        return error_response(
+            request, 422, "validation_error", _validation_message(errors, skip=0), details={"errors": errors}
         )
 
     @app.exception_handler(StarletteHTTPException)
