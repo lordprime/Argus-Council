@@ -32,7 +32,7 @@ from argus.api.schemas import (
     RunOut,
 )
 from argus.api.sse import END, HEARTBEAT, SseHub
-from argus.core.errors import ArgusError, NotFound, Unauthorized
+from argus.core.errors import ArgusError, Conflict, NotFound, Unauthorized
 from argus.db.models import Artifact, Run
 from argus.knowledge import service as knowledge
 from argus.runtime.events import TERMINAL_STATUSES, load_events
@@ -160,8 +160,14 @@ async def get_run(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbDep):
 
 @router.delete("/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_run(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbDep):
-    """Delete a run permanently (the UI moves runs to the trash first; see ``/trash``)."""
+    """Delete a run permanently (the UI moves runs to the trash first; see ``/trash``).
+
+    Sub-runs are refused (409): the parent's event log, graph and cost totals point at them, so
+    they are deleted with their parent (``runs.parent_run_id`` cascades), never on their own.
+    """
     run = await _own_run(db, principal.id, run_id)
+    if run.parent_run_id is not None:
+        raise Conflict("Sub-runs are deleted with their parent run; delete the parent run instead")
     if run.status not in TERMINAL_STATUSES:
         raise ArgusError("Cancel the run before deleting it")
     await db.delete(run)

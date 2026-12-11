@@ -79,3 +79,19 @@ async def test_retention_purges_expired_trash(app, client, auth):
     assert stats["runs"] == 1 and stats["blob_dirs"] == 1
     assert set(await _all_run_ids(app)) == {fresh, kept}
     assert not _blob_dir(app, expired).exists()
+
+
+async def test_sub_run_cannot_be_deleted_on_its_own(app, client, auth):
+    uid = await _uid(client, auth)
+    parent = await _make_run(app, uid, age_days=1, blob=None)
+    child = await _make_run(app, uid, age_days=1, parent=parent, blob=None)
+
+    r = await client.delete(f"{API}/{child}", headers=auth)
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "conflict"
+    assert "parent" in r.json()["error"]["message"]
+    assert set(await _all_run_ids(app)) == {parent, child}
+
+    # Deleting the parent takes its sub-runs with it.
+    assert (await client.delete(f"{API}/{parent}", headers=auth)).status_code == 204
+    assert await _all_run_ids(app) == []

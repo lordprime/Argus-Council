@@ -22,7 +22,8 @@ Send an `Idempotency-Key` header to make retries safe ([Integration](../integrat
 The [lifecycle](../architecture.md#run-lifecycle) is `queued`, `running` (with `paused` in
 between), and then one of `completed`, `failed`, `cancelled` or `halted`. Control a run with
 `POST /runs/{id}/pause`, `/resume` and `/cancel`; delete a finished run with
-`DELETE /runs/{id}`. `GET /runs` lists top-level runs, newest first (sub-council runs are reached
+`DELETE /runs/{id}` (a sub-run is deleted with its parent; deleting one on its own answers
+`409`). `GET /runs` lists top-level runs, newest first (sub-council runs are reached
 through their parent). For a live run it includes `pending_approvals`, the approval requests
 waiting for you.
 
