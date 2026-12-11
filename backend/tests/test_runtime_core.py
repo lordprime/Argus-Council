@@ -85,6 +85,19 @@ async def test_workspace_versions_and_guardrails(db, run_row):
         await ws.write("../escape", "y", by="W")
 
 
+async def test_parallel_writes_to_one_path_get_distinct_versions(db, run_row):
+    """Parallel writers of one path used to read the same newest version and collide on the
+    (run, path, version) unique constraint."""
+    import asyncio
+
+    sink = EventSink(run_row.id, None, db.sessionmaker, MemoryBroker())
+    ws = Workspace(run_row.id, db.sessionmaker, sink, GuardrailEngine(Guardrails.resolve({})))
+    arts = await asyncio.gather(*(ws.write("same.md", f"v{i}", by="W") for i in range(6)))
+    assert sorted(a.version for a in arts) == [1, 2, 3, 4, 5, 6]
+    assert await ws.delete("same.md", by="W")
+    assert await ws.read("same.md") is None
+
+
 def _thought(text="", calls=None, member="m1"):
     return Thought(
         "t",
@@ -110,6 +123,26 @@ def test_loop_detector():
     d2 = LoopDetector(threshold=2)
     d2.check(_thought("Hello, world!"))
     assert d2.check(_thought("hello world")) is not None
+
+
+def test_loop_detector_lets_interleaved_work_through():
+    """Running the tests again after an edit is progress; only repeats with nothing else between them,
+    or a window alternating between two identical actions, are loops."""
+    d = LoopDetector(threshold=3)
+    test = [ToolCall(id="1", name="shell", arguments={"command": "pytest"})]
+    edits = [[ToolCall(id="2", name="fs_edit", arguments={"path": "a.py", "n": i})] for i in range(3)]
+    for i in range(3):
+        assert d.check(_thought(calls=test)) is None
+        if i < 2:
+            assert d.check(_thought(calls=edits[i])) is None
+    # The same pair of actions over and over is a loop once the window is full.
+    d = LoopDetector(threshold=2)
+    a = [ToolCall(id="1", name="fs_read", arguments={"path": "a"})]
+    b = [ToolCall(id="2", name="fs_read", arguments={"path": "b"})]
+    assert d.check(_thought(calls=a)) is None
+    assert d.check(_thought(calls=b)) is None
+    assert d.check(_thought(calls=a)) is None
+    assert d.check(_thought(calls=b)) is not None
 
 
 def test_parse_json_object():

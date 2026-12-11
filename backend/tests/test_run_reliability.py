@@ -678,7 +678,9 @@ async def test_approval_wait_is_capped_by_the_remaining_runtime(client, auth, ap
 
 
 # ----------------------------------------------------------------------------- M2
-async def test_a_failing_voter_stops_the_other_voters(client, auth, app):
+async def test_a_failing_voter_abstains_and_the_run_still_completes(client, auth, app):
+    """One voter's provider failing used to fail the whole run and lose the deliverable; the voter now
+    abstains, the others' ballots decide, and the abstention is recorded in the tally."""
     finished_votes = []
 
     class Voters(MockProvider):
@@ -687,7 +689,7 @@ async def test_a_failing_voter_stops_the_other_voters(client, auth, app):
                 if request.metadata.get("role") == "critic":
                     await asyncio.sleep(0.05)
                     raise ProviderError("bad request", provider=self.name, status=400)
-                await asyncio.sleep(0.6)
+                await asyncio.sleep(0.2)
                 finished_votes.append(request.metadata.get("role"))
             return self._build(request, council_responder(request))
 
@@ -707,11 +709,13 @@ async def test_a_failing_voter_stops_the_other_voters(client, auth, app):
     cid = (await client.post("/api/v1/councils", headers=auth, json=council)).json()["id"]
     rid = (await client.post(API, headers=auth, json={"topic": "t", "council_id": cid})).json()["id"]
     run = await wait_status(client, auth, rid)
-    assert run["status"] == "failed"
-    await asyncio.sleep(0.9)
-    assert finished_votes == []
+    assert run["status"] == "completed"
+    assert sorted(finished_votes) == ["analyst", "chair"]
     evs = await events_of(client, auth, rid)
-    assert evs[-1]["type"] == "run.status" and evs[-1]["data"]["status"] == "failed"
+    cast = {e["data"]["member_id"]: e["data"]["option_id"] for e in evs if e["type"] == "vote.cast"}
+    assert "abstain" in cast.values()
+    closed = next(e for e in evs if e["type"] == "vote.closed")
+    assert closed["data"]["tally"]["abstain"] == 1
 
 
 # ----------------------------------------------------------------------------- M10

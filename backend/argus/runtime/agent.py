@@ -26,7 +26,7 @@ from argus.core.metrics import TOOL_CALLS, TOOL_LATENCY, tool_label
 from argus.providers.base import ProviderError
 from argus.providers.cli.provider import CLI_PROVIDERS
 from argus.providers.types import CompletionRequest, CompletionResponse, Message, SystemPrompt, ToolCall
-from argus.runtime.context import Correction, RunContext
+from argus.runtime.context import Correction, RunCancelled, RunContext
 from argus.runtime.council_bus import conceal
 from argus.runtime.events import Actor
 from argus.runtime.graph import graph_for
@@ -274,6 +274,28 @@ def recovery_hint(kind: str | None, tool: Tool | None, *, retried: bool = False)
     if kind == "blocked":
         return "This is not permitted in this run: do not retry it; continue with what is allowed."
     return None
+
+
+def _cap_tool_output(content: str, budget_chars: int, tool: str) -> str:
+    """Keep one tool result within a third of the context budget.
+
+    A single result larger than the window (a big MCP dump, a huge file) could not be recovered by
+    compaction, which keeps the newest result whole, so every retry sent the same oversized prompt.
+    Loaded skill instructions are exempt: they are meant to be read in full.
+    """
+    if tool == "use_skill":
+        return content
+    cap = max(budget_chars // 3, 8_000)
+    if len(content) <= cap:
+        return content
+    head = cap * 3 // 4
+    tail = cap - head
+    cut = len(content) - head - tail
+    return (
+        f"{content[:head]}\n\n[... {cut:,} characters truncated: the result was too large for the "
+        f"context window. Narrow the request (a range, a filter, a smaller page) to see the rest ...]"
+        f"\n\n{content[-tail:]}"
+    )
 
 
 def _with_hint(result: ToolResult, kind: str | None, tool: Tool | None, *, retried: bool = False) -> None:
@@ -738,13 +760,19 @@ class AgentRunner:
             _with_hint(failed, "timeout", tool, retried=retried)
             await self._ledger_outbound(tool, risk, sent_args, failed, "timeout", t_call, tctx)
             return await finish("timeout", failed, t0)
+        except RunCancelled:
+            # The run is stopping (e.g. cancelled while a nested ask or helper ran): never report
+            # that to the model as an ordinary tool failure and keep the turn going.
+            raise
         except GuardrailBreach as exc:
+            if exc.violation.action == "halted":
+                raise  # a run-level limit from a nested task: the run stops, recorded once upstream
             await self.ctx.violation(
                 exc.violation, {"member_id": self.member.id, "tool_call_id": call.id}, actor
             )
             return await finish("blocked", ToolResult.error(exc.violation.message), t0)
         except Exception as exc:
-            log.warning("agent.tool_error", tool=call.name, error=str(exc)[:300])
+            log.warning("agent.tool_error", tool=call.name, error=f"{type(exc).__name__}: {str(exc)[:300]}")
             failed = ToolResult.error(f"{call.name} failed: {str(exc)[:500]}")
             _with_hint(failed, "network" if _transient(exc) else None, tool, retried=retried)
             await self._ledger_outbound(tool, risk, sent_args, failed, "error", t_call, tctx)
@@ -758,7 +786,7 @@ class AgentRunner:
             where["source"] = result.data["url"]  # e.g. the page web_fetch read
         for v2 in violations:
             await self.ctx.violation(v2, where, actor)
-        result.content = cleaned
+        result.content = _cap_tool_output(cleaned, engine.rails.context.budget_chars, call.name)
         return await finish(status, result, t0)
 
     def _parallel_turn(self, calls: list[ToolCall]) -> bool:

@@ -54,12 +54,18 @@ RETRY_DELAYS = (1, 5, 30)  # seconds before attempts 2, 3 and 4
 DISABLE_AFTER_FAILURES = 20
 MAX_PENDING_PER_HOOK = 1000
 MAX_AGE_S = 24 * 3600  # a delivery not made within a day is dropped
-LEASE_S = 60  # a claimed row is invisible to other workers for this long
+# A claimed row is invisible to other workers for this long. It must outlast a whole batch:
+# ceil(BATCH / CONCURRENCY) attempts in a row, each cut off at ATTEMPT_DEADLINE_S.
+LEASE_S = 180
 BATCH = 50
 CONCURRENCY = 8
 POLL_S = 2.0  # rows written by other processes (or due retries) are found within this
 ATTEMPT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 TEST_TIMEOUT = httpx.Timeout(5.0)
+# httpx timeouts apply per phase (connect, each read), so a receiver that drips a byte every few
+# seconds could hold an attempt open indefinitely. These are total wall-clock limits per attempt.
+ATTEMPT_DEADLINE_S = 20.0
+TEST_DEADLINE_S = 8.0
 
 
 def sign(secret: str, body: bytes, ts: int | None = None) -> str:
@@ -235,14 +241,16 @@ class WebhookDispatcher:
                         .where(WebhookOutbox.id.in_(claimed))
                     )
                 ).all()
-            sem = asyncio.Semaphore(CONCURRENCY)
+        # The claim is atomic (conditional UPDATE), so the lock only needs to cover it: delivering
+        # outside it keeps one slow receiver from stalling every other claim.
+        sem = asyncio.Semaphore(CONCURRENCY)
 
-            async def one(row: WebhookOutbox, hook: Webhook, expired: bool) -> None:
-                async with sem:
-                    await self._attempt(row, hook, bool(expired))
+        async def one(row: WebhookOutbox, hook: Webhook, expired: bool) -> None:
+            async with sem:
+                await self._attempt(row, hook, bool(expired))
 
-            await asyncio.gather(*(one(*job) for job in jobs))
-            return len(jobs)
+        await asyncio.gather(*(one(*job) for job in jobs))
+        return len(jobs)
 
     async def _attempt(self, row: WebhookOutbox, hook: Webhook, expired: bool) -> None:
         try:
@@ -317,22 +325,28 @@ class WebhookDispatcher:
         error = ""
         try:
             client = await self._client_for_attempts()
-            resp = await client.post(
-                hook.url,
-                content=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "User-Agent": "Argus-Webhooks/1",
-                    "X-Argus-Event": event,
-                    "X-Argus-Delivery": delivery_id,
-                    "X-Argus-Signature": sign(secret, body),
-                },
-                follow_redirects=False,
-                timeout=http_timeout or ATTEMPT_TIMEOUT,
+            deadline = TEST_DEADLINE_S if http_timeout is TEST_TIMEOUT else ATTEMPT_DEADLINE_S
+            resp = await asyncio.wait_for(
+                client.post(
+                    hook.url,
+                    content=body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "User-Agent": "Argus-Webhooks/1",
+                        "X-Argus-Event": event,
+                        "X-Argus-Delivery": delivery_id,
+                        "X-Argus-Signature": sign(secret, body),
+                    },
+                    follow_redirects=False,
+                    timeout=http_timeout or ATTEMPT_TIMEOUT,
+                ),
+                deadline,
             )
             status = resp.status_code
         except httpx.HTTPError as exc:
             error = type(exc).__name__
+        except TimeoutError:
+            error = "DeadlineExceeded"
         ok = status is not None and 200 <= status < 300
         ms = int((time.monotonic() - t0) * 1000)
         WEBHOOK_DELIVERIES.labels("ok" if ok else "failed" if status is not None else "error").inc()

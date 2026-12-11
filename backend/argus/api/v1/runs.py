@@ -535,8 +535,7 @@ async def stream(
 ):
     if ticket:
         key = cache.key("ticket", ticket)
-        claim = await cache.get(key)
-        await cache.delete(key)  # single use
+        claim = await cache.take(key)  # single use, atomically
         if not claim or claim.get("run") != str(run_id):
             raise Unauthorized("Invalid or expired stream ticket")
         owner = uuid.UUID(claim["user"])
@@ -591,8 +590,7 @@ async def browser_frames(
 ):
     if ticket:
         key = cache.key("ticket", ticket)
-        claim = await cache.get(key)
-        await cache.delete(key)  # single use
+        claim = await cache.take(key)  # single use, atomically
         if not claim or claim.get("run") != str(run_id):
             raise Unauthorized("Invalid or expired stream ticket")
         owner = uuid.UUID(claim["user"])

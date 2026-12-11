@@ -8,6 +8,75 @@ All notable changes to this project are documented here. The format follows
 (`overrides/main.html`), the tip on the docs home page (`docs/index.md`) and the `copyright` line in
 `mkdocs.yml`, and runs `scripts/gen-openapi.sh`.
 
+## [Unreleased]
+
+A major upgrade, in progress: a full audit of the platform with its fixes, and new layers for agent
+memory, retrieval, computation, data management, error handling and agent performance records. The
+version number is set when the release is cut.
+
+### Security
+
+- **Skill frontmatter refuses YAML anchors and aliases.** `yaml.safe_load` still expands them, so a
+  few hundred bytes of nested aliases (a "billion laughs" document) in a `SKILL.md` grew into
+  gigabytes once stringified, on the event loop, through `POST /skills/validate` (open to read-only
+  keys), `POST /skills`, `PUT /skills/{name}` and imports. `name`, `description` and `version` must
+  be text, and `metadata` is capped at 16,000 characters.
+- **`fs_search` can no longer stall the API with a catastrophic regular expression.** Agent-chosen
+  patterns run on the `regex` engine (now a direct dependency) in a worker thread with a 5-second
+  budget for the whole scan; `re` held the GIL for an entire match, so a pattern such as `(a+)+$`
+  blocked every run on the server.
+- **Single-use values are redeemed atomically.** Stream tickets are read and deleted in one step
+  (`GETDEL` on Redis), so one ticket can no longer open two streams. An MFA challenge is marked
+  spent with an atomic counter, and a recovery code is claimed before it is consumed, so two
+  concurrent verifications of one challenge or one code cannot both pass.
+- **Webhook deliveries have a total deadline** (20 s per attempt, 8 s for a test ping). httpx
+  timeouts apply per read, so a receiver that dripped a byte every few seconds held an attempt, and
+  the worker's lock, indefinitely. Deliveries now run outside the claim lock, and a claim's lease
+  (180 s) outlasts a whole batch, so a slow batch is no longer claimed and delivered twice.
+
+### Fixed
+
+- **A provider failure outside a plan step no longer fails the run and loses its work.** Planning
+  falls back to the mode's default plan, the final synthesis falls back to the council's work so
+  far, and the debate's compile falls back to the writer; each records a `phase.degraded` event.
+- **A voter that fails, is blocked or answers without a ballot abstains** instead of being counted
+  as an approval (or failing the run). `vote.opened` lists an `abstain` option and `vote.closed`
+  counts abstentions in its tally; abstentions are left out of the majority.
+- **The debate votes on every live claim, newest kept** (up to 30, conceded claims left out). It
+  used to vote on the 20 *oldest*, so claims made while deliberating never reached the conclusion.
+- A challenger can no longer reject a challenge the target has not answered yet.
+- **Parallel writes to one workspace path no longer collide.** Each path has a lock across reading
+  the newest version and inserting the next, where two writers used to insert the same version and
+  one failed on the unique constraint.
+- **The loop detector tracks each task separately and lets interleaved work through.** It was keyed
+  by member only and counted any three identical actions in its window, so a coder that ran the
+  tests, edited, and ran the tests again was blocked, as was the same opening call in three
+  separate tasks. A loop is now the same action several times in a row, or a full window that
+  alternates between two actions.
+- **One oversized tool result can no longer make a step unrecoverable.** A result is kept within a
+  third of the context budget, head and tail with a note in between (loaded skills are exempt); a
+  result larger than the window used to be resent whole on every overflow retry.
+- When every route of a completion fails, a context overflow on the primary route is the error
+  raised (so the agent compacts and retries) instead of an unrelated error from the last fallback.
+- A run that is cancelled or halted while a nested ask, delegation or helper runs stops at once:
+  the tool no longer reports it to the model as an ordinary failure, and a halt is recorded once.
+- **Knowledge-graph writes survive a transient database error.** A failed batch is re-queued (three
+  times, then given up with a durable `graph.write_failed` event); it used to be dropped silently.
+- Concurrent `spawn_agents` calls can no longer exceed `spawn.max_live` or `spawn.max_agents`.
+- **Search across a very large knowledge scope is deterministic:** the newest 50,000 chunks are
+  ranked (it was an arbitrary, plan-dependent subset), and the result says when it was truncated.
+- Fetching one URL twice at once no longer leaves duplicate library documents that broke every later
+  capture of that URL; existing duplicates are cleaned up on the next capture.
+- **Search tokenizes every script.** Words with accents, Cyrillic, Greek, Arabic and other scripts
+  are indexed whole (NFKC, casefolded), and Chinese, Japanese and Korean text as character bigrams;
+  the tokenizer was ASCII-only, so such documents could not be found. ASCII text tokenizes exactly
+  as before, and the ASCII fragments the old tokenizer produced are still emitted, so knowledge
+  indexed earlier keeps matching without re-indexing.
+- `GET /memory?q=` filters in the database before the limit; it filtered the newest `limit` notes
+  afterwards, so older matches were never returned.
+- A skill archive whose only `SKILL.md` is macOS metadata (`__MACOSX/`, `._*`) is rejected with a
+  400 instead of failing with a 500.
+
 ## [0.1.6] - 2026-12-04
 
 The database moves to PostgreSQL 19, and `update.sh` moves existing data across by itself. The run

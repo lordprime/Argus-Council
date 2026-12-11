@@ -101,12 +101,14 @@ class LoopDetector:
         return hashlib.sha1(body.encode(), usedforsecurity=False).hexdigest()
 
     def check(self, thought: Thought) -> Verdict | None:
-        key = thought.member.member_id or ""
+        # Per member *and task*: one member's step, its concurrent A2A answers, debate seats and
+        # votes are separate pieces of work, and the same opening call in three of them is no loop.
+        key = f"{thought.member.member_id or ''}|{thought.step_id or thought.step_title}"
         sig = self.signature(thought)
         hist = self.history[key]
         hist.append(sig)
         repeats = sum(1 for s in hist if s == sig)
-        if repeats >= self.threshold:
+        if repeats >= self.threshold and self._looping(hist):
             return Verdict(
                 action="block",
                 reason="loop",
@@ -120,6 +122,20 @@ class LoopDetector:
                 deterministic=True,
             )
         return None
+
+    def _looping(self, hist: deque[str]) -> bool:
+        """The same action ``threshold`` times in a row, or a full window that alternates between
+        at most two actions (A, B, A, B, ...). Work interleaved with other actions, such as test,
+        edit, test, fix, test, is progress, not a loop."""
+        recent = list(hist)[-self.threshold :]
+        if len(recent) == self.threshold and len(set(recent)) == 1:
+            return True
+        return len(hist) == hist.maxlen and len(set(hist)) <= 2
+
+    def forget(self, member_id: str) -> None:
+        """Drop a member's history (a helper that left the council)."""
+        for key in [k for k in self.history if k.startswith(f"{member_id}|")]:
+            del self.history[key]
 
 
 class OverseerAgent:

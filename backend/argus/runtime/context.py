@@ -43,6 +43,16 @@ class Workspace:
         self.sessionmaker = sessionmaker
         self.sink = sink
         self.engine = engine
+        # One lock per path: a write reads the newest version and inserts the next, so two parallel
+        # writers of one path (parallel steps, helpers, a live export beside the auto-export) both
+        # inserted N+1 and one failed on the (run, path, version) unique constraint.
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _lock(self, rel: str) -> asyncio.Lock:
+        lock = self._locks.get(rel)
+        if lock is None:
+            lock = self._locks[rel] = asyncio.Lock()
+        return lock
 
     async def write(
         self, path: str, content: str, *, by: str, kind: str = "file", mime: str | None = None
@@ -52,7 +62,7 @@ class Workspace:
         v = self.engine.check_file_size(len(data))
         if v:
             raise GuardrailBreach(v)
-        async with self.sessionmaker() as s:
+        async with self._lock(rel), self.sessionmaker() as s:
             prev = (
                 await s.execute(
                     select(Artifact)
@@ -98,7 +108,7 @@ class Workspace:
         target = self.blob_root / blob_rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-        async with self.sessionmaker() as s:
+        async with self._lock(rel), self.sessionmaker() as s:
             prev = (
                 await s.execute(
                     select(Artifact.version)
@@ -148,9 +158,15 @@ class Workspace:
 
     async def delete(self, path: str, *, by: str) -> bool:
         rel = self.engine.normalize_path(path, write=True)
-        art = await self.read(rel)
-        if art is None:
-            return False
+        async with self._lock(rel):
+            art = await self.read(rel)
+            if art is None:
+                return False
+            await self._tombstone(rel, art, by)
+        await self.sink.emit("artifact.deleted", {"artifact_id": str(art.id), "path": rel})
+        return True
+
+    async def _tombstone(self, rel: str, art: Artifact, by: str) -> None:
         async with self.sessionmaker() as s:
             s.add(
                 Artifact(
@@ -167,8 +183,6 @@ class Workspace:
                 )
             )
             await s.commit()
-        await self.sink.emit("artifact.deleted", {"artifact_id": str(art.id), "path": rel})
-        return True
 
     def _latest(self, *columns: Any) -> Any:
         """SELECT ``columns`` of the newest version of every live path in this run, by path."""

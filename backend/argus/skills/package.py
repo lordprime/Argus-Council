@@ -1,6 +1,6 @@
 """Skill packages: a ``SKILL.md`` (YAML frontmatter + instructions) plus bundled text resources.
 
-Mirrors Claude Code skills. Agents always see each skill's *name and
+Follows the open Agent Skills layout. Agents always see each skill's *name and
 description*; the full instructions and resources load only when an agent
 calls ``use_skill`` (progressive disclosure keeps context small).
 """
@@ -98,6 +98,41 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     return None
 
 
+class _NoAliasLoader(yaml.SafeLoader):
+    """A safe loader that refuses YAML anchors and aliases.
+
+    ``safe_load`` still expands aliases, so a few hundred bytes of nested ``&a``/``*a`` references
+    (a "billion laughs" document) grow into gigabytes once the value is stringified. Frontmatter
+    never needs them, so they are rejected outright.
+    """
+
+    def compose_node(self, parent, index):  # type: ignore[no-untyped-def]
+        if self.check_event(yaml.AliasEvent):
+            event = self.peek_event()
+            raise yaml.composer.ComposerError(
+                None, None, "anchors and aliases are not allowed in frontmatter", event.start_mark
+            )
+        event = self.peek_event()
+        if getattr(event, "anchor", None):
+            raise yaml.composer.ComposerError(
+                None, None, "anchors and aliases are not allowed in frontmatter", event.start_mark
+            )
+        return super().compose_node(parent, index)
+
+
+# Upper bound on the serialised size of ``metadata`` kept with a skill.
+MAX_METADATA = 16_000
+
+
+def _scalar(fm: dict[str, Any], key: str, default: str = "") -> str:
+    value = fm.get(key)
+    if value is None:
+        return default
+    if isinstance(value, (dict, list)):
+        raise SkillError(f"{key} must be text, not a {'mapping' if isinstance(value, dict) else 'list'}")
+    return str(value)
+
+
 def parse_skill_md(text: str) -> SkillPackage:
     if len(text) > MAX_BODY:
         raise SkillError(f"SKILL.md is too large (at most {MAX_BODY:,} characters)")
@@ -106,7 +141,7 @@ def parse_skill_md(text: str) -> SkillPackage:
         raise SkillError("SKILL.md must start with YAML frontmatter delimited by '---'")
     head, body = parts
     try:
-        fm = yaml.safe_load(head) or {}
+        fm = yaml.load(head, Loader=_NoAliasLoader) or {}  # noqa: S506 - a SafeLoader subclass
     except yaml.YAMLError as exc:
         # The parser's own text quotes the input back; keep only what it found and where.
         problem = getattr(exc, "problem", None)
@@ -115,8 +150,8 @@ def parse_skill_md(text: str) -> SkillPackage:
         raise SkillError(f"Invalid YAML frontmatter{where}" + (f": {problem}" if problem else "")) from exc
     if not isinstance(fm, dict):
         raise SkillError("Frontmatter must be a mapping")
-    name = str(fm.get("name") or "").strip()
-    description = str(fm.get("description") or "").strip()
+    name = _scalar(fm, "name").strip()
+    description = _scalar(fm, "description").strip()
     if not NAME_RE.match(name):
         raise SkillError("name must be 1-64 chars of lowercase letters, digits and hyphens")
     if not description:
@@ -134,11 +169,13 @@ def parse_skill_md(text: str) -> SkillPackage:
     if not body:
         raise SkillError("SKILL.md needs instructions after the frontmatter")
     meta = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
+    if len(repr(meta)) > MAX_METADATA:
+        raise SkillError(f"metadata is too large (at most {MAX_METADATA:,} characters)")
     return SkillPackage(
         name=name,
         description=description,
         body=body,
-        version=str(fm.get("version") or "1.0.0"),
+        version=(_scalar(fm, "version").strip() or "1.0.0")[:40],
         allowed_tools=tools,
         metadata=meta,
     )
@@ -187,7 +224,14 @@ def load_zip(data: bytes) -> SkillPackage:
         raise SkillError("Archive expands beyond the size limit")
     names = [i.filename for i in infos]
     skill_md = next(
-        (n for n in names if PurePosixPath(n).name == "SKILL.md" and len(PurePosixPath(n).parts) <= 2), None
+        (
+            n
+            for n in names
+            if PurePosixPath(n).name == "SKILL.md"
+            and len(PurePosixPath(n).parts) <= 2
+            and not n.startswith("__MACOSX/")
+        ),
+        None,
     )
     if skill_md is None:
         raise SkillError("Archive must contain SKILL.md")
@@ -196,7 +240,7 @@ def load_zip(data: bytes) -> SkillPackage:
     files: dict[str, str] = {}
     pkg: SkillPackage | None = None
     for info in infos:
-        if info.filename.startswith("__MACOSX/"):
+        if info.filename.startswith("__MACOSX/") or PurePosixPath(info.filename).name.startswith("._"):
             continue
         if prefix and not info.filename.startswith(prefix):
             raise SkillError("All files must live under the skill folder")
@@ -210,7 +254,8 @@ def load_zip(data: bytes) -> SkillPackage:
             pkg = parse_skill_md(text)
         else:
             files[rel] = text
-    assert pkg is not None
+    if pkg is None:  # e.g. the only SKILL.md was AppleDouble metadata
+        raise SkillError("Archive must contain SKILL.md")
     pkg.files = validate_files(files)
     return pkg
 

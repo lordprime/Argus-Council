@@ -185,8 +185,15 @@ class CouncilOrchestrator:
             "Steps without dependencies run in parallel, so make steps independent (empty depends_on) unless "
             "a step truly needs another step's output. Do not include steps for overseers."
         )
-        outcome = await self.runner(self.chair).run_task(prompt, step_title="Planning", phase="plan")
-        data = parse_json_object(outcome.text) or {}
+        try:
+            outcome = await self.runner(self.chair).run_task(prompt, step_title="Planning", phase="plan")
+            data = parse_json_object(outcome.text) or {}
+        except (ProviderError, NotFound) as exc:
+            # The chair's provider is down: plan with the mode's default steps instead of failing
+            # the run before any work started.
+            log.warning("orchestrator.plan_provider_failed", error=f"{type(exc).__name__}: {str(exc)[:200]}")
+            await self._phase_degraded("plan", exc)
+            data = {}
         raw_steps = data.get("steps") if isinstance(data.get("steps"), list) else []
         steps: list[Step] = []
         ids: set[str] = set()
@@ -462,10 +469,29 @@ class CouncilOrchestrator:
             "Return ONLY the deliverable."
             + (f"\n\nAddress these review critiques:\n{critiques}" if critiques else "")
         )
-        outcome = await self.runner(self.writer).run_task(
-            task, step_title="Final deliverable", context=self._work_so_far(), phase="synthesize"
-        )
+        work = self._work_so_far()
+        try:
+            outcome = await self.runner(self.writer).run_task(
+                task, step_title="Final deliverable", context=work, phase="synthesize"
+            )
+        except (ProviderError, NotFound) as exc:
+            # The writer's provider is down: deliver the council's work as it stands rather than
+            # losing every finished step to one failed call.
+            log.warning(
+                "orchestrator.synthesise_provider_failed", error=f"{type(exc).__name__}: {str(exc)[:200]}"
+            )
+            await self._phase_degraded("synthesize", exc)
+            return work
+        if not outcome.ok and not outcome.text.strip():
+            return work
         return outcome.text
+
+    async def _phase_degraded(self, phase: str, exc: BaseException) -> None:
+        """Record on the timeline that a phase fell back after a provider failure."""
+        await self.ctx.sink.emit(
+            "phase.degraded",
+            {"phase": phase, "error": f"{type(exc).__name__}: {str(exc)[:300]}"},
+        )
 
     async def vote(self, deliverable: str) -> tuple[bool, str]:
         voters = [
@@ -477,7 +503,11 @@ class CouncilOrchestrator:
             {
                 "vote_id": vote_id,
                 "motion": "Accept the deliverable as final?",
-                "options": [{"id": "approve", "label": "Approve"}, {"id": "revise", "label": "Revise"}],
+                "options": [
+                    {"id": "approve", "label": "Approve"},
+                    {"id": "revise", "label": "Revise"},
+                    {"id": "abstain", "label": "Abstain"},
+                ],
                 "quorum": len(voters) // 2 + 1,
             },
             actor=self.chair.actor,
@@ -490,10 +520,20 @@ class CouncilOrchestrator:
                 '{"option": "approve"|"revise", "rationale": "<one paragraph; concrete fixes if revise>"}.'
                 f"\n\nDELIVERABLE:\n{deliverable[:30_000]}"
             )
-            out = await self.runner(m).run_task(task, step_title="Review vote", phase="vote")
-            data = parse_json_object(out.text) or {}
-            option = "revise" if str(data.get("option", "approve")).lower() == "revise" else "approve"
-            rationale = str(data.get("rationale") or out.text)[:2000]
+            try:
+                out = await self.runner(m).run_task(task, step_title="Review vote", phase="vote")
+            except (ProviderError, NotFound) as exc:
+                # One voter's provider failing must not fail the run; it abstains.
+                out = AgentOutcome("", ok=False, reason=f"provider error: {type(exc).__name__}")
+            data = (parse_json_object(out.text) or {}) if out.ok else {}
+            if not out.ok or not data:
+                # A voter that was blocked, refused, failed or answered without a ballot used to
+                # count as an approval; it abstains instead and is left out of the tally.
+                option = "abstain"
+                rationale = f"No valid ballot ({out.reason if not out.ok else 'unparseable answer'})"
+            else:
+                option = "revise" if str(data.get("option", "approve")).lower() == "revise" else "approve"
+                rationale = str(data.get("rationale") or out.text)[:2000]
             await self.ctx.sink.emit(
                 "vote.cast",
                 {"vote_id": vote_id, "member_id": m.id, "option_id": option, "rationale": rationale},
@@ -513,6 +553,7 @@ class CouncilOrchestrator:
         tally = {
             "approve": sum(1 for o, _ in results if o == "approve"),
             "revise": sum(1 for o, _ in results if o == "revise"),
+            "abstain": sum(1 for o, _ in results if o == "abstain"),
         }
         approved = tally["approve"] >= tally["revise"]
         await self.ctx.sink.emit(

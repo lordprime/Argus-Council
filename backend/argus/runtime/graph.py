@@ -53,6 +53,7 @@ READ_CHARS = 20_000  # graph_read returns at most this much of a body
 UPSTREAM_CHARS = 24_000  # what _run_step pasted before the graph (the "raw" side of context.saved)
 PRIOR_NODES = 2_000  # nodes of earlier runs loaded at the start of a run
 PRIOR_EDGES = 8_000
+GRAPH_WRITE_RETRIES = 3  # a failed batch is re-queued this many times before it is given up
 ENTITIES_PER_TEXT = 8
 LOAD_TIMEOUT_S = 10.0
 THOUGHTS_KEPT = 48
@@ -218,6 +219,7 @@ class CouncilGraph:
         self._notes_seen = 0
         self._results = 0
         self._lock = asyncio.Lock()
+        self._write_failures = 0  # consecutive failed writes (the batch is re-queued until the limit)
         self._flushing: asyncio.Task[None] | None = None
         self._again = False
         self._load: asyncio.Future[None] | None = None
@@ -745,7 +747,26 @@ class CouncilGraph:
                         )
                     await s.commit()
             except Exception as exc:
-                log.warning("graph.write_failed", error=f"{type(exc).__name__}: {str(exc)[:200]}")
+                # The batch was taken off the queues before the transaction; put it back so a
+                # transient database error does not lose those nodes and edges for good (later
+                # updates of a lost node were silent no-op UPDATEs). Bounded, then given up loudly.
+                self._write_failures += 1
+                error = f"{type(exc).__name__}: {str(exc)[:200]}"
+                log.warning("graph.write_failed", error=error, attempt=self._write_failures)
+                if self._write_failures <= GRAPH_WRITE_RETRIES:
+                    for n in new:
+                        self._new.setdefault(n.key, n)
+                    self._dirty |= {n.key for n in dirty if n.key not in self._new}
+                    self._new_edges = edges + self._new_edges
+                else:
+                    self._write_failures = 0
+                    with contextlib.suppress(Exception):
+                        await self.ctx.sink.emit(
+                            "graph.write_failed",
+                            {"nodes": len(new), "updates": len(dirty), "edges": len(edges), "error": error},
+                        )
+            else:
+                self._write_failures = 0
 
     async def _announce(self) -> None:
         nodes, edges = self._added

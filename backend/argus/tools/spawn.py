@@ -193,10 +193,14 @@ class HelperPool:
         self.depth: dict[str, int] = {}  # member id -> spawn depth (seats are 0)
         self.spawned = 0
         self._ids: Counter[str] = Counter()
+        # spawn_agents is parallel-safe, so two calls can run at once; the limit checks and the
+        # registration must not interleave across their awaits (_spec, _join).
+        self._spawn_lock = asyncio.Lock()
 
     # ------------------------------------------------------------ state
     def live(self) -> list[Helper]:
-        return [h for h in self.helpers.values() if h.task is not None and not h.task.done()]
+        # A helper registered but not yet started (task None) counts: it is about to work.
+        return [h for h in self.helpers.values() if h.task is None or not h.task.done()]
 
     def running_tasks(self) -> list[asyncio.Task[None]]:
         return [h.task for h in self.live() if h.task is not None]
@@ -263,6 +267,12 @@ class HelperPool:
                 f"Not spawned: helpers may nest only {policy.max_depth} deep (spawn.max_depth). "
                 "Do the work yourself."
             ]
+        async with self._spawn_lock:
+            return await self._spawn_locked(parent, entries, depth, step_id, policy)
+
+    async def _spawn_locked(
+        self, parent: MemberSpec, entries: list[Any], depth: int, step_id: str | None, policy: Any
+    ) -> tuple[list[Helper], list[str]]:
         started: list[Helper] = []
         refused: list[str] = []
         for entry in entries:
@@ -290,7 +300,11 @@ class HelperPool:
             )
             self.helpers[helper.task_id] = helper
             self.depth[spec.id] = depth
-            await self._join(helper)
+            try:
+                await self._join(helper)
+            except BaseException:
+                self.helpers.pop(helper.task_id, None)  # never left counted as live with no task
+                raise
             helper.task = asyncio.create_task(self._run(helper), name=f"helper-{spec.id}")
             # Its outcome is read by whoever waits; one nobody waits for must not warn when it stops.
             helper.task.add_done_callback(lambda t: t.cancelled() or t.exception())

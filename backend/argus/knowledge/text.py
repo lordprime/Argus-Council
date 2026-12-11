@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 from collections import Counter
 from pathlib import PurePosixPath
 
@@ -59,6 +60,11 @@ STOPWORDS = frozenset(
 )
 
 _TOKEN = re.compile(r"[a-z0-9]+")
+# A run of letters or digits in any script (``\w`` without the underscore).
+_WORD = re.compile(r"[^\W_]+")
+# Scripts written without spaces between words: indexed as overlapping character bigrams, the usual
+# way to make them searchable without a dictionary segmenter.
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+")
 
 
 class UnsupportedType(ValueError):
@@ -69,9 +75,41 @@ class TooLarge(ValueError):
     pass
 
 
+def _word_tokens(word: str) -> list[str]:
+    """Tokens for one non-ASCII word: the normalised word (or CJK bigrams), plus the ASCII fragments
+    the original ASCII-only tokenizer produced, so terms stored before Unicode support still match."""
+    norm = unicodedata.normalize("NFKC", word).casefold()
+    out: list[str] = []
+    pos = 0
+    for m in _CJK.finditer(norm):
+        if m.start() > pos:
+            out.append(norm[pos : m.start()])
+        run = m.group()
+        out.extend([run] if len(run) == 1 else [run[i : i + 2] for i in range(len(run) - 1)])
+        pos = m.end()
+    if pos < len(norm):
+        out.append(norm[pos:])
+    legacy = _TOKEN.findall(word)
+    return [*out, *(t for t in legacy if t not in out)]
+
+
 def tokenize(text: str) -> list[str]:
-    """Lowercase alphanumeric tokens without stopwords or single letters."""
-    return [t for t in _TOKEN.findall(text.lower()) if t not in STOPWORDS and (len(t) > 1 or t.isdigit())]
+    """Lowercase alphanumeric tokens without stopwords or single letters.
+
+    ASCII words tokenize exactly as before. Words in other scripts are kept whole (NFKC, casefolded)
+    instead of being dropped or split at every accent, and CJK runs become character bigrams.
+    """
+    tokens: list[str] = []
+    for word in _WORD.findall(text.lower()):
+        if word.isascii():
+            tokens.append(word)
+        else:
+            tokens.extend(_word_tokens(word))
+    return [
+        t
+        for t in tokens
+        if t not in STOPWORDS and (len(t) > 1 or t.isdigit() or (len(t) == 1 and not t.isascii()))
+    ]
 
 
 def term_counts(text: str) -> tuple[dict[str, int], int]:

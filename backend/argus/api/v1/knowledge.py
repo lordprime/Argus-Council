@@ -8,7 +8,7 @@ from typing import Annotated
 import httpx
 from fastapi import APIRouter, File, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import Text, cast, func, or_, select
 
 from argus.api.deps import CurrentPrincipal, DbDep, SettingsDep, write_scope
 from argus.core.errors import ArgusError, Conflict, NotFound
@@ -290,10 +290,18 @@ async def list_memory(
         stmt = stmt.where(MemoryItem.council_id.is_(None))
     elif scope == "council":
         stmt = stmt.where(MemoryItem.council_id.is_not(None))
-    rows = list((await db.execute(stmt.order_by(MemoryItem.updated_at.desc()).limit(limit))).scalars())
     if q.strip():
-        needle = q.strip().lower()
-        rows = [m for m in rows if needle in f"{m.key} {m.text} {' '.join(m.tags or [])}".lower()]
+        # Filter in SQL, before the limit: filtering the newest ``limit`` rows afterwards hid every
+        # older match.
+        needle = "%" + q.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        stmt = stmt.where(
+            or_(
+                func.lower(MemoryItem.key).like(needle, escape="\\"),
+                func.lower(MemoryItem.text).like(needle, escape="\\"),
+                func.lower(cast(MemoryItem.tags, Text)).like(needle, escape="\\"),
+            )
+        )
+    rows = list((await db.execute(stmt.order_by(MemoryItem.updated_at.desc()).limit(limit))).scalars())
     return {"items": [service.memory_out(m) for m in rows]}
 
 

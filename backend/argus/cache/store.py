@@ -89,6 +89,13 @@ class MemoryBackend:
         for k in keys:
             self._data.pop(k, None)
 
+    async def take_raw(self, key: str) -> bytes | None:
+        """Get and delete ``key`` in one step (a single-use value can be redeemed once)."""
+        async with self._lock:
+            value = await self.get_raw(key)
+            self._data.pop(key, None)
+            return value
+
     async def incr_window(self, key: str, window_seconds: int) -> int:
         async with self._lock:
             raw = await self.get_raw(key)
@@ -119,6 +126,9 @@ class RedisBackend:
     async def delete(self, *keys: str) -> None:
         if keys:
             await self.client.delete(*keys)
+
+    async def take_raw(self, key: str) -> bytes | None:
+        return await self.client.getdel(key)
 
     async def incr_window(self, key: str, window_seconds: int) -> int:
         async with self.client.pipeline(transaction=True) as pipe:
@@ -189,6 +199,20 @@ class Cache:
             await self.backend.delete(*keys)
         except BACKEND_ERRORS as exc:
             raise self._unavailable("strict_write", exc) from exc
+
+    async def take(self, key: str) -> Any | None:
+        """Atomically read and delete a value (fail closed). Two concurrent callers can never both
+        receive it, which a ``get`` followed by a ``delete`` allowed."""
+        try:
+            take_raw = getattr(self.backend, "take_raw", None)
+            if take_raw is not None:
+                raw = await take_raw(key)
+            else:  # a backend without an atomic primitive (test doubles)
+                raw = await self.backend.get_raw(key)
+                await self.backend.delete(key)
+        except BACKEND_ERRORS as exc:
+            raise self._unavailable("strict_write", exc) from exc
+        return None if raw is None else orjson.loads(raw)
 
     async def incr_window(self, key: str, window_seconds: int) -> int:
         try:

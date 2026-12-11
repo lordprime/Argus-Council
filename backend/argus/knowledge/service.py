@@ -289,13 +289,21 @@ async def capture_source(
         return None
     kb = await library_kb(db, owner_id)
     sha = hashlib.sha256(text.encode()).hexdigest()
-    old = (
-        await db.execute(
-            select(KnowledgeDocument).where(
-                KnowledgeDocument.kb_id == kb.id, KnowledgeDocument.url_hash == _url_hash(url)
+    # Two parallel fetches of one URL can each insert a copy (url_hash is indexed, not unique), and
+    # ``scalar_one_or_none`` then failed every later capture of that URL. Keep the newest copy and
+    # drop the rest, which also heals libraries that already hold duplicates.
+    same = list(
+        (
+            await db.execute(
+                select(KnowledgeDocument)
+                .where(KnowledgeDocument.kb_id == kb.id, KnowledgeDocument.url_hash == _url_hash(url))
+                .order_by(KnowledgeDocument.updated_at.desc(), KnowledgeDocument.id)
             )
-        )
-    ).scalar_one_or_none()
+        ).scalars()
+    )
+    old = same[0] if same else None
+    for extra in same[1:]:
+        await db.delete(extra)
     if old is not None:
         if old.sha256 == sha:
             old.run_id = run_id or old.run_id
@@ -346,15 +354,20 @@ async def search(db: AsyncSession, kb_ids: Sequence[uuid.UUID], query: str, k: i
     k = max(1, min(k, MAX_K))
     if not terms or not kb_ids:
         return {"query": query, "terms": terms, "results": []}
+    # Newest chunks first, deterministically: without an ORDER BY the database returned an
+    # arbitrary, plan-dependent subset once a scope held more than MAX_SEARCH_CHUNKS chunks.
     rows = await db.execute(
         select(KnowledgeChunk.id, KnowledgeChunk.terms, KnowledgeChunk.length)
         .where(KnowledgeChunk.kb_id.in_(list(kb_ids)))
-        .limit(MAX_SEARCH_CHUNKS)
+        .order_by(KnowledgeChunk.id.desc())
+        .limit(MAX_SEARCH_CHUNKS + 1)
     )
     docs = [Doc(ref=cid, terms=t or {}, length=length or 0) for cid, t, length in rows]
+    truncated = len(docs) > MAX_SEARCH_CHUNKS
+    docs = docs[:MAX_SEARCH_CHUNKS]
     ranked = rank(terms, docs, k)
     if not ranked:
-        return {"query": query, "terms": terms, "results": []}
+        return {"query": query, "terms": terms, "results": [], "truncated": truncated}
     ids = [cid for _, cid in ranked]
     detail = {
         c.id: (c, d, b)
@@ -385,7 +398,7 @@ async def search(db: AsyncSession, kb_ids: Sequence[uuid.UUID], query: str, k: i
                 "citation": f"{kb.name}/{doc.filename}#{chunk.idx}",
             }
         )
-    return {"query": query, "terms": terms, "results": results}
+    return {"query": query, "terms": terms, "results": results, "truncated": truncated}
 
 
 def _join_overlapping(chunks: list[str]) -> str:

@@ -49,6 +49,9 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
+# Claims put to the convergence vote (positions are asked on each one).
+KEY_CLAIMS = 30
+
 ADVOCATE = "devils_advocate"
 ADVOCATE_TASK = "Seat the devil's advocate"  # the task.completed record a resumed run replays
 # The advocate's private standing orders (its own instructions only; nobody else ever sees them).
@@ -369,7 +372,11 @@ class Debate:
         )
 
     def key_claims(self) -> list[dict[str, Any]]:
-        return list(self.bus.claims.values())[:20]
+        """The claims put to the vote: every live claim (not conceded), at most ``KEY_CLAIMS``, the
+        newest kept when there are more. Taking the 20 *oldest* left every claim made during
+        deliberation out of the conclusion, while the digest showed debaters the newest ones."""
+        live = [c for c in self.bus.claims.values() if c.get("status") != "conceded"]
+        return live[-KEY_CLAIMS:]
 
     def _positions_text(self, positions: dict[str, dict[str, Any]], exclude: str | None = None) -> str:
         blocks = []
@@ -622,10 +629,15 @@ class Debate:
             "\n\nReturn ONLY the deliverable. Do not write a section on how the council reached it: "
             "that section is added after yours."
         )
-        out = await self.o.runner(scribe).run_task(
-            prompt, step_title=f"Compile, round {n}", phase="compile", context=self.work_text()
-        )
-        text = (out.text or "").strip() if out.ok else ""
+        try:
+            out = await self.o.runner(scribe).run_task(
+                prompt, step_title=f"Compile, round {n}", phase="compile", context=self.work_text()
+            )
+            text = (out.text or "").strip() if out.ok else ""
+        except (ProviderError, NotFound) as exc:
+            # The scribe's provider is down: fall back to the writer (or the work so far).
+            log.warning("debate.compile_provider_failed", error=f"{type(exc).__name__}: {str(exc)[:200]}")
+            text = ""
         if not text:
             text = (await self.o.synthesise()).strip()
         await self._round("compile", n, "finished")

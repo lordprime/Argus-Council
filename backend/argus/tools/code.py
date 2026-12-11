@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
-import re
+import time
 
+import regex
 from pydantic import BaseModel, Field
 
 from argus.sandbox.client import Sandbox
@@ -110,19 +112,45 @@ class FsSearch(Tool):
 
     async def run(self, args: Args, ctx: ToolCallContext) -> ToolResult:
         try:
-            rx = re.compile(args.regex)
-        except re.error as exc:
+            rx = regex.compile(args.regex)
+        except regex.error as exc:
             return ToolResult.error(f"Invalid regex: {exc}")
-        hits: list[str] = []
-        for path, content in (await ctx.run.workspace.text_files()).items():
-            if not fnmatch.fnmatch(path, args.pattern):
-                continue
-            for n, line in enumerate(content.splitlines(), 1):
-                if rx.search(line[:2000]):
-                    hits.append(f"{path}:{n}: {line.strip()[:200]}")
-                    if len(hits) >= args.max_results:
-                        return ToolResult("\n".join(hits) + "\n[more matches omitted]")
+        files = {
+            path: content
+            for path, content in (await ctx.run.workspace.text_files()).items()
+            if fnmatch.fnmatch(path, args.pattern)
+        }
+        try:
+            hits, more = await asyncio.to_thread(_scan, rx, files, args.max_results, SEARCH_BUDGET_S)
+        except TimeoutError:
+            return ToolResult.error(
+                f"The regular expression took longer than {SEARCH_BUDGET_S:g}s to evaluate "
+                "(it probably backtracks catastrophically). Simplify it, e.g. avoid nested quantifiers."
+            )
+        if more:
+            return ToolResult("\n".join(hits) + "\n[more matches omitted]")
         return ToolResult("\n".join(hits) or "No matches.")
+
+
+# Total wall-clock budget for one fs_search scan. The ``regex`` engine honours a timeout and
+# releases the GIL while matching, so a pathological pattern can neither hang the tool nor stall the
+# event loop the way ``re`` (which holds the GIL for the whole match) would.
+SEARCH_BUDGET_S = 5.0
+
+
+def _scan(rx: regex.Pattern[str], files: dict[str, str], limit: int, budget: float) -> tuple[list[str], bool]:
+    deadline = time.monotonic() + budget
+    hits: list[str] = []
+    for path, content in files.items():
+        for n, line in enumerate(content.splitlines(), 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            if rx.search(line[:2000], timeout=remaining, concurrent=True):
+                hits.append(f"{path}:{n}: {line.strip()[:200]}")
+                if len(hits) >= limit:
+                    return hits, True
+    return hits, False
 
 
 class FsDelete(Tool):

@@ -92,6 +92,10 @@ def challenge(settings: Settings, user: User) -> MfaChallengeOut:
     )
 
 
+# How long a spent recovery code's claim is remembered (codes are replaced long before this).
+RECOVERY_CLAIM_TTL_S = 400 * 24 * 3600
+
+
 async def _limit(cache: Cache, request: Request, user_id: uuid.UUID) -> None:
     ip = request.client.host if request.client else "unknown"
     if await cache.hit_rate_limit(f"mfa-user:{user_id}", 5) or await cache.hit_rate_limit(f"mfa-ip:{ip}", 20):
@@ -116,6 +120,12 @@ async def check_second_factor(
         digest = totp.hash_recovery_code(code)
         remaining = [h for h in (user.totp_recovery or []) if h != digest]
         if len(remaining) < len(user.totp_recovery or []):
+            # Claim the code atomically before consuming it: two concurrent requests with the same
+            # code cannot both pass, and a code brought back by a lost update to the hash list stays
+            # spent.
+            claim = cache.key("recovery-used", str(user.id), digest)
+            if await cache.incr_window(claim, RECOVERY_CLAIM_TTL_S) > 1:
+                raise InvalidCode("That recovery code was already used")
             user.totp_recovery = remaining
             return "recovery"
     raise InvalidCode("Invalid authentication code")
@@ -241,8 +251,10 @@ async def verify(
         raise Unauthorized("Sign in again")
     request.state.actor_id = user.id
     method = await check_second_factor(cache, settings, user, data.code)
-    # The challenge is spent: it cannot mint a second session.
-    await cache.set(cache.key("mfa-spent", payload["jti"]), True, ttl=remaining)
+    # The challenge is spent: it cannot mint a second session. Claimed with an atomic counter, so
+    # two concurrent verifications of one challenge cannot both pass a read-then-write check.
+    if await cache.incr_window(cache.key("mfa-spent", payload["jti"]), remaining) > 1:
+        raise Unauthorized("This sign-in was already completed; sign in again")
     user.last_login_at = datetime.now(UTC)
     request.state.audit_detail = {"mfa": method}
     return issue_tokens(settings, user)

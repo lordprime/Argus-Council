@@ -524,7 +524,7 @@ async def test_with_debate_off_the_council_synthesises_and_votes_as_before(clien
     assert not {t for t in types if t.startswith("debate.") or t == "council.role_assigned"}
     assert "synthesize" in seen and not seen & {"position", "cosign", "compile", "make_claim"}
     vote = next(e["data"] for e in evs if e["type"] == "vote.opened")
-    assert [o["id"] for o in vote["options"]] == ["approve", "revise"]
+    assert [o["id"] for o in vote["options"]] == ["approve", "revise", "abstain"]
 
 
 def test_the_debate_module_is_wired_into_the_orchestrator():

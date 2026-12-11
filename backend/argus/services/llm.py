@@ -302,6 +302,7 @@ class LLMRouter:
     ) -> CompletionResponse:
         """Try ``route`` then each fallback; non-retryable 4xx errors still fall through."""
         last_error: Exception | None = None
+        first_error: Exception | None = None
         for i, r in enumerate([route, *(fallbacks or [])]):
             request = req.model_copy(update={"model": r.model})
             cache_key = self._cache_key(owner_id, r.provider, request) if self._cacheable(request) else None
@@ -329,6 +330,8 @@ class LLMRouter:
                     raise
                 self.note_health(provider, HealthResult("ok", latency_ms=_elapsed_ms(start)))
             except (ProviderError, NotFound) as exc:
+                if first_error is None:
+                    first_error = exc
                 last_error = exc
                 log.warning("llm.route_failed", provider=r.provider, model=r.model, error=str(exc)[:200])
                 continue
@@ -342,7 +345,14 @@ class LLMRouter:
                     cache_key, resp.model_dump(mode="json"), ttl=self.settings.llm_cache_ttl
                 )
             return resp
-        assert last_error is not None
+        assert last_error is not None and first_error is not None
+        # A context overflow on the primary route must reach the caller (it compacts the history
+        # and retries); a fallback's unrelated error (say, a model it does not have) used to hide it.
+        from argus.runtime.agent import is_context_overflow
+
+        if first_error is not last_error and isinstance(first_error, ProviderError):
+            if is_context_overflow(first_error):
+                raise first_error from last_error
         raise last_error
 
     async def stream(

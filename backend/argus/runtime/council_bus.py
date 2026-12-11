@@ -1026,6 +1026,9 @@ class CouncilBus:
             return None, f"Challenge {chid} is already {ch['status']}."
         if outcome not in ("accepted", "rejected"):
             return None, "outcome must be accepted or rejected."
+        if outcome == "rejected" and not ch["responses"]:
+            # Rejecting before the target has answered would dispute the claim unheard.
+            return None, f"{ch['target']} has not answered challenge {chid} yet; wait for the answer."
         note = conceal(challenger, str(note or "")).strip()[:2_000]
         if self._seen("resolution", challenger.id, chid, outcome, note, len(ch["responses"])):
             return ch, "This resolution is already on record."
