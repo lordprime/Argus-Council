@@ -169,6 +169,8 @@ class LLMRouter:
         self.box = SecretBox(settings)
         # CLI agents (argus.services.cli_agents.CLIAgents); set by the app. Resolves "<cli>-cli" names.
         self.cli: Any = None
+        # The daily price feed (argus.services.price_feed.PriceFeed); set by the app, None when off.
+        self.price_feed: Any = None
         self._user_providers: dict[tuple[uuid.UUID, str, str], Provider] = {}
         self._health_tasks: set[asyncio.Task[None]] = set()
         self._health_last: dict[uuid.UUID, tuple[str, float]] = {}
