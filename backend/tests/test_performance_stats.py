@@ -115,6 +115,23 @@ def test_ece_and_ace():
     assert stats.ece(perfect) == pytest.approx(0.0)
 
 
+def test_reliability_bins():
+    bins = stats.reliability_bins([(0.95, 1), (0.91, 1), (0.15, 0), (0.15, 1)])
+    assert [(b["lo"], b["hi"], b["n"]) for b in bins] == [(0.1, 0.2, 2), (0.9, 1.0, 2)]
+    assert bins[0]["mean_p"] == pytest.approx(0.15) and bins[0]["mean_y"] == pytest.approx(0.5)
+    assert bins[1]["mean_p"] == pytest.approx(0.93) and bins[1]["mean_y"] == pytest.approx(1.0)
+    assert stats.reliability_bins([]) == []
+    junk = [(1.5, 1), (-0.1, 0), (math.nan, 1), (math.inf, 0), ("x", 1), (0.5,), None, (0.5, math.nan)]
+    assert stats.reliability_bins(junk) == []
+    assert stats.ece(junk) is None
+    one = stats.reliability_bins([(0.42, 1), (0.45, 0), (0.49, 1)])
+    assert len(one) == 1 and one[0]["n"] == 3 and one[0]["mean_y"] == pytest.approx(2 / 3)
+    last = stats.reliability_bins([(1.0, 1), (0.0, 0)])
+    assert [(b["lo"], b["n"]) for b in last] == [(0.0, 1), (0.9, 1)]
+    assert len(stats.reliability_bins([(0.6, 1)], bins=5)) == 1
+    assert stats.reliability_bins([(0.6, 1)], bins=5)[0]["lo"] == pytest.approx(0.6)
+
+
 def test_auroc():
     pairs = [(0.9, 1), (0.8, 1), (0.3, 0), (0.85, 0)]
     assert stats.auroc(pairs) == pytest.approx(0.75)

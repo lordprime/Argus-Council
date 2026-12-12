@@ -283,6 +283,41 @@ def _calibration(records: Sequence[Record], sums: dict[str, float]) -> dict[str,
         "ace": stats.ace(pairs) if enough else None,
         "auroc": stats.auroc(pairs) if enough else None,
         "sufficient": enough,
+        "bins": stats.reliability_bins(pairs),
+    }
+
+
+def seat_stats(counts: dict[str, Any], pairs: Sequence[Sequence[float]] | None) -> dict[str, Any]:
+    """Intervals for one seat record, from its own counts and kept calibration pairs: every rate in
+    :data:`RATES` with a Wilson 95% interval, and calibration with its reliability bins. Counts that
+    are missing or not numbers count as 0 and negative ones are floored at 0, so a bad record
+    degrades to an empty rate instead of an error. Pairs are not gated on a minimum: the caller
+    sees ``n`` and decides how much to trust them."""
+    clean = {k: max(0.0, float(v)) for k, v in counts.items() if isinstance(v, int | float) and v == v}
+    record = Record("", datetime.now(UTC), "", "", clean, [])
+    rates = {}
+    for name, rate in RATES.items():
+        k, n = rate_sums([record], rate)
+        got = _rate_summary(min(k, n), n, stats.JEFFREYS)
+        rates[name] = {key: got[key] for key in ("k", "n", "rate", "lo", "hi")} | {
+            "higher_is_better": _direction(rate.better)
+        }
+    kept = [
+        (float(p), int(y))
+        for p, y in (q for q in (pairs or []) if isinstance(q, Sequence) and len(q) == 2)
+        if isinstance(p, int | float) and 0 <= p <= 1 and y in (0, 1)
+    ]
+    return {
+        "rates": rates,
+        "calibration": {
+            "n": len(kept),
+            "brier": stats.brier(kept),
+            "log_loss": stats.log_loss(kept),
+            "overconfidence": stats.overconfidence(kept),
+            "ece": stats.ece(kept),
+            "auroc": stats.auroc(kept),
+            "bins": stats.reliability_bins(kept),
+        },
     }
 
 

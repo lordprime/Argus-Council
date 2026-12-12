@@ -187,6 +187,12 @@ For each group:
   per call) have no interval, since the denominator is itself random.
 - **Calibration** pools the sums for Brier, log loss and overconfidence. ECE, ACE and AUROC use
   the kept pairs.
+- **Per seat.** `GET /performance/runs/{id}` adds `stats` to every seat record, for stored and
+  provisional records alike (computed on read, never stored): each rate with its own Wilson 95%
+  interval (`null` when the seat had no trials), and calibration from the record's kept pairs with
+  reliability bins, the equal-width bins over [0, 1] that hold at least one pair, each giving the
+  mean stated confidence and the observed rate. Aggregate groups carry the same `bins`. A seat has
+  few trials, so read its intervals as wide; they are not gated on a minimum sample.
 
 ## Leaderboard
 

@@ -9,6 +9,38 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 
+class CalibrationBinOut(BaseModel):
+    lo: float
+    hi: float
+    n: int
+    mean_p: float
+    mean_y: float
+
+
+class SeatRateOut(BaseModel):
+    k: float
+    n: float
+    rate: float | None
+    lo: float | None  # Wilson 95% interval
+    hi: float | None
+    higher_is_better: bool | None
+
+
+class SeatCalibrationOut(BaseModel):
+    n: int
+    brier: float | None
+    log_loss: float | None
+    overconfidence: float | None
+    ece: float | None
+    auroc: float | None
+    bins: list[CalibrationBinOut]
+
+
+class SeatStatsOut(BaseModel):
+    rates: dict[str, SeatRateOut]
+    calibration: SeatCalibrationOut
+
+
 class SeatRecordOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -31,6 +63,7 @@ class SeatRecordOut(BaseModel):
     counts: dict[str, float]
     scores: dict[str, float | None]
     context: dict[str, Any]
+    stats: SeatStatsOut | None = None  # computed on read from counts and calibration pairs, never stored
 
 
 class PairOutcomeOut(BaseModel):
@@ -98,6 +131,7 @@ class CalibrationOut(BaseModel):
     ace: float | None
     auroc: float | None
     sufficient: bool
+    bins: list[CalibrationBinOut] = []
 
 
 class GroupOut(BaseModel):

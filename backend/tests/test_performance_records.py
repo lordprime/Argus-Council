@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import func, select
 
 from argus.db.models import AgentPerformance, PerformanceOutcome, Run, RunEvent, User
-from argus.evaluation import METRICS_VERSION
+from argus.evaluation import METRICS_VERSION, aggregate
 from argus.evaluation.extract import COUNT_KEYS, RunFacts, extract, scores_of, seats_from_snapshot
 from argus.evaluation.recorder import extract_run, record_run
 from tests.conftest import register_and_login
@@ -591,6 +591,75 @@ async def test_a_live_run_without_events_has_no_records(client, auth, app):
     assert all(r["tokens_in"] == 0 for r in body["records"])
 
 
+def check_seat_stats(record):
+    st = record["stats"]
+    assert set(st["rates"]) == set(aggregate.RATES)
+    for name, rate in st["rates"].items():
+        assert rate["higher_is_better"] == aggregate._direction(aggregate.RATES[name].better)
+        if rate["n"] == 0:
+            assert rate["rate"] is rate["lo"] is rate["hi"] is None
+        else:
+            assert 0 <= rate["lo"] <= rate["rate"] <= rate["hi"] <= 1
+    assert set(st["calibration"]) == {"n", "brier", "log_loss", "overconfidence", "ece", "auroc", "bins"}
+
+
+async def test_live_records_carry_seat_stats(client, auth, app):
+    owner = await owner_of(app)
+    run_id = await insert_run(app, owner, status="running")
+    await insert_events(app, run_id, scripted_events())
+    body = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert body["provisional"] is True and body["records"]
+    for rec in body["records"]:
+        check_seat_stats(rec)
+    assert await table_sizes(app) == (0, 0)
+
+
+async def test_a_finished_run_returns_seat_stats_computed_from_stored_counts(client, auth, app):
+    owner = await owner_of(app)
+    seats = [
+        ("ra", "researcher", "alpha", "a-1", counts(tasks=11, tasks_ok=9, _pairs=[[0.9, 1], [0.8, 0]])),
+        ("cb", "critic", "beta", "b-1", counts(tasks=0)),
+    ]
+    run_id = await insert_records(app, owner, run_at=datetime.now(UTC), seats=seats)
+    body = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert body["provisional"] is False
+    by = {r["member_id"]: r for r in body["records"]}
+    for rec in by.values():
+        check_seat_stats(rec)
+    task = by["ra"]["stats"]["rates"]["task_success_rate"]
+    assert (task["k"], task["n"]) == (9, 11) and task["lo"] == pytest.approx(0.5230, abs=1e-3)
+    assert by["ra"]["stats"]["calibration"]["n"] == 2 and len(by["ra"]["stats"]["calibration"]["bins"]) == 2
+    assert by["cb"]["stats"]["rates"]["task_success_rate"]["rate"] is None
+    assert by["cb"]["stats"]["calibration"]["bins"] == []
+
+
+def test_seat_stats_survives_zero_missing_negative_and_junk_counts():
+    empty = aggregate.seat_stats({}, None)
+    assert set(empty["rates"]) == set(aggregate.RATES)
+    for name, r in empty["rates"].items():  # blame_rate counts the record itself as one trial
+        assert (r["n"], r["rate"]) == ((1, 0.0) if name == "blame_rate" else (0, None))
+    assert empty["calibration"]["n"] == 0 and empty["calibration"]["brier"] is None
+    assert empty["calibration"]["bins"] == []
+    known = aggregate.seat_stats({"tasks": 11, "tasks_ok": 9}, [])["rates"]["task_success_rate"]
+    assert (known["k"], known["n"]) == (9, 11)
+    assert known["lo"] == pytest.approx(0.5230, abs=1e-3) and known["hi"] == pytest.approx(0.9487, abs=1e-3)
+    absurd = aggregate.seat_stats(
+        {
+            "tasks": -5,
+            "tasks_ok": -2,
+            "tool_calls": 3,
+            "tool_ok": 50,
+            "claims": "x",
+            "thoughts": float("nan"),
+        },
+        [[0.5, 1], [2, 1], [0.5, 7], "bad", [0.5], None],
+    )
+    assert absurd["rates"]["task_success_rate"]["n"] == 0
+    tool = absurd["rates"]["tool_success_rate"]  # k above n is capped, so the interval stays in [0, 1]
+    assert (tool["k"], tool["n"], tool["rate"]) == (3, 3, 1.0) and 0 <= tool["lo"] <= tool["hi"] <= 1
+    assert absurd["calibration"]["n"] == 1
+
+
 async def test_a_finished_run_returns_stored_records_not_provisional(client, auth, app):
     owner = await owner_of(app)
     run_id = await insert_run(app, owner, status="completed")
@@ -728,6 +797,8 @@ async def test_aggregates_add_exactly_with_intervals(client, auth, app):
     assert groups["critic"]["ratios"]["latency_ms_per_thought"]["value"] == pytest.approx(50)
     calib = groups["researcher"]["calibration"]
     assert calib["pairs_kept"] == 36 and calib["sufficient"] and calib["ece"] is not None
+    assert [(b["lo"], b["n"]) for b in calib["bins"]] == [(0.7, 12), (0.8, 12), (0.9, 12)]
+    assert calib["bins"][0]["mean_y"] == 1.0 and groups["critic"]["calibration"]["bins"] == []
     assert groups["researcher"]["runs"] == 12 and groups["researcher"]["counts"]["tasks"] == 36
     assert "task_success_rate" in body["metrics"]["rates"]
 

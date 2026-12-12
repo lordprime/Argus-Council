@@ -25,6 +25,7 @@ from argus.evaluation.schemas import (
     RecomputeOut,
     RegressionsOut,
     RunPerformanceOut,
+    SeatStatsOut,
 )
 from argus.runtime.events import TERMINAL_STATUSES
 
@@ -70,7 +71,7 @@ async def run_performance(run_id: uuid.UUID, principal: CurrentPrincipal, db: Db
                 .order_by(PerformanceOutcome.id)
             )
         ).all()
-    return RunPerformanceOut.model_validate(
+    out = RunPerformanceOut.model_validate(
         {
             "run_id": run_id,
             "metrics_version": METRICS_VERSION,
@@ -80,6 +81,11 @@ async def run_performance(run_id: uuid.UUID, principal: CurrentPrincipal, db: Db
         },
         from_attributes=True,
     )
+    for rec in out.records:
+        rec.stats = SeatStatsOut.model_validate(
+            aggregate.seat_stats(rec.counts, (rec.context or {}).get("calibration_pairs"))
+        )
+    return out
 
 
 @router.post("/runs/{run_id}/recompute", response_model=RecomputeOut)

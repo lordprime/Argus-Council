@@ -219,20 +219,39 @@ def log_loss(pairs: Sequence[tuple[float, int]], eps: float = 0.01) -> float | N
     return total / len(pairs)
 
 
+def reliability_bins(pairs: Iterable[Sequence[float]], bins: int = 10) -> list[dict[str, float]]:
+    """Equal-width bins over [0, 1] that hold at least one ``(p, y)`` pair, for a reliability diagram:
+    ``{"lo", "hi", "n", "mean_p", "mean_y"}``. A ``p`` of 1 falls in the last bin; pairs whose ``p``
+    is not a number in [0, 1] (or whose ``y`` is not a number) are ignored."""
+    groups: dict[int, list[tuple[float, float]]] = defaultdict(list)
+    for pair in pairs:
+        try:
+            p, y = float(pair[0]), float(pair[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if 0.0 <= p <= 1.0 and math.isfinite(y):
+            groups[min(int(p * bins), bins - 1)].append((p, y))
+    return [
+        {
+            "lo": b / bins,
+            "hi": (b + 1) / bins,
+            "n": len(g),
+            "mean_p": sum(p for p, _ in g) / len(g),
+            "mean_y": sum(y for _, y in g) / len(g),
+        }
+        for b, g in sorted(groups.items())
+    ]
+
+
 def ece(pairs: Sequence[tuple[float, int]], bins: int = 10) -> float | None:
     """Expected calibration error with equal-width bins, ``sum_b (n_b / N) |mean(y_b) - mean(p_b)|``
     (C. Guo, G. Pleiss, Y. Sun and K. Q. Weinberger, "On Calibration of Modern Neural Networks", 2017,
     arXiv:1706.04599). The last bin is closed at 1; empty bins are skipped."""
-    if not pairs:
+    occupied = reliability_bins(pairs, bins)
+    n = sum(b["n"] for b in occupied)
+    if not n:
         return None
-    groups: dict[int, list[tuple[float, int]]] = defaultdict(list)
-    for p, y in pairs:
-        groups[min(int(p * bins), bins - 1)].append((p, y))
-    n = len(pairs)
-    return sum(
-        len(g) / n * abs(sum(y for _, y in g) / len(g) - sum(p for p, _ in g) / len(g))
-        for g in groups.values()
-    )
+    return sum(b["n"] / n * abs(b["mean_y"] - b["mean_p"]) for b in occupied)
 
 
 def ace(pairs: Sequence[tuple[float, int]], max_bins: int = 10) -> float | None:
