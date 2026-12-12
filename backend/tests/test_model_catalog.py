@@ -283,6 +283,21 @@ async def test_slow_list_times_out_into_the_fallback(sm, owner, monkeypatch):
     assert {c.available for c in got} == {"unknown"} and "my-default" in {c.model for c in got}
 
 
+async def test_slow_lists_are_read_together_not_one_after_another(sm, owner, monkeypatch):
+    import time
+
+    async with sm() as s:
+        s.add(ProviderConfig(owner_id=owner, name="ob", kind="openai", default_model="b-default"))
+        await s.commit()
+    monkeypatch.setattr(catalog, "LIST_TIMEOUT_S", 0.3)
+    llm = FakeLLM({"oa": FakeProvider(["x"], delay=5.0), "ob": FakeProvider(["y"], delay=5.0)})
+    started = time.monotonic()
+    got = await _candidates(sm, llm, owner)
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.55  # two timeouts in a row would take 0.6s or more
+    assert {c.provider for c in got} >= {"oa", "ob"} and {c.available for c in got} == {"unknown"}
+
+
 async def test_missing_provider_is_a_fallback_not_an_error(sm, owner):
     got = await _candidates(sm, FakeLLM({}), owner)
     assert {c.available for c in got} == {"unknown"}

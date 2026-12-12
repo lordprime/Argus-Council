@@ -7,7 +7,16 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from argus.core.security import WRITE_SCOPES
 
@@ -547,3 +556,27 @@ class WebhookPatch(BaseModel):
     events: list[str] | None = Field(default=None, min_length=1, max_length=20)
     description: str | None = Field(default=None, max_length=200)
     enabled: bool | None = None
+
+
+# ---------------------------------------------------------------- models
+Strategy = Literal["quality", "balanced", "economy"]
+
+
+class ModelPreferenceIn(BaseModel):
+    provider: str = Field(min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=200)
+    excluded: StrictBool
+    pinned_roles: list[str] = Field(max_length=32)
+
+    @field_validator("pinned_roles")
+    @classmethod
+    def _known_roles(cls, v: list[str]) -> list[str]:
+        from argus.services.autocouncil import ROLE_NEEDS
+
+        if unknown := sorted(set(v) - set(ROLE_NEEDS)):
+            raise ValueError(f"Unknown roles: {', '.join(unknown)}")
+        return v
+
+
+class ReplaceModelIn(BaseModel):
+    strategy: Strategy = "balanced"

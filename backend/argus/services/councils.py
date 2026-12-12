@@ -120,7 +120,8 @@ async def add_member(db: AsyncSession, council: Council, data: MemberIn) -> Coun
     return member
 
 
-def _find_member(council: Council, member_id: uuid.UUID) -> CouncilMember:
+def find_member(council: Council, member_id: uuid.UUID) -> CouncilMember:
+    """The seat with ``member_id`` on a loaded council; raises NotFound when it is not one of its seats."""
     for m in council.members:
         if m.id == member_id:
             return m
@@ -128,7 +129,7 @@ def _find_member(council: Council, member_id: uuid.UUID) -> CouncilMember:
 
 
 async def update_member(db: AsyncSession, council: Council, member_id: uuid.UUID, patch: MemberPatch):
-    member = _find_member(council, member_id)
+    member = find_member(council, member_id)
     values = patch.model_dump(exclude_unset=True)
     new_pos = values.pop("position", None)
     for k, v in values.items():
@@ -143,7 +144,7 @@ async def update_member(db: AsyncSession, council: Council, member_id: uuid.UUID
 
 
 async def remove_member(db: AsyncSession, council: Council, member_id: uuid.UUID) -> None:
-    member = _find_member(council, member_id)
+    member = find_member(council, member_id)
     if len(council.members) <= council.min_size:
         raise GuardrailViolation(f"Council is at min_size={council.min_size}")
     council.members.remove(member)

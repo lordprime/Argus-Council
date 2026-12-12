@@ -18,6 +18,7 @@ composer's preview (``POST /runs/plan``):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -341,11 +342,13 @@ async def candidates(
             .order_by(ProviderConfig.name)
         )
     ).scalars()
-    for cfg in configs:
+    configs = list(configs)
+    # Each list has its own timeout; reading them together keeps one dead provider from stacking delays.
+    lists = await asyncio.gather(*(live_models(llm, owner_id, cfg.name, db=db) for cfg in configs))
+    for cfg, listed in zip(configs, lists, strict=True):
         spec = KINDS.get(cfg.kind)
         hosted = bool(spec and spec.self_hosted)
         kinds[cfg.name] = cfg.kind
-        listed = await live_models(llm, owner_id, cfg.name, db=db)
         if listed is None:
             for model in [cfg.default_model or "", *(spec.suggested_models if spec else ())]:
                 add(cfg.name, model, "api_key", hosted)
@@ -373,6 +376,19 @@ async def candidates(
         spec = KINDS.get(preferred.provider)
         add(preferred.provider, preferred.model, "api_key", bool(spec and spec.self_hosted))
     return out
+
+
+def pinned_choice(role: str, options: list[Fit]) -> Fit | None:
+    """The fit the owner pinned for ``role``, or None to rank normally.
+
+    ``options`` are the usable fits for the role (excluded models already left out). Pins only apply
+    to roles the auto council knows; with two pins the more competent one wins, whatever its price.
+    A pinned model that is not among the options simply does not take part.
+    """
+    if role not in ROLE_NEEDS:
+        return None
+    pins = [f for f in options if role in f.candidate.pinned_roles]
+    return max(pins, key=lambda f: f.competence) if pins else None
 
 
 def pick_model(
@@ -417,10 +433,8 @@ def assign_models(
     fits: dict[int, list[Fit]] = {}
     for i, seat in enumerate(seats):
         options = ranked(seat.role, pool, used, strategy=strategy, budget_usd=budget_usd)
-        pinned = [f for f in options if seat.role in ROLE_NEEDS and seat.role in f.candidate.pinned_roles]
-        if pinned:
-            # The owner pinned a model to this role: the most competent pin leads, whatever its price.
-            lead = max(pinned, key=lambda f: f.competence)
+        lead = pinned_choice(seat.role, options)
+        if lead is not None:
             options = [lead, *(f for f in options if f is not lead)]
             notes.append(f"{seat.name}: pinned to {lead.candidate.model}")
         if not options:
