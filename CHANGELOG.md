@@ -44,6 +44,15 @@ Migrations 0025 to 0028 apply on start.
   refreshes every few seconds with provisional scores (`GET /performance/runs/{id}` computes them from
   the events so far and stores nothing, marked `provisional: true`); a finished run shows its stored
   records, and one with none offers to compute them.
+- **Performance results you can publish.** Every seat's rates carry Wilson 95% intervals and its
+  calibration (Brier, log loss, ECE, AUROC, overconfidence, reliability bins), computed on read for
+  finished and live runs. The run's Performance tab adds a forest plot per metric, token, cost,
+  latency and tool-outcome charts, cost against quality, a reliability diagram per seat, a challenge
+  heatmap, an all-metrics view, a small-sample warning, and CSV and JSON export. A new
+  **Insights → Performance** page shows results across runs: rates by role, model, provider, council
+  or mode with Wilson intervals and shrunk values, clustered means, calibration, the Bradley-Terry
+  leaderboard with bootstrap intervals, and regressions with Holm-adjusted p-values, each exportable,
+  with a methods note naming every formula.
 - **Agent scratchpad (short-term memory).** `scratchpad_write` and `scratchpad_read` give each member
   private working notes for one run, shown in every turn so they survive condensing. Old notes fold
   into one-line headlines when the scratchpad is full (guardrails `memory.scratchpad_entries`,
