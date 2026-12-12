@@ -7,6 +7,7 @@ cover the view and the routes, not how candidates are built.
 from __future__ import annotations
 
 import dataclasses
+import uuid
 from datetime import UTC, datetime
 
 import pytest
@@ -34,7 +35,11 @@ def catalog(monkeypatch):
     """Patch the pool and the live lists; tests change ``state`` to steer them."""
     state = {"pool": list(POOL), "live": {"openai": ["gpt-6.2-sol", "gpt-6-luna", "tts-1"]}}
 
-    async def fake_candidates(db, llm, owner_id, preferred=None, *, feed=None, include_excluded=False):
+    async def fake_candidates(
+        db, llm, owner_id, preferred=None, *, feed=None, include_excluded=False, lists=None
+    ):
+        if lists is not None:  # the real candidates() hands back the lists it read
+            lists.update({c.provider: state["live"].get(c.provider) for c in state["pool"]})
         prefs = {
             (p.provider, p.model): p
             for p in await db.scalars(select(ModelPreference).where(ModelPreference.owner_id == owner_id))
@@ -217,6 +222,64 @@ async def test_unknown_model_is_404(client, auth, catalog):
     assert (await put_pref(client, auth, provider="nope")).status_code == 404
 
 
+async def test_a_pin_on_a_retired_model_shows_as_unavailable_and_is_never_picked(client, auth, catalog):
+    await put_pref(client, auth, model="gpt-6-luna", pinned_roles=["chair"])
+    catalog["pool"] = [POOL[0]]
+    catalog["live"] = {"openai": ["gpt-6.2-sol"]}
+    body = (await client.get(f"{API}/models", headers=auth)).json()
+    gone = next(m for m in body["models"] if m["model"] == "gpt-6-luna")
+    assert gone["available"] == "no" and gone["pinned_roles"] == ["chair"]
+    assert body["picks"]["chair"]["balanced"] == {
+        "provider": "openai",
+        "model": "gpt-6.2-sol",
+        "seat_usd": body["picks"]["chair"]["balanced"]["seat_usd"],
+        "pinned": False,
+    }
+
+
+async def test_an_excluded_retired_model_shows_as_unavailable(client, auth, catalog):
+    await put_pref(client, auth, model="gpt-6-luna", excluded=True)
+    catalog["pool"], catalog["live"] = [POOL[0]], {"openai": ["gpt-6.2-sol"]}
+    body = (await client.get(f"{API}/models", headers=auth)).json()
+    gone = next(m for m in body["models"] if m["model"] == "gpt-6-luna")
+    assert (gone["available"], gone["excluded"]) == ("no", True)
+
+
+async def test_an_unreadable_list_does_not_invent_unavailable_models(client, auth, catalog):
+    await put_pref(client, auth, model="gpt-6-luna", excluded=True)
+    catalog["pool"], catalog["live"] = [POOL[0]], {}
+    body = (await client.get(f"{API}/models", headers=auth)).json()
+    assert [m["model"] for m in body["models"]] == ["gpt-6.2-sol"]
+
+
+async def test_a_retired_models_preference_can_be_cleared(client, auth, app, catalog):
+    await put_pref(client, auth, model="gpt-6-luna", excluded=True)
+    catalog["pool"], catalog["live"] = [POOL[0]], {"openai": ["gpt-6.2-sol"]}
+    r = await put_pref(client, auth, model="gpt-6-luna")
+    assert r.status_code == 200 and r.json()["available"] == "no" and r.json()["excluded"] is False
+    async with app.state.db.sessionmaker() as s:
+        assert (await s.scalars(select(ModelPreference))).all() == []
+    # With nothing stored there is nothing to clear, and setting a choice needs a real model.
+    assert (await put_pref(client, auth, model="gpt-6-luna")).status_code == 404
+    assert (await put_pref(client, auth, model="gpt-6-luna", excluded=True)).status_code == 404
+
+
+async def test_a_second_request_creating_the_same_row_first_is_updated_not_a_500(client, auth, app, catalog):
+    me = (await client.get(f"{API}/auth/me", headers=auth)).json()["id"]
+    async with app.state.db.sessionmaker() as s:
+        view = await models_view.ModelsView(s, app.state.llm, uuid.UUID(me)).load()
+        rival = ModelPreference(owner_id=uuid.UUID(me), provider="openai", model="gpt-6-luna")
+        async with app.state.db.sessionmaker() as other:  # the rival request commits while ours is open
+            other.add(rival)
+            await other.commit()
+        entry = await view.set_preference("openai", "gpt-6-luna", True, ["chair"], "balanced")
+        await s.commit()
+    assert entry["excluded"] is True
+    async with app.state.db.sessionmaker() as s:
+        (row,) = (await s.scalars(select(ModelPreference))).all()
+    assert row.excluded and row.pinned_roles == ["chair"]
+
+
 async def test_preferences_are_per_owner(client, auth, catalog):
     await put_pref(client, auth, model="gpt-6.2-sol", excluded=True)
     other = await register_and_login(client, "second@example.com")
@@ -296,11 +359,12 @@ async def test_unreadable_list_flags_nothing(client, auth, catalog):
     assert (await client.get(f"{API}/models", headers=auth)).json()["retired_in_councils"] == []
 
 
-async def test_an_empty_readable_list_flags_everything(client, auth, catalog):
-    catalog["live"] = {"openai": []}
-    await make_council(client, auth, model="gpt-6-luna")
-    retired = (await client.get(f"{API}/models", headers=auth)).json()["retired_in_councils"]
-    assert [r["model"] for r in retired] == ["gpt-6-luna"]
+async def test_retired_accepts_dated_aliases_and_latest_tags(client, auth, catalog):
+    catalog["live"] = {"openai": ["gpt-6.2-sol-2026-09-01", "llama3:latest", "gpt-6-luna"]}
+    await make_council(client, auth, model="gpt-6.2-sol", name="a")
+    await make_council(client, auth, model="llama3", name="b")
+    await make_council(client, auth, model="gpt-6-luna-2026-01-01", name="c")
+    assert (await client.get(f"{API}/models", headers=auth)).json()["retired_in_councils"] == []
 
 
 async def test_retired_ignores_other_owners_councils(client, auth, catalog):
@@ -368,6 +432,15 @@ async def test_replace_unknown_member_or_council_is_404(client, auth, catalog):
     assert (await client.post(replace_url(ghost), json={}, headers=auth)).status_code == 404
     bad = f"{API}/councils/not-a-uuid/members/x/replace-model"
     assert (await client.post(bad, json={}, headers=auth)).status_code == 422
+
+
+async def test_replace_refuses_a_model_id_a_seat_cannot_hold(client, auth, catalog):
+    council = await make_council(client, auth)
+    catalog["pool"] = [cand("openai", "m" * 130)]
+    r = await client.post(replace_url(council), json={"strategy": "balanced"}, headers=auth)
+    assert r.status_code == 422, r.text
+    saved = (await client.get(f"{API}/councils/{council['id']}", headers=auth)).json()
+    assert saved["members"][0]["model"] == "gpt-5"
 
 
 async def test_replace_needs_the_councils_scope(client, auth, catalog):

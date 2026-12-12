@@ -10,11 +10,14 @@ from dataclasses import asdict
 from typing import Any, get_args
 
 from fastapi import Request
+from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from argus.core.errors import Conflict, NotFound
+from argus.api.schemas import MemberPatch
+from argus.core.errors import Conflict, GuardrailViolation, NotFound
 from argus.db.models import Council, ModelPreference
 from argus.providers.profiles import profile_for
 from argus.services.autocouncil import (
@@ -24,13 +27,14 @@ from argus.services.autocouncil import (
     Strategy,
     candidates,
     fit,
+    model_tier,
     pinned_choice,
     ranked,
 )
-from argus.services.councils import find_member
+from argus.services.councils import find_member, update_member
 from argus.services.llm import LLMRouter
 from argus.services.model_catalog import live_models
-from argus.services.price_feed import PriceFeed
+from argus.services.price_feed import PriceFeed, id_variants
 
 DIMENSIONS = ("reasoning", "coding", "writing", "speed")
 
@@ -58,10 +62,45 @@ class ModelsView:
         return await view.load()
 
     async def load(self) -> ModelsView:
-        self.pool = await candidates(self.db, self.llm, self.owner_id, feed=self.feed, include_excluded=True)
+        self.pool = await candidates(
+            self.db, self.llm, self.owner_id, feed=self.feed, include_excluded=True, lists=self._lists
+        )
         rows = await self.db.scalars(select(ModelPreference).where(ModelPreference.owner_id == self.owner_id))
         self.prefs = {(p.provider, p.model): p for p in rows}
+        self.pool += self._orphans()
         return self
+
+    def _api_providers(self) -> set[str]:
+        """The providers whose model lists say what is on offer; CLI lists are only suggestions."""
+        return {c.provider for c in self.pool if c.auth == "api_key"}
+
+    def _orphan(self, provider: str, model: str) -> Candidate:
+        """A model the owner has a preference for that its provider no longer offers."""
+        sibling = next((c for c in self.pool if c.provider == provider), None)
+        pref = self.prefs.get((provider, model))
+        return Candidate(
+            provider,
+            model,
+            model_tier(model),
+            "api_key",
+            self_hosted=bool(sibling and sibling.self_hosted),
+            kind=sibling.kind if sibling else "",
+            available="no",
+            pinned_roles=tuple(r for r in (pref.pinned_roles if pref else []) if r in ROLE_NEEDS),
+        )
+
+    def _orphans(self) -> list[Candidate]:
+        """Saved preferences for models missing from a list that was read, so they can still be cleared."""
+        known = {(c.provider, c.model) for c in self.pool}
+        readable = self._api_providers()
+        return [
+            self._orphan(provider, model)
+            for provider, model in self.prefs
+            if (provider, model) not in known
+            and provider in readable
+            and self._lists.get(provider) is not None
+            and model not in self._lists[provider]
+        ]
 
     def _excluded(self, c: Candidate) -> bool:
         pref = self.prefs.get((c.provider, c.model))
@@ -70,7 +109,9 @@ class ModelsView:
     # ------------------------------------------------------------------ picks
     def pick(self, role: str, strategy: Strategy) -> tuple[Fit, bool] | None:
         """The best usable model for ``role`` and whether a pin chose it, or None for an empty pool."""
-        options = ranked(role, [c for c in self.pool if not self._excluded(c)], strategy=strategy)
+        options = ranked(
+            role, [c for c in self.pool if c.available != "no" and not self._excluded(c)], strategy=strategy
+        )
         pinned = pinned_choice(role, options)
         if pinned is not None:
             return pinned, True
@@ -113,6 +154,7 @@ class ModelsView:
         }
 
     async def _live(self, provider: str) -> list[str] | None:
+        """A provider's list: the one the pool was built from, else read now."""
         if provider not in self._lists:
             self._lists[provider] = await live_models(self.llm, self.owner_id, provider, db=self.db)
         return self._lists[provider]
@@ -128,18 +170,27 @@ class ModelsView:
         return out
 
     async def retired(self) -> list[dict[str, str]]:
-        """Seats whose model is missing from a provider list that was read; unreadable lists flag nothing."""
+        """Seats on an API-key provider whose model is missing from a list that was read.
+
+        Unreadable lists flag nothing, and neither do CLI seats (their lists are only suggestions). A
+        seat's model counts as listed when its normalised or undated form is (an alias, a dated
+        release, or Ollama's ``x`` for ``x:latest``).
+        """
         councils = await self.db.scalars(
             select(Council)
             .where(Council.owner_id == self.owner_id)
             .options(selectinload(Council.members))
             .order_by(Council.name)
         )
+        providers = self._api_providers()
         out: list[dict[str, str]] = []
         for council in councils:
             for m in sorted(council.members, key=lambda m: m.position):
-                listed = await self._live(m.provider)
-                if listed is not None and m.model not in listed:
+                listed = await self._live(m.provider) if m.provider in providers else None
+                if listed is None:
+                    continue
+                forms = {form for name in listed for form in id_variants(name)}
+                if not forms.intersection(id_variants(m.model)):
                     out.append(
                         {
                             "council_id": str(council.id),
@@ -170,26 +221,54 @@ class ModelsView:
     async def set_preference(
         self, provider: str, model: str, excluded: bool, pinned_roles: list[str], strategy: Strategy
     ) -> dict[str, Any]:
-        """Store the owner's choice for a model and return its entry; no choice at all deletes the row."""
+        """Store the owner's choice for a model and return its entry; no choice at all deletes the row.
+
+        A model that is not in the pool can still have its row cleared (it may have been retired).
+        """
         target = next((c for c in self.pool if (c.provider, c.model) == (provider, model)), None)
-        if target is None:
-            raise NotFound("No such model on your providers")
         roles = list(dict.fromkeys(pinned_roles))
+        clearing = not excluded and not roles
         pref = self.prefs.get((provider, model))
-        if not excluded and not roles:
+        if target is None:
+            if not (clearing and pref is not None):
+                raise NotFound("No such model on your providers")
+            target = self._orphan(provider, model)
+        if clearing:
             if pref is not None:
                 await self.db.delete(pref)
                 del self.prefs[(provider, model)]
         else:
-            if pref is None:
-                pref = ModelPreference(owner_id=self.owner_id, provider=provider, model=model)
-                self.db.add(pref)
-                self.prefs[(provider, model)] = pref
-            pref.excluded, pref.pinned_roles = excluded, roles
+            await self._save(provider, model, excluded, roles)
         await self.db.flush()
         target = dataclasses.replace(target, pinned_roles=tuple(r for r in roles if r in ROLE_NEEDS))
         self.pool = [target if (c.provider, c.model) == (provider, model) else c for c in self.pool]
         return self.entry(target, strategy)
+
+    async def _save(self, provider: str, model: str, excluded: bool, roles: list[str]) -> None:
+        """Create or update the row. If another request created it first, update theirs."""
+        pref = self.prefs.get((provider, model))
+        if pref is None:
+            pref = ModelPreference(
+                owner_id=self.owner_id, provider=provider, model=model, excluded=excluded, pinned_roles=roles
+            )
+            try:
+                async with self.db.begin_nested():
+                    self.db.add(pref)
+                    await self.db.flush()
+                self.prefs[(provider, model)] = pref
+                return
+            except IntegrityError:
+                pref = await self.db.scalar(
+                    select(ModelPreference).where(
+                        ModelPreference.owner_id == self.owner_id,
+                        ModelPreference.provider == provider,
+                        ModelPreference.model == model,
+                    )
+                )
+                if pref is None:
+                    raise Conflict("The preference changed while saving; try again") from None
+                self.prefs[(provider, model)] = pref
+        pref.excluded, pref.pinned_roles = excluded, roles
 
     # ------------------------------------------------------------------ replacing a retired model
     async def replace_member_model(self, council: Council, member_id: uuid.UUID, strategy: Strategy):
@@ -198,6 +277,8 @@ class ModelsView:
         chosen = self.pick(member.role, strategy)
         if chosen is None:
             raise Conflict("No model is available to replace it with")
-        member.provider, member.model = chosen[0].candidate.provider, chosen[0].candidate.model
-        await self.db.flush()
-        return member
+        try:  # the same checks as editing the seat by hand (a name too long for the column is refused)
+            patch = MemberPatch(provider=chosen[0].candidate.provider, model=chosen[0].candidate.model)
+        except ValidationError as exc:
+            raise GuardrailViolation("The chosen model's id cannot be saved on a seat") from exc
+        return await update_member(self.db, council, member_id, patch)
