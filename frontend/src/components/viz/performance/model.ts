@@ -1,6 +1,9 @@
 // Pure shaping for the Performance tab: seat table cells and the challenge outcomes grid.
 
-import { fmtNum, fmtUsd } from "@/features/insights/logic";
+import type { BarDatum, Column as StackColumn, ColumnKey } from "@/components/insights/charts";
+import type { ForestRow } from "@/components/insights/statsCharts";
+import { finite, fmtNum, fmtUsd } from "@/features/insights/logic";
+import { intervalText, SMALL_N } from "@/features/performance/logic";
 import type { PairOutcome, SeatRecord } from "@/features/performance/queries";
 
 export type CellTone = "success" | "warning" | "danger" | "neutral";
@@ -54,7 +57,9 @@ function rateCell(r: SeatRecord, c: RateColumn): Cell {
   const d = c.den.map((k) => num(r.counts?.[k]));
   const text = `${Math.round(v * 100)}%`;
   const withCounts = n != null && d.every((x) => x != null) ? `${text} (${n}/${d.reduce<number>((s, x) => s + (x ?? 0), 0)})` : text;
-  return { text: withCounts, tone: toneOf(v, c.better, 0.8, 0.5) };
+  const s = r.stats?.rates?.[c.key];
+  const ci = intervalText(s?.lo, s?.hi);
+  return { text: ci ? `${withCounts} ${ci}` : withCounts, tone: toneOf(v, c.better, 0.8, 0.5) };
 }
 
 /** How one seat reads in one column; anything missing, negative or not a number is "—". */
@@ -104,3 +109,82 @@ export function buildOutcomeGrid(records: SeatRecord[], outcomes: PairOutcome[])
   const ordered = [...records.map((r) => r.member_id).filter((id) => seen.has(id)), ...[...seen].filter((id) => !names.has(id))];
   return { members: ordered.map((id) => ({ id, name: names.get(id) ?? id })), cells };
 }
+
+// ---------------------------------------------------------------- Stats, charts and extra counts
+export const seatName = (r: SeatRecord) => r.member_name || r.role || r.member_id;
+const count = (r: SeatRecord, k: string) => (finite(r.counts?.[k]) && r.counts[k] >= 0 ? r.counts[k] : 0);
+
+/** Trials behind a shown rate: the stats' n when sent, else the denominators of its table column. */
+function trialsOf(r: SeatRecord, c: RateColumn): number | null {
+  const n = r.stats?.rates?.[c.key]?.n;
+  if (finite(n)) return n;
+  const d = c.den.map((k) => num(r.counts?.[k]));
+  return d.every((x) => x != null) ? d.reduce<number>((s, x) => s + (x ?? 0), 0) : null;
+}
+
+/** True when any rate shown in the table rests on fewer than SMALL_N trials (a rate with no trials is not shown). */
+export function hasSmallSample(records: SeatRecord[]): boolean {
+  return records.some((r) => COLUMNS.some((c) => {
+    if (c.kind !== "rate" || cellFor(r, c).text === "—") return false;
+    const n = trialsOf(r, c);
+    return n != null && n > 0 && n < SMALL_N;
+  }));
+}
+
+/** Rates the backend sent intervals for, across all seats. */
+export const statRateNames = (records: SeatRecord[]) => records.flatMap((r) => Object.keys(r.stats?.rates ?? {}));
+
+export function forestRows(records: SeatRecord[], metric: string): ForestRow[] {
+  return records.map((r) => {
+    const s = r.stats?.rates?.[metric];
+    const small = !finite(s?.n) || s.n < SMALL_N;
+    return { label: seatName(r), value: s?.rate ?? null, lo: s?.lo ?? null, hi: s?.hi ?? null, n: s?.n, muted: small, note: small ? "small sample" : undefined };
+  });
+}
+
+export const TOKEN_KEYS: ColumnKey[] = [
+  { key: "in", label: "In", tone: "accent" }, { key: "out", label: "Out", tone: "neutral" }, { key: "reasoning", label: "Reasoning", tone: "info" },
+];
+
+export const tokenColumns = (records: SeatRecord[]): StackColumn[] => records.map((r) => ({
+  label: seatName(r),
+  values: { in: finite(r.tokens_in) ? Math.max(0, r.tokens_in) : 0, out: finite(r.tokens_out) ? Math.max(0, r.tokens_out) : 0, reasoning: count(r, "reasoning_tokens") },
+}));
+
+export const TOOL_KEYS: ColumnKey[] = [
+  { key: "tool_ok", label: "Ok", tone: "success" }, { key: "tool_err_timeout", label: "Timeout", tone: "warning" },
+  { key: "tool_err_network", label: "Network", tone: "info" }, { key: "tool_err_bad_arguments", label: "Bad arguments", tone: "danger" },
+  { key: "tool_err_not_found", label: "Not found", tone: "accent" }, { key: "tool_err_blocked", label: "Blocked", tone: "neutral" },
+  { key: "tool_err_other", label: "Other", tone: "neutral" },
+];
+
+export const toolColumns = (records: SeatRecord[]): StackColumn[] =>
+  records.map((r) => ({ label: seatName(r), values: Object.fromEntries(TOOL_KEYS.map((k) => [k.key, count(r, k.key)])) }));
+
+export const costBars = (records: SeatRecord[]): BarDatum[] =>
+  records.filter((r) => finite(r.cost_usd) && r.cost_usd >= 0).map((r) => ({ label: seatName(r), value: r.cost_usd, display: fmtUsd(r.cost_usd) }));
+
+export const latencyBars = (records: SeatRecord[]): BarDatum[] => records.flatMap((r) => {
+  const v = r.scores?.latency_ms_per_thought;
+  return finite(v) && v >= 0 ? [{ label: seatName(r), value: v, display: `${Math.round(v)} ms` }] : [];
+});
+
+/** Quality for the cost scatter: claims upheld when any seat has it, else tasks finished. */
+export function qualityPoints(records: SeatRecord[]) {
+  for (const metric of ["claim_upheld_rate", "task_success_rate"]) {
+    const points = records.flatMap((r) => {
+      const y = r.stats?.rates?.[metric]?.rate ?? r.scores?.[metric];
+      return finite(y) && finite(r.cost_usd) && r.cost_usd >= 0 ? [{ label: seatName(r), x: r.cost_usd, y }] : [];
+    });
+    if (points.length) return { metric, points };
+  }
+  return { metric: "claim_upheld_rate", points: [] };
+}
+
+/** Counts beyond the table, shown under "All metrics". */
+export const EXTRA_COUNTS: { key: string; label: string }[] = [
+  { key: "thoughts", label: "Thoughts" }, { key: "finish_length", label: "Cut off at the token limit" },
+  { key: "provider_errors", label: "Provider errors" }, { key: "guardrail_violations", label: "Guardrail violations" },
+  { key: "intercepts_received", label: "Intercepts received" }, { key: "stance_flips", label: "Stance changes" },
+  { key: "votes_cast", label: "Votes cast" },
+];

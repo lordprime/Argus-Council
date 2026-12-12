@@ -1,10 +1,11 @@
-import { LayoutDashboard, ScrollText } from "lucide-react";
+import { Gauge, LayoutDashboard, ScrollText } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Page, PageHeader, SectionNav, type SectionLink } from "@/components/ui";
 
 const TABS: SectionLink[] = [
   { to: "/insights", label: "Overview", icon: LayoutDashboard },
+  { to: "/insights/performance", label: "Performance", icon: Gauge },
   { to: "/insights/audit", label: "Audit log", icon: ScrollText },
 ];
 
