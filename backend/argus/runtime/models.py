@@ -52,10 +52,13 @@ async def _choose(ctx: Any, member: MemberSpec, floor: float) -> MemberSpec:
     def cost(model: str, auth: str = "api_key", self_hosted: bool = False, feed: Any = None) -> float:
         return price_for(model, auth=auth, self_hosted=self_hosted, feed=feed).call_usd(tokens_in, tokens_out)
 
-    own = cost(member.model)
+    pool = [c for c in await _pool(ctx, {member.provider}) if c.provider == member.provider]
+    # The seat's own model is priced like its rivals (feed price, auth) when the pool knows it.
+    mine = next((c for c in pool if c.model == member.model), None)
+    own = cost(member.model, mine.auth, mine.self_hosted, mine.feed_price) if mine else cost(member.model)
     best: tuple[float, float, str] | None = None
-    for c in await _pool(ctx, {member.provider}):
-        if c.provider != member.provider or c.model == member.model:
+    for c in pool:
+        if c.model == member.model:
             continue
         reasoning = c.profile.reasoning
         if reasoning < floor:

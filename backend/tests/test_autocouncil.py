@@ -319,3 +319,16 @@ async def test_auto_council_with_only_the_mock_provider_completes(client, auth):
     snap = run["council_snapshot"]
     assert snap["plan"]["planner"] == "heuristic"  # the mock's reply is not a plan
     assert {m["provider"] for m in snap["members"]} == {"mock"} and len(snap["members"]) <= 8
+
+
+def test_a_name_guessed_giant_never_outranks_a_catalogued_flagship_for_chair():
+    flagship = Candidate("p", "gpt-6.3-astra", "strong", "api_key")
+    guessed = Candidate("p", "mystery-405b", "strong", "api_key", self_hosted=True)  # free to run, big name
+    for strategy in ("quality", "balanced"):
+        best = pick_model("chair", [guessed, flagship], strategy=strategy)
+        assert best.model == "gpt-6.3-astra", strategy
+
+
+def test_a_guess_can_still_be_moved_by_the_owners_records():
+    guessed = Candidate("p", "mystery-405b", "strong", "api_key", adjust=10.0)
+    assert guessed.profile.reasoning > 85 and guessed.profile.source == "heuristic"

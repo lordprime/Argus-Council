@@ -126,6 +126,9 @@ _TIER_PROFILES: dict[str, ModelProfile] = {
     "fast": ModelProfile(60, 58, 60, 90, "heuristic"),
 }
 
+# A guess from a name never outranks a catalogued flagship; the owner's own records can still move it.
+HEURISTIC_CAP = 85.0
+
 # Matched against whole name tokens ("gemini" is not "mini"): words, and parameter sizes like "8b".
 _STRONG_WORDS = {"opus", "fable", "ultra", "pro", "large", "reasoner", "o1", "o3", "max", "r1"}
 _STRONG_PREFIXES = ("gpt-5", "grok-4", "deepseek-r")
@@ -164,17 +167,10 @@ def profile_for(model: str) -> ModelProfile:
         return known
     base = _TIER_PROFILES[name_tier(model)]
     sizes = [b for b in map(_billions, re.split(r"[-_.:/ ]+", _key(model))) if b is not None]
-    if not sizes:
-        return base
     # Open-weight models: a little more competence with size, a little less speed.
-    bump = max(-8.0, min(8.0, (max(sizes) - 70) / 40))
-    return ModelProfile(
-        base.reasoning + bump,
-        base.coding + bump,
-        base.writing + bump,
-        max(20.0, base.speed - bump),
-        "heuristic",
-    )
+    bump = max(-8.0, min(8.0, (max(sizes) - 70) / 40)) if sizes else 0.0
+    guessed = (base.reasoning + bump, base.coding + bump, base.writing + bump, max(20.0, base.speed - bump))
+    return ModelProfile(*(min(HEURISTIC_CAP, v) for v in guessed), "heuristic")
 
 
 def price_for(
