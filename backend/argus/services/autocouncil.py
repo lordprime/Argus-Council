@@ -30,11 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from argus.agents.roles import DEFAULT_ROSTERS, ROLES, roster_for
 from argus.core.logging import get_logger
-from argus.db.models import ProviderConfig
+from argus.db.models import ModelPreference, ProviderConfig
 from argus.providers.catalog import KINDS
 from argus.providers.cli.provider import CLI_PROVIDERS, SUGGESTED_MODELS
 from argus.providers.pricing import get_price
 from argus.providers.profiles import (
+    DIMENSIONS,
     CallPrice,
     Dimension,
     ModelProfile,
@@ -44,6 +45,8 @@ from argus.providers.profiles import (
 )
 from argus.providers.types import CompletionRequest, Message
 from argus.services.llm import LLMRouter, Route
+from argus.services.model_catalog import live_models, measured_adjustments
+from argus.services.price_feed import PriceFeed
 
 log = get_logger(__name__)
 
@@ -145,14 +148,24 @@ class Candidate:
     auth: Literal["api_key", "account", "system"]
     preferred: bool = False
     self_hosted: bool = False
+    kind: str = ""  # the provider's kind (openai, anthropic...), for price feed lookups
+    feed_price: CallPrice | None = None
+    adjust: float = 0.0  # competence points earned or lost from the owner's own records
+    evidence: int = 0  # seat records behind that adjustment
+    available: Literal["yes", "unknown"] = "unknown"  # "yes": seen in the provider's live list
+    pinned_roles: tuple[str, ...] = ()
 
     @property
     def profile(self) -> ModelProfile:
-        return profile_for(self.model)
+        base = profile_for(self.model)
+        if not self.adjust:
+            return base
+        shifted = {d: max(0.0, min(100.0, getattr(base, d) + self.adjust)) for d in DIMENSIONS}
+        return ModelProfile(**shifted, source=base.source)
 
     @property
     def price(self) -> CallPrice:
-        return price_for(self.model, auth=self.auth, self_hosted=self.self_hosted)
+        return price_for(self.model, auth=self.auth, self_hosted=self.self_hosted, feed=self.feed_price)
 
 
 @dataclass(frozen=True)
@@ -257,20 +270,69 @@ class CouncilPlan:
 
 # ------------------------------------------------------------------ models
 async def candidates(
-    db: AsyncSession, llm: LLMRouter, owner_id: uuid.UUID, preferred: Route | None = None
+    db: AsyncSession,
+    llm: LLMRouter,
+    owner_id: uuid.UUID,
+    preferred: Route | None = None,
+    *,
+    feed: PriceFeed | None = None,
+    include_excluded: bool = False,
 ) -> list[Candidate]:
-    """Every provider/model pair the owner can run, best-known models first. Mock only if enabled."""
+    """Every provider/model pair the owner can run, best-known models first. Mock only if enabled.
+
+    API-key providers contribute what they list now (chat models only); when a list cannot be read
+    the default and suggested models stand in, marked ``available="unknown"``. Each candidate carries
+    its feed price, what the owner's records say about it and the roles it is pinned to; models the
+    owner excluded are left out unless ``include_excluded``.
+    """
+    feed = feed or getattr(llm, "price_feed", None)
     out: list[Candidate] = []
     seen: set[tuple[str, str]] = set()
+    kinds: dict[str, str] = {}
+    try:
+        measured = await measured_adjustments(db, owner_id)
+        prefs = {
+            (p.provider, p.model): p
+            for p in (await db.execute(select(ModelPreference).where(ModelPreference.owner_id == owner_id)))
+            .scalars()
+            .all()
+        }
+    except Exception as exc:  # selection works without records and preferences
+        log.info("autocouncil.history_unavailable", error=type(exc).__name__)
+        measured, prefs = {}, {}
 
     def add(
-        provider: str, model: str, auth: Literal["api_key", "account", "system"], self_hosted: bool = False
+        provider: str,
+        model: str,
+        auth: Literal["api_key", "account", "system"],
+        self_hosted: bool = False,
+        available: Literal["yes", "unknown"] = "unknown",
     ) -> None:
-        if not model or (provider, model) in seen:
+        pref = prefs.get((provider, model))
+        if not model or (provider, model) in seen or (pref and pref.excluded and not include_excluded):
             return
         seen.add((provider, model))
-        pref = preferred is not None and preferred.provider == provider
-        out.append(Candidate(provider, model, model_tier(model), auth, pref, self_hosted))
+        kind = kinds.get(provider, "")
+        adjust, evidence = measured.get(f"{provider}/{model}", (0.0, 0))
+        roles = tuple(
+            r for r in (pref.pinned_roles if pref else []) if isinstance(r, str) and r in ROLE_NEEDS
+        )
+        out.append(
+            Candidate(
+                provider,
+                model,
+                model_tier(model),
+                auth,
+                preferred is not None and preferred.provider == provider,
+                self_hosted,
+                kind,
+                feed.lookup(kind, model) if feed and kind else None,
+                adjust,
+                evidence,
+                available,
+                roles,
+            )
+        )
 
     configs = (
         await db.execute(
@@ -282,10 +344,25 @@ async def candidates(
     for cfg in configs:
         spec = KINDS.get(cfg.kind)
         hosted = bool(spec and spec.self_hosted)
-        for model in [cfg.default_model or "", *(spec.suggested_models if spec else ())]:
-            add(cfg.name, model, "api_key", hosted)
+        kinds[cfg.name] = cfg.kind
+        listed = await live_models(llm, owner_id, cfg.name, db=db)
+        if listed is None:
+            for model in [cfg.default_model or "", *(spec.suggested_models if spec else ())]:
+                add(cfg.name, model, "api_key", hosted)
+            continue
+        chat = [
+            m
+            for m in listed
+            if m == cfg.default_model
+            or get_price(m)
+            or profile_for(m).source != "heuristic"
+            or (feed and feed.lookup(cfg.kind, m))
+        ]
+        for model in [cfg.default_model or "", *chat]:
+            add(cfg.name, model, "api_key", hosted, "yes")
     for name in llm.available_system_providers():
         spec = KINDS.get(name)
+        kinds[name] = name
         for model in spec.suggested_models if spec else ():
             add(name, model, "system", bool(spec and spec.self_hosted))
     cli = getattr(llm, "cli", None)
@@ -340,6 +417,12 @@ def assign_models(
     fits: dict[int, list[Fit]] = {}
     for i, seat in enumerate(seats):
         options = ranked(seat.role, pool, used, strategy=strategy, budget_usd=budget_usd)
+        pinned = [f for f in options if seat.role in ROLE_NEEDS and seat.role in f.candidate.pinned_roles]
+        if pinned:
+            # The owner pinned a model to this role: the most competent pin leads, whatever its price.
+            lead = max(pinned, key=lambda f: f.competence)
+            options = [lead, *(f for f in options if f is not lead)]
+            notes.append(f"{seat.name}: pinned to {lead.candidate.model}")
         if not options:
             if fallback is None:
                 notes.append("No model is available: connect a provider first.")

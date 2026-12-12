@@ -43,24 +43,24 @@ async def cheapest_strong(ctx: Any, member: MemberSpec, floor: float) -> MemberS
 
 
 async def _choose(ctx: Any, member: MemberSpec, floor: float) -> MemberSpec:
-    from argus.providers.profiles import price_for, profile_for
+    from argus.providers.profiles import price_for
     from argus.services.llm import Route
     from argus.tools.spawn import _pool
 
     tokens_in, tokens_out = LIGHT_CALL_TOKENS
 
-    def cost(model: str, auth: str = "api_key", self_hosted: bool = False) -> float:
-        return price_for(model, auth=auth, self_hosted=self_hosted).call_usd(tokens_in, tokens_out)
+    def cost(model: str, auth: str = "api_key", self_hosted: bool = False, feed: Any = None) -> float:
+        return price_for(model, auth=auth, self_hosted=self_hosted, feed=feed).call_usd(tokens_in, tokens_out)
 
     own = cost(member.model)
     best: tuple[float, float, str] | None = None
     for c in await _pool(ctx, {member.provider}):
         if c.provider != member.provider or c.model == member.model:
             continue
-        reasoning = profile_for(c.model).reasoning
+        reasoning = c.profile.reasoning
         if reasoning < floor:
             continue
-        price = cost(c.model, c.auth, getattr(c, "self_hosted", False))
+        price = cost(c.model, c.auth, c.self_hosted, c.feed_price)
         if price < own and (best is None or (price, -reasoning) < (best[0], -best[1])):
             best = (price, reasoning, c.model)
     if best is None:

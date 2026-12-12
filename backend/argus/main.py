@@ -184,6 +184,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.periodic = set()
         app.state.price_feed = PriceFeed(app.state.db.sessionmaker, settings)
         await app.state.price_feed.load()
+        app.state.llm.price_feed = app.state.price_feed
         if app.state.price_feed.enabled:
             app.state.periodic.add(asyncio.create_task(app.state.price_feed.loop(), name="price-feed"))
         if settings.retention_enabled:
