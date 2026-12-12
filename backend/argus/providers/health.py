@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -66,6 +67,12 @@ def classify_error(exc: BaseException) -> tuple[HealthStatus, str]:
     return "error", _detail(f"{type(exc).__name__}: {exc}")
 
 
+def _names_model(text: str, model: str) -> bool:
+    """True when ``model`` appears as a whole id, not inside a longer one (``o3`` vs ``o3-mini``)."""
+    pattern = rf"(?:^|[\s'\"`]){re.escape(model.lower())}(?![-.\w])"
+    return re.search(pattern, text) is not None
+
+
 def is_model_missing(exc: BaseException, model: str) -> bool:
     """True when the provider says the requested model does not exist (retired or mistyped).
 
@@ -77,7 +84,7 @@ def is_model_missing(exc: BaseException, model: str) -> bool:
         return True
     if exc.status == 400:
         text = str(exc).lower()
-        return "model_not_found" in text or (bool(model) and model.lower() in text)
+        return "model_not_found" in text or (bool(model) and _names_model(text, model))
     return False
 
 

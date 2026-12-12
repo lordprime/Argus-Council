@@ -254,7 +254,7 @@ class LLMRouter:
         self._health_tasks.add(task)
         task.add_done_callback(self._health_done)
 
-    def _explain_missing_model(
+    def _settle_failure(
         self, provider: Provider, model: str, exc: ProviderError, elapsed_ms: int | None = None
     ) -> ProviderError:
         """Record the failure against the provider's health, unless the model itself is gone.
@@ -343,9 +343,10 @@ class LLMRouter:
                         base_delay=self.retry_base_delay,
                     )
                 except ProviderError as exc:
-                    raise self._explain_missing_model(
-                        provider, request.model, exc, _elapsed_ms(start)
-                    ) from exc
+                    err = self._settle_failure(provider, request.model, exc, _elapsed_ms(start))
+                    if err is exc:
+                        raise
+                    raise err from exc
                 self.note_health(provider, HealthResult("ok", latency_ms=_elapsed_ms(start)))
             except (ProviderError, NotFound) as exc:
                 if first_error is None:
@@ -411,8 +412,10 @@ class LLMRouter:
                 return
             except ProviderError as exc:
                 record_llm_error(provider, exc)
-                err = self._explain_missing_model(provider, request.model, exc, _elapsed_ms(start))
+                err = self._settle_failure(provider, request.model, exc, _elapsed_ms(start))
                 if emitted or not err.retryable or attempt == attempts:
+                    if err is exc:
+                        raise
                     raise err from exc
                 delay = retry_delay(attempt, err, base_delay=self.retry_base_delay)
                 log.warning(

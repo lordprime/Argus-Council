@@ -69,6 +69,12 @@ def test_failure_detail_is_truncated():
         (ProviderError.from_status("p", 404, "anything at all"), "gpt-9", True),
         (ProviderError.from_status("p", 400, "error code: model_not_found"), "gpt-9", True),
         (ProviderError.from_status("p", 400, "unknown model gpt-9 requested"), "gpt-9", True),
+        (ProviderError.from_status("p", 400, "max_tokens too large for o3-mini"), "o3", False),
+        (ProviderError.from_status("p", 400, "max_tokens too large for o3"), "o3", True),
+        (ProviderError.from_status("p", 400, "The model `o3` does not exist"), "o3", True),
+        (ProviderError.from_status("p", 400, "bad gpt-6.2-sol.beta"), "gpt-6.2-sol", False),
+        (ProviderError.from_status("p", 400, "bad gpt-6x2-sol"), "gpt-6.2-sol", False),  # dot is literal
+        (ProviderError.from_status("p", 400, "bad 'gpt-6.2-sol' id"), "gpt-6.2-sol", True),
         (ProviderError.from_status("p", 401, "model gpt-9 model_not_found"), "gpt-9", False),
         (ProviderError.from_status("p", 429, "model gpt-9 slow down"), "gpt-9", False),
         (ProviderError.from_status("p", 500, "model_not_found"), "gpt-9", False),
