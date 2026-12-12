@@ -62,8 +62,9 @@ response is capped at 10 MB and the request times out after 15 seconds.
   A dated snapshot such as `gpt-6.2-sol-2026-09-01` matches its undated catalog id when the dated
   one is not listed. Kinds with no mapping, such as Groq and self-hosted servers, get no feed price.
 
-To turn the feed off, set `ARGUS_MODEL_PRICE_FEED_URL=` to an empty value. Prices then come from
-the other three sources, and the page shows "Price feed off". Use this where outbound requests are
+To turn the feed off, set `ARGUS_MODEL_PRICE_FEED_URL=` to an empty value. No price is taken from
+the feed then, even if an old copy is still stored; prices come from the other three sources, and
+the page shows "Price feed off". Use this where outbound requests are
 not allowed.
 
 ## Scores
@@ -72,7 +73,8 @@ A model's score has four dimensions: reasoning, coding, writing and speed, each 
 It blends a built-in **prior** with how the model did in your own runs.
 
 The prior comes from the built-in profile table, then `ARGUS_MODEL_PROFILES`, then a guess from the
-model's name. The measured part comes from your [performance records](performance.md) over the
+model's name. A guessed score never goes above 85 on any dimension, so a model that only has a
+big-sounding name cannot outrank a built-in flagship. Your records can still move it. The measured part comes from your [performance records](performance.md) over the
 last 90 days, grouped by `provider/model`.
 
 For each model with records, Argus takes the mean of the shrunk rates of task success, citation
@@ -96,9 +98,10 @@ Points to know:
   about 0.83.
 - The same adjustment applies to all four dimensions, because records do not say which dimension a
   failure came from.
-- Scores are cached for 10 minutes. A finished run can take a few minutes to show up.
+- The blend is cached per account for 10 minutes. A finished run can take a few minutes to show up.
 
-The page shows the source of each score, for example "built-in, +4 from 37 runs".
+The page shows the source of each score: "built-in", "your settings" or "guessed from the name",
+followed by the run adjustment, for example "built-in, +4 from 37 runs".
 
 ## How picks are made
 
@@ -121,8 +124,9 @@ You can steer picks from the Models page.
   light call. It stays on the page.
 - **Pin** a model to one or more roles. The auto council uses a pinned model for seats of that role
   whatever the strategy, as long as it is available and not excluded. If two models are pinned to
-  the same role, the one with the higher blended score wins. A pinned model that the provider no
-  longer offers is skipped, and the page flags it.
+  the same role, the one with the higher blended score wins. A pinned (or excluded) model that the
+  provider no longer lists stays on the page as **Unavailable**, is never picked, and its pin or
+  exclusion can still be cleared.
 - A custom role (one outside the built-in roles) takes no pin.
 
 Pins and budgets:
@@ -140,8 +144,11 @@ silently. Instead:
 
 - The Models page shows a **Retired in councils** warning for each such seat, with a one-click
   **Replace** button. It sets the seat to the pick the chosen strategy makes for that role.
-- Only a model missing from a list that was read successfully counts as retired. If a provider's
-  list cannot be read, nothing from it is flagged.
+- Only seats on an API-key provider are checked, and only against a list that was read
+  successfully. If a provider's list cannot be read, nothing from it is flagged. CLI agent seats
+  are never flagged, because their lists are only suggestions.
+- A seat's model counts as listed when its undated or normalised form is, so an alias, a dated
+  release or Ollama's `name:latest` is not reported as gone.
 
 If a run still calls a model that has been shut down, only that seat fails. The seat's error says
 so, for example "gpt-5 is no longer offered by openai; pick another model on the Models page". The
@@ -172,7 +179,7 @@ All routes are under `/api/v1`.
 | Method and path | Who | What it does |
 | --- | --- | --- |
 | `GET /models?strategy=balanced` | Any signed-in user or key | The model entries (price, basis, prior, score, adjustment, evidence, availability, pins, exclusion and per-role utility), other models, picks per role and strategy, the roles, feed status and retired models in saved councils. `strategy` is `quality`, `balanced` or `economy` |
-| `PUT /models/preferences` | Scope `providers:write` | Sets `{provider, model, excluded, pinned_roles}` for one model and returns its entry. An unknown role gives 422, a model with no provider of yours gives 404, and an empty pin list with `excluded: false` removes the preference |
+| `PUT /models/preferences` | Scope `providers:write` | Sets `{provider, model, excluded, pinned_roles}` for one model and returns its entry. An unknown role gives 422, a model with no provider of yours gives 404, and an empty pin list with `excluded: false` removes the preference, even for a model its provider no longer lists |
 | `POST /models/feed/refresh` | Admin | Fetches the price feed now and returns `fetched_at` and `entries`. Gives 409 when the feed is off |
 | `POST /councils/{id}/members/{member_id}/replace-model` | Scope `councils:write`, owner only | Body `{strategy}`. Sets the member's provider and model to that strategy's pick for its role |
 

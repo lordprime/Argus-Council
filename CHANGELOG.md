@@ -12,7 +12,7 @@ All notable changes to this project are documented here. The format follows
 
 A major upgrade. A full audit of the platform with its fixes, and new layers for agent memory,
 retrieval, computation, data management, error handling and agent performance records.
-Migrations 0025 to 0027 apply on start.
+Migrations 0025 to 0028 apply on start.
 
 ### Added
 
