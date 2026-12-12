@@ -20,6 +20,8 @@ def settings(tmp_path) -> Settings:
         secret_key="test-secret-key-that-is-long-enough-1234567890",
         rate_limit_per_minute=10_000,
         data_dir=str(tmp_path / "data"),
+        # Tests never reach the real price feed; they opt in with a stub transport.
+        model_price_feed_url="",
     )
 
 

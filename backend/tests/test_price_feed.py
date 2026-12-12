@@ -302,7 +302,7 @@ async def test_loop_refreshes_then_sleeps(sm, monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await feed.loop()
     assert server.calls == 1
-    assert slept == [86_400]
+    assert 86_000 < slept[0] <= 86_400
 
 
 # ---------------------------------------------------------------- lookup
@@ -398,3 +398,70 @@ async def test_preference_unique_per_owner(sm):
         s.add(ModelPreference(owner_id=user.id, provider="openai", model="m"))
         with pytest.raises(Exception):  # noqa: B017 - any integrity error will do
             await s.commit()
+
+
+def test_default_test_settings_have_the_feed_off(settings):
+    assert settings.model_price_feed_url == ""
+
+
+async def test_loop_waits_until_the_copy_is_a_day_old(sm, monkeypatch):
+    import asyncio
+
+    feed = _feed(sm, Server())
+    await feed.refresh()
+    slept: list[float] = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("argus.services.price_feed.asyncio.sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await feed.loop()
+    assert 86_000 < slept[0] <= 86_400
+
+
+async def test_loop_retries_soon_after_a_failed_fetch(sm, monkeypatch):
+    import asyncio
+
+    feed = _feed(sm, Server(lambda r: httpx.Response(500)))
+    slept: list[float] = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("argus.services.price_feed.asyncio.sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await feed.loop()
+    assert slept == [3600.0]
+
+
+@pytest.mark.parametrize("price", ["1e308", "1e300", 1e301, "1e12", "100"])
+def test_parse_rejects_overflowing_or_absurd_prices(price):
+    assert parse_feed({"data": [_entry("a/big", price, "0.00001")]}) == {}
+
+
+async def test_store_conflict_adopts_the_winners_copy(sm, monkeypatch):
+    winner = _feed(sm, Server())
+    await winner.refresh()
+    loser = _feed(sm, Server(lambda r: httpx.Response(200, json={"data": [_entry("a/mine")]})))
+
+    async def conflict(prices, now):
+        raise RuntimeError("duplicate key")
+
+    monkeypatch.setattr(loser, "_store", conflict)
+    assert await loser.refresh(force=True) == 4
+    assert loser.lookup("openai", "gpt-6.2-sol") is not None
+    assert loser.lookup("openai", "mine") is None
+
+
+async def test_store_failure_with_nothing_stored_returns_zero(sm, monkeypatch):
+    feed = _feed(sm, Server())
+
+    async def broken(prices, now):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(feed, "_store", broken)
+    assert await feed.refresh() == 0
+    assert feed.status()["entries"] == 0

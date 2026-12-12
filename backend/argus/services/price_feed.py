@@ -40,6 +40,9 @@ MAX_BODY_BYTES = 10 * 1024 * 1024
 TIMEOUT_S = 15.0
 MAX_AGE = timedelta(days=1)
 _ID_MAX = 200
+# Anything dearer than this per million tokens is a bad feed entry, not a price.
+MAX_USD_PER_MTOK = 100_000.0
+RETRY_AFTER_S = 3600.0
 _DATE_SUFFIX = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
 
 
@@ -58,7 +61,10 @@ def _per_mtok(value: object) -> float | None:
         return None
     if not math.isfinite(number) or number <= 0:
         return None
-    return round(number * 1_000_000, 6)
+    per_mtok = number * 1_000_000
+    if not math.isfinite(per_mtok) or per_mtok > MAX_USD_PER_MTOK:
+        return None
+    return round(per_mtok, 6)
 
 
 def parse_feed(payload: object) -> dict[str, tuple[float, float]]:
@@ -159,20 +165,32 @@ class PriceFeed:
             prices = parse_feed(await self._fetch())
             if not prices:
                 raise ValueError("price feed had no usable prices")
-            await self._store(prices, now)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("price_feed.refresh_failed", error=str(exc) or type(exc).__name__)
             return 0
+        try:
+            await self._store(prices, now)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Most likely another worker stored its copy first: take theirs instead of staying stale.
+            log.warning("price_feed.store_failed", error=str(exc) or type(exc).__name__)
+            await self.load()
+            fresh = self._fetched_at is not None and now - self._fetched_at < MAX_AGE
+            return len(self._prices) if fresh else 0
         self._adopt(prices, now)
         return len(prices)
 
     async def loop(self) -> None:
-        """Refresh now, then once a day, for the life of the process."""
+        """Refresh when the copy is a day old; after a failure with no fresh copy, retry in an hour."""
         while True:
             await self.refresh()
-            await asyncio.sleep(MAX_AGE.total_seconds())
+            due = (
+                (self._fetched_at + MAX_AGE - datetime.now(UTC)).total_seconds() if self._fetched_at else 0.0
+            )
+            await asyncio.sleep(due if due > 0 else RETRY_AFTER_S)
 
     # ------------------------------------------------------------------ lookup
     def lookup(self, kind: str, model: str) -> CallPrice | None:

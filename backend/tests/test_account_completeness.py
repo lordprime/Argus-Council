@@ -28,6 +28,7 @@ from argus.db.models import (
     LedgerEntry,
     McpServer,
     MemoryItem,
+    ModelPreference,
     Notification,
     PerformanceOutcome,
     ProviderConfig,
@@ -84,6 +85,7 @@ async def _seed_everything(app, uid: uuid.UUID, email: str) -> dict[str, uuid.UU
                 **seat, kind="challenge", source_key="h1", a_member_id="m1", b_member_id="m2", result=1.0
             )
         )
+        s.add(ModelPreference(owner_id=uid, provider="openai", model="m", excluded=True))
         root = _blob_root(app)
         for rid in (run.id, sub.id):
             (root / str(rid)).mkdir(parents=True, exist_ok=True)
