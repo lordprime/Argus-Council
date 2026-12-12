@@ -105,7 +105,8 @@
        "price":{"input":2.5,"output":10.0,"basis":"feed"},
        "prior":{"reasoning":88,"coding":87,"writing":86,"speed":70,"source":"catalog"},
        "score":{"reasoning":90.1,"coding":89.1,"writing":88.1,"speed":72.1},
-       "adjust":2.1,"evidence":37,"available":"yes","excluded":false,"pinned_roles":["chair"]}],
+       "adjust":2.1,"evidence":37,"available":"yes","excluded":false,"pinned_roles":["chair"],
+       "utility":{"chair":71.3,"analyst":69.0}}],
      "other_models":[{"provider":"openai","model":"tts-1"}],
      "picks":{"chair":{"quality":{"provider":"openai","model":"gpt-6.3-astra","seat_usd":0.41,"pinned":false},
                        "balanced":{...},"economy":{...}}},
@@ -114,6 +115,7 @@
      "retired_in_councils":[{"council_id":"…","council_name":"…","member_id":"…","member_name":"Chair","role":"chair","provider":"openai","model":"gpt-5"}]}
     ```
     `roles` is `list(ROLE_NEEDS)`; a pick is `null` when the pool is empty.
+    `utility` maps every role in `roles` to `fit(role, candidate, strategy=<requested strategy>).utility` (the same number the auto council ranks by), so the page can sort by it.
   - `PUT /api/v1/models/preferences` body `{"provider","model","excluded":bool,"pinned_roles":[...]}` (scope `providers:write`) → the updated model entry; unknown role → 422; a model the owner has no provider for → 404; empty `pinned_roles` and `excluded:false` deletes the row.
   - `POST /api/v1/models/feed/refresh` (`AdminPrincipal`) → `{"fetched_at":…, "entries":int}`; feed disabled → 409.
   - `POST /api/v1/councils/{council_id}/members/{member_id}/replace-model` body `{"strategy":"balanced"}` (scope `councils:write`, owner only) → the updated member; sets provider and model to that strategy's pick for the member's role.
