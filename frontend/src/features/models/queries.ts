@@ -17,9 +17,9 @@ export interface ModelEntry {
   price: { input: number; output: number; basis: PriceBasis };
   prior: { reasoning: number; coding: number; writing: number; speed: number; source: string };
   score: { reasoning: number; coding: number; writing: number; speed: number };
-  /** Points the owner's runs moved the score, and how many seat records back it. */
   /** Auto-council utility per role under the requested strategy (higher is better). */
   utility?: Record<string, number>;
+  /** Points the owner's runs moved the score, and how many seat records back it. */
   adjust: number;
   evidence: number;
   available: "yes" | "no" | "unknown";
@@ -46,7 +46,7 @@ export interface ModelsResponse {
   other_models: { provider: string; model: string }[];
   picks: Record<string, RolePicks>;
   roles: string[];
-  feed: { enabled: boolean; source: string; fetched_at: string | null; entries: number };
+  feed: { enabled: boolean; source: string | null; fetched_at: string | null; entries: number };
   retired_in_councils: RetiredUse[];
 }
 

@@ -8,11 +8,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelEntry, ModelsResponse } from "@/features/models/queries";
 import Models from "@/routes/connections/Models";
 import { useSession } from "@/stores/session";
+import { useToasts } from "@/stores/toast";
 
 vi.setConfig({ testTimeout: 20_000 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  useToasts.setState({ toasts: [] });
   useSession.setState({ user: null, status: "unknown" });
 });
 
@@ -53,13 +55,16 @@ const DATA = (over: Partial<ModelsResponse> = {}): ModelsResponse => ({
 });
 
 interface Call { url: string; method: string; body: unknown }
-function setup(opts: { data?: ModelsResponse; admin?: boolean; fail?: boolean } = {}) {
+function setup(opts: { data?: ModelsResponse; admin?: boolean; fail?: boolean; failOn?: string } = {}) {
   useSession.setState({ user: { id: "u", email: "a@b.c", is_admin: opts.admin ?? false } as never, status: "authenticated" } as never);
   const calls: Call[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (opts.failOn && method !== "GET" && url.includes(opts.failOn)) {
+      return json({ error: { code: "refused", message: `Refused: ${opts.failOn}` } }, 409);
+    }
     if (url.includes("/models/feed/refresh")) return json({ fetched_at: "2026-12-12T09:00:00Z", entries: 300 });
     if (url.includes("/preferences")) return json({});
     if (url.includes("/replace-model")) return json({});
@@ -110,7 +115,7 @@ describe("Models page", () => {
     expect(within(gone).queryByText("Not checked")).toBeNull();
     expect(within(gone).getByText("Listed")).toBeInTheDocument();
     expect(within(gone).getByRole("button", { name: /^Include/ })).toBeInTheDocument();
-    expect(within(gone).getByText("Scores: built-in")).toBeInTheDocument();
+    expect(within(gone).getByText("Scores: guessed from the name")).toBeInTheDocument();
   });
 
   it("refetches with the chosen strategy", async () => {
@@ -185,6 +190,44 @@ describe("Models page", () => {
       const post = calls.find((c) => c.url === "/api/v1/councils/c1/members/m1/replace-model");
       expect(post?.body).toEqual({ strategy: "balanced" });
     });
+  });
+
+  it("names the source of each score: built-in, your settings or a guess from the name", async () => {
+    const base = DATA().models[0] as ModelEntry;
+    const withSource = (model: string, source: string, evidence = 0) => ({
+      ...base, model, excluded: false, evidence, adjust: evidence ? -1.5 : 0, prior: { ...base.prior, source },
+    });
+    setup({
+      data: DATA({
+        models: [withSource("m-cat", "catalog"), withSource("m-cfg", "configured"), withSource("m-guess", "heuristic", 12), withSource("m-odd", "from-the-future")],
+      }),
+    });
+    expect(within(await rowOf("m-cat")).getByText("Scores: built-in")).toBeInTheDocument();
+    expect(within(await rowOf("m-cfg")).getByText("Scores: your settings")).toBeInTheDocument();
+    expect(within(await rowOf("m-guess")).getByText("Scores: guessed from the name, -1.5 from 12 runs")).toBeInTheDocument();
+    expect(within(await rowOf("m-odd")).getByText("Scores: built-in")).toBeInTheDocument();
+  });
+
+  it("shows the error toast when saving a preference fails", async () => {
+    setup({ failOn: "/preferences" });
+    const row = await rowOf("gpt-6.2-sol");
+    await userEvent.click(within(row).getByRole("button", { name: /^Exclude/ }));
+    await waitFor(() => expect(useToasts.getState().toasts[0]?.title).toBe("Could not update gpt-6.2-sol"));
+    expect(useToasts.getState().toasts[0]?.body).toContain("Refused: /preferences");
+  });
+
+  it("shows the error toast when refreshing prices fails", async () => {
+    setup({ admin: true, failOn: "/feed/refresh" });
+    await userEvent.click(await screen.findByRole("button", { name: /refresh prices/i }));
+    await waitFor(() => expect(useToasts.getState().toasts[0]?.title).toBe("Could not refresh prices"));
+    expect(useToasts.getState().toasts[0]?.body).toContain("Refused: /feed/refresh");
+  });
+
+  it("shows the error toast when replacing a retired model fails", async () => {
+    setup({ failOn: "/replace-model", data: DATA({ retired_in_councils: [RETIRED] }) });
+    await userEvent.click(await screen.findByRole("button", { name: /replace with balanced pick/i }));
+    await waitFor(() => expect(useToasts.getState().toasts[0]?.title).toBe("Could not replace the model"));
+    expect(useToasts.getState().toasts[0]?.body).toContain("Refused: /replace-model");
   });
 
   it("lists other models in a collapsed details", async () => {

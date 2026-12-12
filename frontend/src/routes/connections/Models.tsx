@@ -33,10 +33,16 @@ const finite = (n: unknown): n is number => typeof n === "number" && Number.isFi
 /** Money for display: a missing, NaN or negative amount shows a dash instead of garbage. */
 const money = (n: unknown) => (finite(n) && n >= 0 ? fmtUsd(n) : "—");
 const score = (n: unknown) => (finite(n) ? String(Math.round(Math.min(100, Math.max(0, n)))) : "—");
-/** Where the scores came from: built-in, plus how far the owner's own runs moved them. */
+const SCORE_SOURCE: Record<string, string> = {
+  catalog: "built-in",
+  configured: "your settings",
+  heuristic: "guessed from the name",
+};
+/** Where the scores came from (the model's prior), plus how far the owner's own runs moved them. */
 function scoreNote(m: ModelEntry) {
-  if (!finite(m.evidence) || m.evidence <= 0 || !finite(m.adjust)) return "built-in";
-  return `built-in, ${m.adjust >= 0 ? "+" : ""}${m.adjust.toFixed(1)} from ${m.evidence} runs`;
+  const source = SCORE_SOURCE[m.prior?.source ?? ""] ?? "built-in";
+  if (!finite(m.evidence) || m.evidence <= 0 || !finite(m.adjust)) return source;
+  return `${source}, ${m.adjust >= 0 ? "+" : ""}${m.adjust.toFixed(1)} from ${m.evidence} runs`;
 }
 
 /** Utility of a model for a role under the current strategy; missing or odd values sort last. */
@@ -205,7 +211,7 @@ function ModelsCard({ data }: { data: ModelsResponse }) {
       ) : (
         <div tabIndex={0} role="region" aria-label="Models" className="relative overflow-x-auto">
           <table className="w-full text-sm">
-            <caption className="sr-only">Models you can run: price per million tokens, scores out of 100, availability and actions. Hover a score for its source.</caption>
+            <caption className="sr-only">Models you can run: price per million tokens, scores out of 100, availability and actions. Each row notes where its scores came from.</caption>
             <thead>
               <tr className="text-left text-xs text-fg-subtle">
                 {["Provider", "Model", "Price per Mtok (in / out)", "Reasoning", "Coding", "Writing", "Speed", "Status", "Actions"].map((h) => (
