@@ -182,6 +182,22 @@ def rows_for(run: Run, ex: Extraction) -> tuple[list[AgentPerformance], list[Per
     return records, outcomes
 
 
+async def extract_run(
+    session: AsyncSession, run: Run, *, status: str | None = None
+) -> tuple[list[AgentPerformance], list[PerformanceOutcome]]:
+    """Load the run's events so far and build its records. The rows are transient: nothing is added to
+    the session (they hold only plain ids, no relationships), so the caller decides whether to store them."""
+    events = await load_events(session, run.id)
+    facts = RunFacts(
+        run_id=str(run.id),
+        mode=run.mode,
+        status=status or run.status,
+        seats=seats_from_snapshot(run.council_snapshot),
+        depth=1 if run.parent_run_id else 0,
+    )
+    return rows_for(run, extract(facts, events))
+
+
 async def record_run(
     sessionmaker: async_sessionmaker, run_id: uuid.UUID, *, status: str | None = None
 ) -> int:
@@ -192,15 +208,7 @@ async def record_run(
         run = await session.get(Run, run_id)
         if run is None:
             return 0
-        events = await load_events(session, run_id)
-        facts = RunFacts(
-            run_id=str(run.id),
-            mode=run.mode,
-            status=status or run.status,
-            seats=seats_from_snapshot(run.council_snapshot),
-            depth=1 if run.parent_run_id else 0,
-        )
-        records, outcomes = rows_for(run, extract(facts, events))
+        records, outcomes = await extract_run(session, run, status=status)
         for model in (AgentPerformance, PerformanceOutcome):
             await session.execute(
                 delete(model).where(model.run_id == run.id, model.metrics_version == METRICS_VERSION)

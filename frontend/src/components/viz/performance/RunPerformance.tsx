@@ -1,5 +1,6 @@
-// Run Performance: the per-seat records the backend stores once a run finishes, plus who won the
-// challenges between seats. Scores only exist for finished runs; a finished run with none can compute them.
+// Run Performance: per-seat records plus who won the challenges between seats. A live run shows
+// provisional records the backend derives from its events so far; a finished run shows the stored
+// ones, and one with none can compute them.
 
 import { Gauge, RefreshCw } from "lucide-react";
 
@@ -18,24 +19,24 @@ const TONE_CLASS: Record<CellTone, string> = {
 };
 
 export default function RunPerformance({ run }: { run: RunState }) {
-  const finished = isTerminal(run.status);
-  const q = useRunPerformance(run.runId, finished);
+  const live = !isTerminal(run.status);
+  const q = useRunPerformance(run.runId, live);
   const recompute = useRecomputePerformance(run.runId);
   const compute = () =>
     recompute.mutate(undefined, { onError: (e) => toast({ tone: "danger", title: "Could not compute scores", body: errorMessage(e) }) });
 
-  if (!finished) {
-    return <VizPane labelledBy="perf-title"><h2 id="perf-title" className="sr-only">Performance</h2>
-      <EmptyState icon={Gauge} title="Scores appear when the run finishes." /></VizPane>;
-  }
-  if (q.isLoading) return <VizPane labelledBy="perf-title"><h2 id="perf-title" className="sr-only">Performance</h2><Skeleton className="h-64" /></VizPane>;
-  if (q.error || !q.data) {
+  if (q.isLoading && !q.data) return <VizPane labelledBy="perf-title"><h2 id="perf-title" className="sr-only">Performance</h2><Skeleton className="h-64" /></VizPane>;
+  if (!q.data) {
     return <VizPane labelledBy="perf-title"><h2 id="perf-title" className="sr-only">Performance</h2>
       <ErrorState error={q.error} onRetry={() => void q.refetch()} /></VizPane>;
   }
 
   const { records, outcomes, metrics_version: version } = q.data;
   if (!records.length) {
+    if (live) {
+      return <VizPane labelledBy="perf-title"><h2 id="perf-title" className="sr-only">Performance</h2>
+        <EmptyState icon={Gauge} title="No seat activity yet" body="Scores appear here as seats work." /></VizPane>;
+    }
     return (
       <VizPane labelledBy="perf-title"><h2 id="perf-title" className="sr-only">Performance</h2>
         <EmptyState icon={Gauge} title="No scores yet" body="This run finished without stored performance records."
@@ -50,7 +51,9 @@ export default function RunPerformance({ run }: { run: RunState }) {
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="perf-title" className="text-base font-semibold">Performance</h2>
         <Badge>Metrics v{version}</Badge>
-        <Button size="sm" className="ml-auto" icon={RefreshCw} loading={recompute.isPending} onClick={compute}>Recompute</Button>
+        {live && <Badge tone="info"><span title="Rates change as claims are settled and votes come in.">Live · provisional</span></Badge>}
+        {q.error && <span role="status" className="text-xs text-warning">Could not refresh; showing the last scores.</span>}
+        {!live && <Button size="sm" className="ml-auto" icon={RefreshCw} loading={recompute.isPending} onClick={compute}>Recompute</Button>}
       </div>
 
       <Card as="div" className="overflow-hidden">

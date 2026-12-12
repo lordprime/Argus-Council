@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from argus.db.models import AgentPerformance, PerformanceOutcome, Run, RunEvent, User
 from argus.evaluation import METRICS_VERSION
 from argus.evaluation.extract import COUNT_KEYS, RunFacts, extract, scores_of, seats_from_snapshot
-from argus.evaluation.recorder import record_run
+from argus.evaluation.recorder import extract_run, record_run
 from tests.conftest import register_and_login
 
 PERF = "/api/v1/performance"
@@ -523,6 +523,98 @@ async def test_run_endpoints_are_owner_scoped_and_need_a_finished_run(client, au
     assert (await client.post(f"{PERF}/runs/{live}/recompute", headers=other)).status_code == 404
     assert (await client.get(f"{PERF}/runs/{uuid.uuid4()}", headers=auth)).status_code == 404
     assert (await client.get(f"{PERF}/aggregates")).status_code == 401
+
+
+async def table_sizes(app) -> tuple[int, int]:
+    async with app.state.db.sessionmaker() as s:
+        return tuple(
+            [
+                await s.scalar(select(func.count()).select_from(m))
+                for m in (AgentPerformance, PerformanceOutcome)
+            ]
+        )
+
+
+async def test_a_live_run_returns_provisional_records_and_writes_nothing(client, auth, app):
+    owner = await owner_of(app)
+    run_id = await insert_run(app, owner, status="running")
+    await insert_events(app, run_id, scripted_events())
+    body = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert body["provisional"] is True and body["metrics_version"] == METRICS_VERSION
+    assert [r["member_id"] for r in body["records"]] == ["m-c", "m-b", "m-a"]  # chair, critic, researcher
+    assert all(r["id"] is None and r["run_status"] == "running" for r in body["records"])
+    a = next(r for r in body["records"] if r["member_id"] == "m-a")
+    assert (a["tokens_in"], a["tokens_out"]) == (150, 30)
+    assert len(body["outcomes"]) == 2
+    assert await table_sizes(app) == (0, 0)  # nothing written, however often it is read
+    again = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert again["records"] == body["records"] and await table_sizes(app) == (0, 0)
+
+
+async def test_live_records_match_what_recording_would_store(client, auth, app):
+    owner = await owner_of(app)
+    run_id = await insert_run(app, owner, status="running")
+    await insert_events(app, run_id, scripted_events())
+    live = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    async with app.state.db.sessionmaker() as s:
+        run = await s.get(Run, run_id)
+        assert run is not None
+        records, _ = await extract_run(s, run)
+        assert not s.new and not s.dirty  # transient: never added to the session
+    assert len(records) == len(live["records"])
+    await record_run(app.state.db.sessionmaker, run_id, status="running")
+    done = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert done["provisional"] is True  # the run still runs, so the live view wins over stored rows
+    async with app.state.db.sessionmaker() as s:
+        run = await s.get(Run, run_id)
+        run.status = "completed"
+        await s.commit()
+    await record_run(app.state.db.sessionmaker, run_id)
+    stored_body = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert stored_body["provisional"] is False
+    assert all(r["id"] for r in stored_body["records"])
+    keep = ("member_id", "counts", "scores", "tokens_in", "tokens_out", "cost_usd", "latency_ms")
+    pick = lambda body: [{k: r[k] for k in keep} for r in body["records"]]  # noqa: E731
+    assert [r["context"]["tools"] for r in stored_body["records"]] == [
+        r["context"]["tools"] for r in live["records"]
+    ]
+    assert pick(stored_body) == pick(live)
+    assert stored_body["outcomes"] == live["outcomes"]
+
+
+async def test_a_live_run_without_events_has_no_records(client, auth, app):
+    owner = await owner_of(app)
+    run_id = await insert_run(app, owner, status="queued")
+    body = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert body["provisional"] is True and body["outcomes"] == []
+    # Seats exist from the snapshot, with zero counts.
+    assert all(r["tokens_in"] == 0 for r in body["records"])
+
+
+async def test_a_finished_run_returns_stored_records_not_provisional(client, auth, app):
+    owner = await owner_of(app)
+    run_id = await insert_run(app, owner, status="completed")
+    await insert_events(app, run_id, scripted_events())
+    empty = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert empty["provisional"] is False and empty["records"] == [] and empty["outcomes"] == []
+    await record_run(app.state.db.sessionmaker, run_id)
+    body = (await client.get(f"{PERF}/runs/{run_id}", headers=auth)).json()
+    assert body["provisional"] is False and len(body["records"]) == 3 and len(body["outcomes"]) == 2
+
+
+async def test_a_live_run_with_junk_events_still_answers(client, auth, app):
+    owner = await owner_of(app)
+    run_id = await insert_run(app, owner, status="running")
+    await insert_events(
+        app,
+        run_id,
+        [
+            ("task.completed", {}, {}),
+            ("vote.cast", {"kind": "agent", "member_id": "ghost"}, {"ballot": None}),
+        ],
+    )
+    r = await client.get(f"{PERF}/runs/{run_id}", headers=auth)
+    assert r.status_code == 200 and r.json()["provisional"] is True
 
 
 # ---------------------------------------------------------------- aggregates, leaderboard, regressions

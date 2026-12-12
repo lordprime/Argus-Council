@@ -59,10 +59,63 @@ describe("RunPerformance", () => {
     expect(within(row).getAllByText("—").length).toBeGreaterThan(0);
   });
 
-  it("waits for a live run without fetching", () => {
-    const spy = setup({ status: "running", handler: () => json(data([])) });
-    expect(screen.getByText("Scores appear when the run finishes.")).toBeInTheDocument();
-    expect(spy).not.toHaveBeenCalled();
+  it("live run fetches and shows the provisional badge and rows", async () => {
+    const spy = setup({ status: "running", handler: () => json({ ...data([REC()]), provisional: true }) });
+    expect(await screen.findByRole("row", { name: /Ana/ })).toBeInTheDocument();
+    expect(screen.getByText("Live · provisional")).toBeInTheDocument();
+    expect(spy).toHaveBeenCalled();
+  });
+
+  it("live run hides Recompute", async () => {
+    setup({ status: "running", handler: () => json({ ...data([REC()]), provisional: true }) });
+    await screen.findByRole("row", { name: /Ana/ });
+    expect(screen.queryByRole("button", { name: "Recompute" })).toBeNull();
+  });
+
+  it("live run with no records shows no seat activity and no Compute button", async () => {
+    setup({ status: "running", handler: () => json({ ...data([]), provisional: true }) });
+    expect(await screen.findByText("No seat activity yet")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Compute scores" })).toBeNull();
+  });
+
+  it("treats a missing provisional flag as final", async () => {
+    setup({ handler: () => json(data([REC()])) });
+    await screen.findByRole("row", { name: /Ana/ });
+    expect(screen.queryByText("Live · provisional")).toBeNull();
+  });
+
+  it("polls while live, keeps the table when a poll fails, and refetches on finish", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let mode: "ok" | "fail" | "final" = "ok";
+      const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        mode === "fail" ? json({ error: { code: "boom", message: "Boom" } }, 500)
+          : json({ ...data([REC()]), provisional: mode === "ok" }));
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view = (status: string) => (
+        <QueryClientProvider client={qc}><RunPerformance run={{ ...emptyRun("r1"), status }} /></QueryClientProvider>
+      );
+      const { rerender } = render(view("running"));
+      await screen.findByRole("row", { name: /Ana/ });
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5100);
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+
+      mode = "fail";
+      await vi.advanceTimersByTimeAsync(5100);
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+      expect(screen.getByRole("row", { name: /Ana/ })).toBeInTheDocument();
+      expect(await screen.findByText(/Could not refresh/)).toBeInTheDocument();
+
+      mode = "final";
+      rerender(view("completed"));
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(4));
+      await waitFor(() => expect(screen.queryByText("Live · provisional")).toBeNull());
+      expect(screen.getByRole("button", { name: "Recompute" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("computes scores for a finished run with none, then refetches", async () => {

@@ -32,8 +32,10 @@ Migrations 0025 to 0027 apply on start.
   baseline regression check (Newcombe, two-proportion and Mann-Whitney tests, Holm-adjusted).
 - **Performance tab in the run workspace**, next to Gantt, Heatmap and Route: each seat's task, tool,
   citation, claim and challenge rates with the counts behind them, Brier score, cost, tokens and
-  latency per turn, and a grid of who won challenges against whom. A finished run with no records
-  offers to compute them.
+  latency per turn, and a grid of who won challenges against whom. While a run is going the tab
+  refreshes every few seconds with provisional scores (`GET /performance/runs/{id}` computes them from
+  the events so far and stores nothing, marked `provisional: true`); a finished run shows its stored
+  records, and one with none offers to compute them.
 - **Agent scratchpad (short-term memory).** `scratchpad_write` and `scratchpad_read` give each member
   private working notes for one run, shown in every turn so they survive condensing. Old notes fold
   into one-line headlines when the scratchpad is full (guardrails `memory.scratchpad_entries`,

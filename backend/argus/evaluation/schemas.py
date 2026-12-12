@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 class SeatRecordOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
+    id: uuid.UUID | None  # None for provisional records of a run still going
     run_id: uuid.UUID
     council_id: uuid.UUID | None
     run_at: datetime
@@ -52,6 +52,7 @@ class RunPerformanceOut(BaseModel):
     metrics_version: int
     records: list[SeatRecordOut]
     outcomes: list[PairOutcomeOut]
+    provisional: bool = False  # True: computed now from the events so far, not stored
 
 
 class RecomputeOut(BaseModel):

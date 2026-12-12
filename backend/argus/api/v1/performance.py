@@ -1,12 +1,13 @@
 """Performance records of council seats: per run, aggregated, rated and checked for regressions.
 
-Records are written when a run finishes (see argus.evaluation.recorder); every read here is scoped
-to the caller's own runs, and runs in the trash are left out of aggregates.
+Records are written when a run finishes (see argus.evaluation.recorder; a run still going is read live).
+Every read here is scoped to the caller's own runs, and runs in the trash are left out of aggregates.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Literal
 
@@ -17,7 +18,7 @@ from argus.api.deps import CurrentPrincipal, DbDep, write_scope
 from argus.core.errors import Conflict, NotFound
 from argus.db.models import AgentPerformance, PerformanceOutcome, Run
 from argus.evaluation import METRICS_VERSION, aggregate
-from argus.evaluation.recorder import record_run
+from argus.evaluation.recorder import extract_run, record_run
 from argus.evaluation.schemas import (
     AggregatesOut,
     LeaderboardOut,
@@ -42,24 +43,41 @@ async def _own_run(db, owner_id: uuid.UUID, run_id: uuid.UUID) -> Run:
 
 @router.get("/runs/{run_id}", response_model=RunPerformanceOut)
 async def run_performance(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbDep) -> RunPerformanceOut:
-    """The seat records and pairwise outcomes stored for one run (empty until it has finished)."""
-    await _own_run(db, principal.id, run_id)
-    records = (
-        await db.scalars(
-            select(AgentPerformance)
-            .where(AgentPerformance.run_id == run_id, AgentPerformance.metrics_version == METRICS_VERSION)
-            .order_by(AgentPerformance.role, AgentPerformance.member_name, AgentPerformance.member_id)
-        )
-    ).all()
-    outcomes = (
-        await db.scalars(
-            select(PerformanceOutcome)
-            .where(PerformanceOutcome.run_id == run_id, PerformanceOutcome.metrics_version == METRICS_VERSION)
-            .order_by(PerformanceOutcome.id)
-        )
-    ).all()
+    """The seat records and pairwise outcomes of one run. A finished run returns the stored ones (empty
+    if none were written); a run still going returns provisional ones computed now from its events so
+    far, and nothing is stored."""
+    run = await _own_run(db, principal.id, run_id)
+    provisional = run.status not in TERMINAL_STATUSES
+    records: Sequence[AgentPerformance]
+    outcomes: Sequence[PerformanceOutcome]
+    if provisional:
+        live, outcomes = await extract_run(db, run)
+        records = sorted(live, key=lambda r: (r.role, r.member_name, r.member_id))
+    else:
+        records = (
+            await db.scalars(
+                select(AgentPerformance)
+                .where(AgentPerformance.run_id == run_id, AgentPerformance.metrics_version == METRICS_VERSION)
+                .order_by(AgentPerformance.role, AgentPerformance.member_name, AgentPerformance.member_id)
+            )
+        ).all()
+        outcomes = (
+            await db.scalars(
+                select(PerformanceOutcome)
+                .where(
+                    PerformanceOutcome.run_id == run_id, PerformanceOutcome.metrics_version == METRICS_VERSION
+                )
+                .order_by(PerformanceOutcome.id)
+            )
+        ).all()
     return RunPerformanceOut.model_validate(
-        {"run_id": run_id, "metrics_version": METRICS_VERSION, "records": records, "outcomes": outcomes},
+        {
+            "run_id": run_id,
+            "metrics_version": METRICS_VERSION,
+            "records": records,
+            "outcomes": outcomes,
+            "provisional": provisional,
+        },
         from_attributes=True,
     )
 

@@ -286,7 +286,7 @@ These need inputs the runtime does not record, or a model call:
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/v1/performance/runs/{run_id}` | the run's seat records and pairwise outcomes |
+| `GET /api/v1/performance/runs/{run_id}` | the run's seat records and pairwise outcomes; for a run still going, provisional ones (`provisional: true`, no `id`) computed now from its events and not stored |
 | `POST /api/v1/performance/runs/{run_id}/recompute` | extract again (finished runs only; `409` otherwise; needs `runs:write`) |
 | `GET /api/v1/performance/aggregates` | grouped sums, rates, means, ratios and calibration |
 | `GET /api/v1/performance/leaderboard` | Bradley-Terry ratings with bootstrap intervals |
