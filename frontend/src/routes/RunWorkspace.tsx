@@ -51,8 +51,9 @@ const CouncilMap = lazy(() => import("@/components/viz/map/CouncilMap"));
 const RunGantt = lazy(() => import("@/components/viz/gantt/RunGantt"));
 const CommsHeatmap = lazy(() => import("@/components/viz/heatmap/CommsHeatmap"));
 const RunRoute = lazy(() => import("@/components/viz/route/RunRoute"));
+const RunPerformance = lazy(() => import("@/components/viz/performance/RunPerformance"));
 
-type RunView = "timeline" | "debate" | "skills" | "browser" | "map" | "gantt" | "heatmap" | "route";
+type RunView = "timeline" | "debate" | "skills" | "browser" | "map" | "gantt" | "heatmap" | "route" | "performance";
 const VIEWS: { value: RunView; label: string; component?: ComponentType<VizProps> }[] = [
   { value: "timeline", label: "Timeline" },
   { value: "debate", label: "Debate" },
@@ -62,6 +63,7 @@ const VIEWS: { value: RunView; label: string; component?: ComponentType<VizProps
   { value: "gantt", label: "Gantt", component: RunGantt },
   { value: "heatmap", label: "Heatmap", component: CommsHeatmap },
   { value: "route", label: "Route", component: RunRoute },
+  { value: "performance", label: "Performance", component: RunPerformance },
 ];
 const VIEW_KEY = "argus.runView";
 
