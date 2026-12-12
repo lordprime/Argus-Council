@@ -2,12 +2,22 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Request, status
 
 from argus.agents.roles import DEFAULT_ROSTERS, ROLES
 from argus.api.deps import CurrentPrincipal, DbDep, write_scope
-from argus.api.schemas import CouncilIn, CouncilOut, CouncilPatch, MemberIn, MemberOut, MemberPatch, ResizeIn
+from argus.api.schemas import (
+    CouncilIn,
+    CouncilOut,
+    CouncilPatch,
+    MemberIn,
+    MemberOut,
+    MemberPatch,
+    ReplaceModelIn,
+    ResizeIn,
+)
 from argus.services import councils as svc
+from argus.services.model_catalog import ModelsView
 
 router = APIRouter(tags=["councils"], dependencies=[write_scope("councils:write")])
 
@@ -76,6 +86,21 @@ async def update_member(
 ):
     council = await svc.get_council(db, principal.id, council_id)
     return await svc.update_member(db, council, member_id, data)
+
+
+@router.post("/councils/{council_id}/members/{member_id}/replace-model", response_model=MemberOut)
+async def replace_member_model(
+    council_id: uuid.UUID,
+    member_id: uuid.UUID,
+    data: ReplaceModelIn,
+    request: Request,
+    principal: CurrentPrincipal,
+    db: DbDep,
+):
+    """Move a seat to the model the chosen strategy picks for its role (the fix for a retired model)."""
+    council = await svc.get_council(db, principal.id, council_id)
+    view = await ModelsView.for_request(request, db, principal.id)
+    return await view.replace_member_model(council, member_id, data.strategy)
 
 
 @router.delete("/councils/{council_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)

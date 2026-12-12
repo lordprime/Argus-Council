@@ -1,0 +1,377 @@
+"""The Models API: the view the page reads, preferences, feed refresh and retired-model replacement.
+
+Task 3's catalog is stood in for by monkeypatching ``candidates`` and ``live_models``, so these tests
+cover the view and the routes, not how candidates are built.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import select
+
+from argus.db.models import ModelPreference
+from argus.providers.profiles import profile_for
+from argus.services import model_catalog
+from argus.services.autocouncil import ROLE_NEEDS, Candidate, fit
+from tests.conftest import register_and_login
+
+API = "/api/v1"
+NO_COUNCIL = "00000000-0000-0000-0000-000000000000"
+
+
+@dataclass(frozen=True)
+class Seat(Candidate):
+    """A candidate carrying the fields Task 3 adds, so the view can be tested on its own."""
+
+    kind: str = ""
+    adjust: float = 0.0
+    evidence: int = 0
+    available: str = "yes"
+
+
+def cand(provider: str, model: str, **extra) -> Seat:
+    return Seat(provider, model, "balanced", "api_key", kind=provider, **extra)
+
+
+POOL = [cand("openai", "gpt-6.2-sol", adjust=2.1, evidence=37), cand("openai", "gpt-6-luna")]
+
+
+@pytest.fixture
+def catalog(monkeypatch):
+    """Patch the pool and the live lists; tests change ``state`` to steer them."""
+    state = {"pool": list(POOL), "live": {"openai": ["gpt-6.2-sol", "gpt-6-luna", "tts-1"]}}
+
+    async def fake_candidates(db, llm, owner_id, preferred=None, *, feed=None, include_excluded=False):
+        return list(state["pool"])
+
+    async def fake_live(llm, owner_id, provider_name):
+        return state["live"].get(provider_name)
+
+    monkeypatch.setattr(model_catalog, "candidates", fake_candidates)
+    monkeypatch.setattr(model_catalog, "live_models", fake_live)
+    return state
+
+
+async def make_council(client, auth, provider="openai", model="gpt-5", role="chair", name="c1"):
+    body = {"name": name, "members": [{"name": "Chair", "role": role, "provider": provider, "model": model}]}
+    r = await client.post(f"{API}/councils", json=body, headers=auth)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def key(client, auth, scopes):
+    r = await client.post(f"{API}/auth/api-keys", json={"name": "k", "scopes": scopes}, headers=auth)
+    return {"X-API-Key": r.json()["key"]}
+
+
+# ------------------------------------------------------------------ GET /models
+async def test_view_shape(client, auth, catalog):
+    r = await client.get(f"{API}/models?strategy=economy", headers=auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["strategy"] == "economy"
+    assert body["roles"] == list(ROLE_NEEDS)
+    assert set(body["feed"]) == {"enabled", "source", "fetched_at", "entries"}
+    assert body["retired_in_councils"] == []
+    sol = next(m for m in body["models"] if m["model"] == "gpt-6.2-sol")
+    assert sol["provider"] == "openai" and sol["kind"] == "openai"
+    assert set(sol["price"]) == {"input", "output", "basis"}
+    assert set(sol["prior"]) == {"reasoning", "coding", "writing", "speed", "source"}
+    assert set(sol["score"]) == {"reasoning", "coding", "writing", "speed"}
+    assert (sol["adjust"], sol["evidence"], sol["available"]) == (2.1, 37, "yes")
+    assert sol["excluded"] is False and sol["pinned_roles"] == []
+    assert sol["prior"]["reasoning"] == profile_for("gpt-6.2-sol").reasoning
+
+
+async def test_utility_matches_the_ranking_the_auto_council_uses(client, auth, catalog):
+    body = (await client.get(f"{API}/models?strategy=quality", headers=auth)).json()
+    sol = next(m for m in body["models"] if m["model"] == "gpt-6.2-sol")
+    assert set(sol["utility"]) == set(ROLE_NEEDS)
+    for role, value in sol["utility"].items():
+        assert value == fit(role, POOL[0], strategy="quality").utility
+
+
+async def test_picks_cover_every_role_and_strategy(client, auth, catalog):
+    picks = (await client.get(f"{API}/models", headers=auth)).json()["picks"]
+    assert set(picks) == set(ROLE_NEEDS)
+    chair = picks["chair"]
+    assert set(chair) == {"quality", "balanced", "economy"}
+    assert set(chair["quality"]) == {"provider", "model", "seat_usd", "pinned"}
+    assert chair["quality"]["pinned"] is False
+
+
+async def test_default_strategy_is_balanced(client, auth, catalog):
+    assert (await client.get(f"{API}/models", headers=auth)).json()["strategy"] == "balanced"
+
+
+@pytest.mark.parametrize("strategy", ["cheap", "", "QUALITY", "balanced;drop", "x" * 5000])
+async def test_bad_strategy_is_422(client, auth, catalog, strategy):
+    assert (await client.get(f"{API}/models", params={"strategy": strategy}, headers=auth)).status_code == 422
+
+
+async def test_needs_authentication(client, catalog):
+    assert (await client.get(f"{API}/models")).status_code == 401
+
+
+async def test_read_only_key_can_read(client, auth, catalog):
+    ro = await key(client, auth, [])
+    assert (await client.get(f"{API}/models", headers=ro)).status_code == 200
+
+
+async def test_empty_pool_gives_null_picks(client, auth, catalog):
+    catalog["pool"] = []
+    body = (await client.get(f"{API}/models", headers=auth)).json()
+    assert body["models"] == [] and all(
+        all(v is None for v in strategies.values()) for strategies in body["picks"].values()
+    )
+
+
+async def test_other_models_are_listed_but_not_candidates(client, auth, catalog):
+    body = (await client.get(f"{API}/models", headers=auth)).json()
+    assert body["other_models"] == [{"provider": "openai", "model": "tts-1"}]
+
+
+async def test_unreadable_list_gives_no_other_models(client, auth, catalog):
+    catalog["live"] = {}
+    assert (await client.get(f"{API}/models", headers=auth)).json()["other_models"] == []
+
+
+# ------------------------------------------------------------------ preferences
+async def put_pref(client, auth, **over):
+    body = {"provider": "openai", "model": "gpt-6-luna", "excluded": False, "pinned_roles": []} | over
+    return await client.put(f"{API}/models/preferences", json=body, headers=auth)
+
+
+async def test_exclude_keeps_the_model_listed_but_never_picked(client, auth, catalog):
+    r = await put_pref(client, auth, model="gpt-6.2-sol", excluded=True)
+    assert r.status_code == 200 and r.json()["excluded"] is True
+    body = (await client.get(f"{API}/models", headers=auth)).json()
+    assert any(m["model"] == "gpt-6.2-sol" and m["excluded"] for m in body["models"])
+    for strategies in body["picks"].values():
+        assert all(p["model"] != "gpt-6.2-sol" for p in strategies.values())
+
+
+async def test_excluding_everything_empties_the_picks(client, auth, catalog):
+    for model in ("gpt-6.2-sol", "gpt-6-luna"):
+        await put_pref(client, auth, model=model, excluded=True)
+    picks = (await client.get(f"{API}/models", headers=auth)).json()["picks"]
+    assert picks["chair"]["balanced"] is None
+
+
+async def test_pin_wins_whatever_the_strategy(client, auth, catalog):
+    r = await put_pref(client, auth, model="gpt-6-luna", pinned_roles=["chair", "chair"])
+    assert r.status_code == 200 and r.json()["pinned_roles"] == ["chair"]
+    chair = (await client.get(f"{API}/models", headers=auth)).json()["picks"]["chair"]
+    for strategy in ("quality", "balanced", "economy"):
+        assert chair[strategy]["model"] == "gpt-6-luna" and chair[strategy]["pinned"] is True
+
+
+async def test_pin_on_an_excluded_model_is_ignored(client, auth, catalog):
+    await put_pref(client, auth, model="gpt-6-luna", excluded=True, pinned_roles=["chair"])
+    chair = (await client.get(f"{API}/models", headers=auth)).json()["picks"]["chair"]
+    assert chair["balanced"]["model"] == "gpt-6.2-sol" and chair["balanced"]["pinned"] is False
+
+
+async def test_clearing_a_preference_deletes_the_row(client, auth, app, catalog):
+    await put_pref(client, auth, pinned_roles=["writer"])
+    await put_pref(client, auth)
+    async with app.state.db.sessionmaker() as s:
+        assert (await s.scalars(select(ModelPreference))).all() == []
+
+
+async def test_update_reuses_the_row(client, auth, app, catalog):
+    await put_pref(client, auth, pinned_roles=["writer"])
+    await put_pref(client, auth, excluded=True)
+    async with app.state.db.sessionmaker() as s:
+        rows = (await s.scalars(select(ModelPreference))).all()
+    assert len(rows) == 1 and rows[0].excluded and rows[0].pinned_roles == []
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"pinned_roles": ["wizard"]},
+        {"pinned_roles": "chair"},
+        {"pinned_roles": [None]},
+        {"pinned_roles": ["chair"] * 500},
+        {"excluded": "maybe"},
+        {"model": ""},
+        {"model": "m" * 5000},
+        {"provider": ""},
+    ],
+)
+async def test_bad_preference_bodies_are_422(client, auth, catalog, over):
+    assert (await put_pref(client, auth, **over)).status_code == 422
+
+
+async def test_missing_fields_are_422(client, auth, catalog):
+    r = await client.put(f"{API}/models/preferences", json={"provider": "openai"}, headers=auth)
+    assert r.status_code == 422
+
+
+async def test_unknown_model_is_404(client, auth, catalog):
+    assert (await put_pref(client, auth, model="not-a-model")).status_code == 404
+    assert (await put_pref(client, auth, provider="nope")).status_code == 404
+
+
+async def test_preferences_are_per_owner(client, auth, catalog):
+    await put_pref(client, auth, model="gpt-6.2-sol", excluded=True)
+    other = await register_and_login(client, "second@example.com")
+    body = (await client.get(f"{API}/models", headers=other)).json()
+    assert all(m["excluded"] is False for m in body["models"])
+
+
+async def test_preferences_need_the_providers_scope(client, auth, catalog):
+    assert (await put_pref(client, await key(client, auth, ["councils:write"]))).status_code == 403
+    assert (await put_pref(client, await key(client, auth, []))).status_code == 403
+    assert (await put_pref(client, await key(client, auth, ["providers:write"]))).status_code == 200
+
+
+# ------------------------------------------------------------------ feed refresh
+async def test_refresh_returns_the_new_status(client, auth, app, catalog, monkeypatch):
+    feed = app.state.price_feed
+
+    async def fake_refresh(force=False):
+        assert force is True
+        feed._fetched_at = datetime(2026, 12, 12, 8, tzinfo=UTC)
+        feed._prices = {"openai/gpt-x": (1.0, 2.0)}
+        return 1
+
+    monkeypatch.setattr(feed, "refresh", fake_refresh)
+    r = await client.post(f"{API}/models/feed/refresh", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"fetched_at": "2026-12-12T08:00:00+00:00", "entries": 1}
+
+
+async def test_refresh_is_admin_only(client, auth, catalog):
+    other = await register_and_login(client, "second@example.com")
+    assert (await client.post(f"{API}/models/feed/refresh", headers=other)).status_code == 403
+
+
+async def test_refresh_with_the_feed_off_is_409(client, auth, app, catalog, monkeypatch):
+    monkeypatch.setattr(type(app.state.price_feed), "enabled", property(lambda self: False))
+    assert (await client.post(f"{API}/models/feed/refresh", headers=auth)).status_code == 409
+
+
+async def test_refresh_that_fails_is_502(client, auth, app, catalog, monkeypatch):
+    async def fail(force=False):
+        return 0
+
+    monkeypatch.setattr(app.state.price_feed, "refresh", fail)
+    assert (await client.post(f"{API}/models/feed/refresh", headers=auth)).status_code == 502
+
+
+async def test_refresh_needs_authentication(client, catalog):
+    assert (await client.post(f"{API}/models/feed/refresh")).status_code == 401
+
+
+# ------------------------------------------------------------------ retired models
+async def test_retired_lists_only_models_missing_from_a_readable_list(client, auth, catalog):
+    council = await make_council(client, auth, model="gpt-5")
+    await make_council(client, auth, model="gpt-6-luna", name="fine")
+    retired = (await client.get(f"{API}/models", headers=auth)).json()["retired_in_councils"]
+    member = council["members"][0]
+    assert retired == [
+        {
+            "council_id": council["id"],
+            "council_name": "c1",
+            "member_id": member["id"],
+            "member_name": "Chair",
+            "role": "chair",
+            "provider": "openai",
+            "model": "gpt-5",
+        }
+    ]
+
+
+async def test_unreadable_list_flags_nothing(client, auth, catalog):
+    catalog["live"] = {}
+    await make_council(client, auth, model="gpt-5")
+    assert (await client.get(f"{API}/models", headers=auth)).json()["retired_in_councils"] == []
+
+
+async def test_an_empty_readable_list_flags_everything(client, auth, catalog):
+    catalog["live"] = {"openai": []}
+    await make_council(client, auth, model="gpt-6-luna")
+    retired = (await client.get(f"{API}/models", headers=auth)).json()["retired_in_councils"]
+    assert [r["model"] for r in retired] == ["gpt-6-luna"]
+
+
+async def test_retired_ignores_other_owners_councils(client, auth, catalog):
+    await make_council(client, auth, model="gpt-5")
+    other = await register_and_login(client, "second@example.com")
+    assert (await client.get(f"{API}/models", headers=other)).json()["retired_in_councils"] == []
+
+
+# ------------------------------------------------------------------ replace-model
+def replace_url(council, member=None):
+    return f"{API}/councils/{council['id']}/members/{(member or council['members'][0])['id']}/replace-model"
+
+
+async def test_replace_sets_the_strategys_pick_for_the_role(client, auth, catalog):
+    council = await make_council(client, auth, model="gpt-5")
+    expected = (await client.get(f"{API}/models", headers=auth)).json()["picks"]["chair"]["economy"]
+    r = await client.post(replace_url(council), json={"strategy": "economy"}, headers=auth)
+    assert r.status_code == 200, r.text
+    assert (r.json()["provider"], r.json()["model"]) == (expected["provider"], expected["model"])
+    saved = (await client.get(f"{API}/councils/{council['id']}", headers=auth)).json()
+    assert saved["members"][0]["model"] == expected["model"]
+
+
+async def test_replace_honors_pins_and_defaults_to_balanced(client, auth, catalog):
+    await put_pref(client, auth, model="gpt-6-luna", pinned_roles=["chair"])
+    council = await make_council(client, auth, model="gpt-5")
+    r = await client.post(replace_url(council), json={}, headers=auth)
+    assert r.status_code == 200 and r.json()["model"] == "gpt-6-luna"
+
+
+async def test_replace_works_for_a_custom_role(client, auth, catalog):
+    council = await make_council(client, auth, model="gpt-5", role="worker")
+    r = await client.post(replace_url(council), json={"strategy": "quality"}, headers=auth)
+    assert r.status_code == 200 and r.json()["model"] in {"gpt-6.2-sol", "gpt-6-luna"}
+
+
+async def test_replace_with_no_candidates_is_409(client, auth, catalog):
+    council = await make_council(client, auth, model="gpt-5")
+    catalog["pool"] = []
+    r = await client.post(replace_url(council), json={"strategy": "balanced"}, headers=auth)
+    assert r.status_code == 409
+    saved = (await client.get(f"{API}/councils/{council['id']}", headers=auth)).json()
+    assert saved["members"][0]["model"] == "gpt-5"
+
+
+@pytest.mark.parametrize("body", [{"strategy": "cheap"}, {"strategy": 3}, {"strategy": None}, []])
+async def test_replace_bad_strategy_is_422(client, auth, catalog, body):
+    council = await make_council(client, auth)
+    assert (await client.post(replace_url(council), json=body, headers=auth)).status_code == 422
+
+
+async def test_replace_in_someone_elses_council_is_404(client, auth, catalog):
+    council = await make_council(client, auth)
+    other = await register_and_login(client, "second@example.com")
+    r = await client.post(replace_url(council), json={"strategy": "balanced"}, headers=other)
+    assert r.status_code == 404
+
+
+async def test_replace_unknown_member_or_council_is_404(client, auth, catalog):
+    council = await make_council(client, auth)
+    assert (
+        await client.post(replace_url(council, {"id": NO_COUNCIL}), json={}, headers=auth)
+    ).status_code == 404
+    ghost = {"id": NO_COUNCIL, "members": [{"id": NO_COUNCIL}]}
+    assert (await client.post(replace_url(ghost), json={}, headers=auth)).status_code == 404
+    bad = f"{API}/councils/not-a-uuid/members/x/replace-model"
+    assert (await client.post(bad, json={}, headers=auth)).status_code == 422
+
+
+async def test_replace_needs_the_councils_scope(client, auth, catalog):
+    council = await make_council(client, auth)
+    read_only = await key(client, auth, [])
+    assert (await client.post(replace_url(council), json={}, headers=read_only)).status_code == 403
+    wrong = await key(client, auth, ["providers:write"])
+    assert (await client.post(replace_url(council), json={}, headers=wrong)).status_code == 403
+    right = await key(client, auth, ["councils:write"])
+    assert (await client.post(replace_url(council), json={}, headers=right)).status_code == 200
