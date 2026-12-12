@@ -113,6 +113,10 @@ class Settings(BaseSettings):
     # in the outbox and are resumed by the next process). Keep it below the container stop grace.
     webhook_shutdown_grace_s: float = Field(default=5.0, ge=0, le=60)
 
+    # Public price feed used to price models that have no listed price (empty = off). It is a plain
+    # GET with no key and no cookies. See argus/services/price_feed.py.
+    model_price_feed_url: str = "https://openrouter.ai/api/v1/models"
+
     # Data retention (days; 0 = keep forever). See argus/services/retention.py.
     retention_run_days: int = Field(default=0, ge=0)  # finished runs + events + artifacts + blobs
     retention_event_days: int = Field(default=0, ge=0)  # event log of finished runs only

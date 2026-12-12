@@ -64,6 +64,7 @@ from argus.services.audit import audit
 from argus.services.cli_agents import CLIAgents
 from argus.services.features import FeatureSwitches
 from argus.services.llm import LLMRouter
+from argus.services.price_feed import PriceFeed
 from argus.services.retention import RetentionService
 from argus.services.runs import BlockingWaits
 from argus.services.webhooks import WebhookDispatcher
@@ -181,6 +182,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.retention = RetentionService(app.state.db.sessionmaker, settings)
         # Long-lived loop: kept out of app.state.background (which shutdown awaits) and cancelled first.
         app.state.periodic = set()
+        app.state.price_feed = PriceFeed(app.state.db.sessionmaker, settings)
+        await app.state.price_feed.load()
+        if app.state.price_feed.enabled:
+            app.state.periodic.add(asyncio.create_task(app.state.price_feed.loop(), name="price-feed"))
         if settings.retention_enabled:
             app.state.periodic.add(asyncio.create_task(app.state.retention.loop(), name="retention"))
         log.info("argus.started", env=settings.env, version=__version__)

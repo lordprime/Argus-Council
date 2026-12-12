@@ -707,3 +707,29 @@ class PerformanceOutcome(Base):
     b_model: Mapped[str] = mapped_column(String(270), default="")
     result: Mapped[float] = mapped_column(Float)  # 1: a won, 0: b won, 0.5: a tie
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ModelPrice(Base):
+    """A list price from the public price feed (USD per million tokens), keyed by the feed's id."""
+
+    __tablename__ = "model_prices"
+
+    catalog_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    input: Mapped[float] = mapped_column(Float)
+    output: Mapped[float] = mapped_column(Float)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ModelPreference(Base):
+    """An owner's choice about one model: keep it out of automatic picks, or pin it to roles."""
+
+    __tablename__ = "model_preferences"
+    __table_args__ = (UniqueConstraint("owner_id", "provider", "model"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(200))
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    pinned_roles: Mapped[list[Any]] = mapped_column(default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

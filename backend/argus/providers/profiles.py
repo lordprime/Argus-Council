@@ -24,7 +24,7 @@ from argus.providers.pricing import get_price
 
 Dimension = Literal["reasoning", "coding", "writing", "speed"]
 DIMENSIONS: tuple[Dimension, ...] = ("reasoning", "coding", "writing", "speed")
-CostBasis = Literal["listed", "reference", "estimated", "subscription", "self_hosted"]
+CostBasis = Literal["listed", "feed", "reference", "estimated", "subscription", "self_hosted"]
 
 
 @dataclass(frozen=True)
@@ -177,7 +177,9 @@ def profile_for(model: str) -> ModelProfile:
     )
 
 
-def price_for(model: str, *, auth: str = "api_key", self_hosted: bool = False) -> CallPrice:
+def price_for(
+    model: str, *, auth: str = "api_key", self_hosted: bool = False, feed: CallPrice | None = None
+) -> CallPrice:
     """What one token of ``model`` costs this owner on this route (USD per Mtok)."""
     if auth == "account":
         return CallPrice(0.0, 0.0, "subscription")
@@ -186,6 +188,8 @@ def price_for(model: str, *, auth: str = "api_key", self_hosted: bool = False) -
     listed = get_price(model)
     if listed is not None:
         return CallPrice(listed.input, listed.output, "listed")
+    if feed is not None:
+        return feed
     ref = _REFERENCE_PRICES.get(model) or _REFERENCE_PRICES.get(_key(model))
     if ref is not None:
         return CallPrice(ref[0], ref[1], "reference")

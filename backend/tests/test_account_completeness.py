@@ -49,7 +49,7 @@ NOW = datetime.now(UTC)
 # Tables exported with their own layout rather than as <table>.json.
 SPECIAL_LAYOUT = {"users", "runs", "run_events", "artifacts", "council_members"}
 # Instance-wide tables that belong to no user.
-NOT_USER_DATA = {"feature_switches"}
+NOT_USER_DATA = {"feature_switches", "model_prices"}
 
 
 async def _uid(client, headers) -> uuid.UUID:
