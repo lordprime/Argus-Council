@@ -109,6 +109,10 @@ Migrations 0025 to 0027 apply on start.
 
 ### Fixed
 
+- **The live browser no longer reads pages before they have shown their content.** After `open`,
+  `click`, `back` and `forward` it waits up to 5 seconds for the network to go quiet before taking
+  the snapshot and screenshot. Bing, for one, loads its results page twice and shows the results
+  only in the second load, so agents saw a blank results page and an empty snapshot.
 - **A provider failure outside a plan step no longer fails the run and loses its work.** Planning
   falls back to the mode's default plan, the final synthesis falls back to the council's work so
   far, and the debate's compile falls back to the writer; each records a `phase.degraded` event.

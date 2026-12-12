@@ -114,7 +114,10 @@ Routes (engine-neutral; the API never sees agent-browser commands):
 - `POST /sessions/{id}/actions` → one action, returns the result: `open`, `snapshot`
   (interactive-only by default, full on request), `click`, `scroll`, `get_text`, `back`,
   `forward`, `wait`. Each returns the new URL, title, a snapshot and a JPEG screenshot taken after
-  the action. Any other action is refused by the service itself, not only by the tool.
+  the action. After `open`, `click`, `back` and `forward` the service first waits up to 5 s for the
+  network to go quiet (`wait --load networkidle`), because many pages show their content with
+  scripts after the load event. Any other action is refused by the service itself, not only by the
+  tool.
 - `GET /sessions/{id}/stream` → a streaming HTTP response relaying the session's local WebSocket
   frames. The stream server binds localhost inside the container and is never exposed.
 - `DELETE /sessions/{id}`. Sessions are also reaped on idle (5 min) and when a run ends.

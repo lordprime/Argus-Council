@@ -54,6 +54,7 @@ from argus.browser.limits import (
     AGENT_BROWSER_LOAD_WAIT_S,
     CLIENT_MARGIN_S,
     DEFAULT_ACTION_TIMEOUT_S,
+    SETTLE_MAX_S,
     SLOT_WAIT_S,
     START_TIMEOUT_S,
     action_budget,
@@ -403,6 +404,7 @@ def test_action_policy_denies_every_write_action():
         "back",
         "forward",
         "wait",
+        "waitforloadstate",  # `wait --load networkidle`, the settle wait after a page change
         "tab_list",
         "tab_switch",
         "tab_close",
@@ -1283,6 +1285,115 @@ async def test_agent_browser_click_follows_a_new_tab(tmp_path):
     await engine.act("s1", "click", {"ref": "@e3"})
     commands = [c for c, _ in seen]
     assert commands[:4] == [("click", "@e3"), ("tab",), ("tab", "t2"), ("tab", "close", "t1")]
+
+
+SETTLE = ("wait", "--load", "networkidle", "--timeout")
+
+
+def _settles(seen: list) -> list[tuple]:
+    return [c for c, _ in seen if c[:4] == SETTLE]
+
+
+@pytest.mark.parametrize(
+    ("action", "args", "first"),
+    [
+        ("open", {"url": "https://www.bing.com/search?q=x"}, ("open", "https://www.bing.com/search?q=x")),
+        ("click", {"ref": "@e3"}, ("click", "@e3")),
+        ("back", {}, ("back",)),
+        ("forward", {}, ("forward",)),
+    ],
+)
+async def test_page_changes_settle_before_the_page_is_read(tmp_path, action, args, first):
+    """A page read at its load event can still hide its content (Bing reveals results ~1 s later),
+    so every action that can change the page waits for the network to go quiet first."""
+    engine, _ = _ab_engine(tmp_path, action_timeout_s=30.0)
+    seen: list = []
+    _scripted_cli(engine, {}, seen)
+    await engine.act("s1", action, args)
+    commands = [c for c, _ in seen]
+    assert commands[0] == first
+    settle = commands.index(_settles(seen)[0])
+    assert settle < commands.index(("snapshot", "-i")) < [c[0] for c in commands].index("screenshot")
+    assert len(_settles(seen)) == 1
+    assert commands[settle] == (*SETTLE, str(int(SETTLE_MAX_S * 1000)))
+
+
+async def test_a_click_settles_on_the_tab_it_opened(tmp_path):
+    engine, _ = _ab_engine(tmp_path)
+    seen: list = []
+    tabs = {"success": True, "data": {"tabs": [{"tabId": "t1"}, {"tabId": "t2"}]}}
+    _scripted_cli(engine, {("tab",): tabs}, seen)
+    await engine.act("s1", "click", {"ref": "@e3"})
+    commands = [c for c, _ in seen]
+    assert commands.index(("tab", "close", "t1")) < commands.index(_settles(seen)[0])
+
+
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [("snapshot", {}), ("get_text", {}), ("scroll", {}), ("wait", {"ms": 500}), ("wait", {"ref": "@e1"})],
+)
+async def test_actions_that_keep_the_page_do_not_settle(tmp_path, action, args):
+    engine, _ = _ab_engine(tmp_path, action_timeout_s=30.0)
+    seen: list = []
+    _scripted_cli(engine, {}, seen)
+    await engine.act("s1", action, args)
+    assert _settles(seen) == []
+
+
+async def test_a_failed_navigation_is_not_settled(tmp_path):
+    engine, _ = _ab_engine(tmp_path)
+    seen: list = []
+    refused = {"success": False, "error": "net::ERR_NAME_NOT_RESOLVED"}
+    _scripted_cli(engine, {("open", "https://nowhere.invalid/"): refused}, seen)
+    result = await engine.act("s1", "open", {"url": "https://nowhere.invalid/"})
+    assert result.error and "ERR_NAME_NOT_RESOLVED" in result.error
+    assert _settles(seen) == []
+
+
+async def test_a_page_that_never_goes_quiet_is_still_read(tmp_path):
+    """Polling or WebSockets keep networkidle from arriving: the wait runs out and the page is read."""
+    engine, _ = _ab_engine(tmp_path)
+    seen: list = []
+    _scripted_cli(
+        engine,
+        {
+            (*SETTLE, str(int(SETTLE_MAX_S * 1000))): "timeout",
+            ("snapshot", "-i"): {"success": True, "data": {"snapshot": '- link "Live" [ref=e1]'}},
+            ("get", "url"): {"success": True, "data": {"url": "https://chatty.example/"}},
+        },
+        seen,
+    )
+    result = await engine.act("s1", "open", {"url": "https://chatty.example/"})
+    assert result.error is None
+    assert result.url == "https://chatty.example/"
+    assert '- link "Live" [ref=e1]' in result.snapshot
+    assert result.screenshot == b"\xff\xd8shot"
+
+
+async def test_the_settle_wait_shrinks_with_the_time_left(tmp_path):
+    # back gets only the action budget (8 s here), so the wait takes a quarter of what is left.
+    engine, _ = _ab_engine(tmp_path, action_timeout_s=8.0)
+    seen: list = []
+    _scripted_cli(engine, {}, seen)
+    await engine.act("s1", "back", {})
+    (settle,) = _settles(seen)
+    assert 0 < int(settle[-1]) <= 2000
+
+
+async def test_no_settle_wait_when_the_budget_is_spent(tmp_path):
+    engine, _ = _ab_engine(tmp_path, action_timeout_s=1.0)
+    seen: list = []
+    _scripted_cli(engine, {}, seen)
+    await engine.act("s1", "back", {})
+    assert _settles(seen) == []
+
+
+def test_settle_wait_is_only_reachable_by_the_engine():
+    """The model's own `wait` builds `wait <ms>` or `wait <ref>`: it can never ask for a load-state wait."""
+    for args in ({"ms": 500}, {"ref": "@e1"}, {}):
+        assert "--load" not in build_command("wait", args)
+    with pytest.raises(ValueError):
+        build_command("wait", {"ref": "--load"})
 
 
 async def test_agent_browser_timeout_is_an_actionable_error(tmp_path):

@@ -34,6 +34,8 @@ from urllib.parse import urlsplit
 
 from argus.browser.limits import (
     DEFAULT_ACTION_TIMEOUT_S,
+    SETTLE_ACTIONS,
+    SETTLE_MAX_S,
     START_TIMEOUT_S,
     action_budget,
     action_timeout_from_env,
@@ -62,6 +64,7 @@ _POLICY_ALLOW = (
     "back",
     "forward",
     "wait",
+    "waitforloadstate",  # the engine's own settle wait after a page change (never the model's)
     "tab_list",
     "tab_switch",
     "tab_close",
@@ -1283,6 +1286,12 @@ class AgentBrowserEngine:
 
         if action == "click" and left() > 1:
             await self._follow_newest_tab(s, left)
+        if action in SETTLE_ACTIONS and reply.ok and left() > 2:
+            # Read the page once its scripts have shown it: a page read right at its load event can
+            # still have its content hidden. Running out of time here is fine, the page is read as is.
+            settle_ms = int(min(SETTLE_MAX_S, left(0.25)) * 1000)
+            settle = ["wait", "--load", "networkidle", "--timeout", str(settle_ms)]
+            await self._cli(s, settle, limit_s=settle_ms / 1000 + 2)
 
         content, boundary = "", None
         if action in ("snapshot", "get_text"):

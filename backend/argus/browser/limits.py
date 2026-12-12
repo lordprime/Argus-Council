@@ -39,6 +39,13 @@ READBACK_MIN_S = 10.0
 # Actions that may load a page. A click only waits for the click itself, but the next command
 # queues behind any load agent-browser is still waiting for, so a click gets the same room.
 NAVIGATING_ACTIONS = frozenset({"open", "click"})
+# Many pages show their content with scripts after the load event (Bing loads its results page
+# twice and shows the results only in the second load; the network goes quiet 2 to 4 s after the
+# first load event), so after an action that can change the page the service waits up to this long
+# for the network to go quiet before it reads the page back. A page that never goes quiet
+# (polling, WebSockets) is read when the wait runs out.
+SETTLE_ACTIONS = NAVIGATING_ACTIONS | {"back", "forward"}
+SETTLE_MAX_S = 5.0
 # A session request waits this long for a free slot before the service answers "busy".
 SLOT_WAIT_S = 30.0
 # Chrome must open its debugging port within this time of being started.
