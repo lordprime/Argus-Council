@@ -10,7 +10,7 @@ import argus.services.llm as llm_mod
 from argus.db.models import ProviderConfig
 from argus.providers.anthropic import DEFAULT_BASE_URL, AnthropicProvider
 from argus.providers.base import ProviderError
-from argus.providers.health import HealthResult, classify_error, failure, key_hint
+from argus.providers.health import HealthResult, classify_error, failure, is_model_missing, key_hint
 from argus.providers.mock import MockProvider
 from argus.providers.types import CompletionRequest, Message
 from argus.services.llm import Route
@@ -61,6 +61,28 @@ def test_failure_detail_is_truncated():
     assert res.status == "error" and len(res.detail) == 300 and res.latency_ms == 5 and not res.ok
 
 
+# ------------------------------------------------------------------ missing model
+@pytest.mark.parametrize(
+    ("exc", "model", "expected"),
+    [
+        (ProviderError.from_status("p", 404, "The model `gpt-9` does not exist"), "gpt-9", True),
+        (ProviderError.from_status("p", 404, "anything at all"), "gpt-9", True),
+        (ProviderError.from_status("p", 400, "error code: model_not_found"), "gpt-9", True),
+        (ProviderError.from_status("p", 400, "unknown model gpt-9 requested"), "gpt-9", True),
+        (ProviderError.from_status("p", 401, "model gpt-9 model_not_found"), "gpt-9", False),
+        (ProviderError.from_status("p", 429, "model gpt-9 slow down"), "gpt-9", False),
+        (ProviderError.from_status("p", 500, "model_not_found"), "gpt-9", False),
+        (ProviderError.from_status("p", 400, "max_tokens too large"), "gpt-9", False),
+        (ProviderError("model_not_found", provider="p"), "gpt-9", False),  # no status
+        (ValueError("model_not_found"), "gpt-9", False),
+        (ProviderError.from_status("p", 400, "bad request"), "", False),  # empty id never matches
+        (ProviderError.from_status("p", 404, "x"), "", True),  # 404 alone is enough
+    ],
+)
+def test_is_model_missing(exc, model, expected):
+    assert is_model_missing(exc, model) is expected
+
+
 # ------------------------------------------------------------------ fake providers via the router
 class Fake(MockProvider):
     """Mock that fails according to ``options.fail``: an HTTP status, "connect", or nothing."""
@@ -78,6 +100,11 @@ class Fake(MockProvider):
     async def complete(self, request):
         self._maybe_fail()
         return await super().complete(request)
+
+    async def stream(self, request):
+        self._maybe_fail()
+        async for event in super().stream(request):
+            yield event
 
     async def list_models(self):
         self._maybe_fail()
@@ -193,6 +220,48 @@ async def test_passive_health_from_real_calls(app, client, auth, fake_build):
     assert listed["bad"]["health_status"] == "auth_failed"
     assert "401" in listed["bad"]["health_detail"]
     assert listed["good"]["health_status"] == "ok" and listed["good"]["health_latency_ms"] is not None
+
+
+async def test_missing_model_leaves_health_alone(app, client, auth, fake_build):
+    llm = app.state.llm
+    await _create(client, auth, "gone", options={"fail": "404"})
+    noted = []
+    llm.note_health = lambda provider, result: noted.append(result)
+    req = CompletionRequest(model="gpt-old", messages=[Message.user("x")])
+    with pytest.raises(ProviderError) as info:
+        await llm.complete(req, Route("gone", "gpt-old"), owner_id=await _owner(app))
+    assert str(info.value) == "gpt-old is no longer offered by gone; pick another model on the Models page"
+    assert info.value.status == 404 and info.value.retryable is False
+    assert noted == []
+
+
+async def test_other_failures_still_mark_health(app, client, auth, fake_build):
+    llm = app.state.llm
+    await _create(client, auth, "bad", options={"fail": "500"})
+    noted = []
+    llm.note_health = lambda provider, result: noted.append(result.status)
+    req = CompletionRequest(model="m", messages=[Message.user("x")])
+    with pytest.raises(ProviderError):
+        await llm.complete(req, Route("bad", "m"), owner_id=await _owner(app))
+    assert noted == ["error"]
+
+
+async def test_missing_model_on_stream_leaves_health_alone(app, client, auth, fake_build):
+    llm = app.state.llm
+    await _create(client, auth, "gone", options={"fail": "404"})
+    noted = []
+    llm.note_health = lambda provider, result: noted.append(result)
+
+    req = CompletionRequest(model="gpt-old", messages=[Message.user("x")])
+    with pytest.raises(ProviderError, match="no longer offered"):
+        async for _ in llm.stream(req, Route("gone", "gpt-old"), owner_id=await _owner(app)):
+            pass
+    assert noted == []
+
+
+async def _owner(app):
+    async with app.state.db.sessionmaker() as s:
+        return (await s.execute(select(ProviderConfig.owner_id))).scalar_one()
 
 
 async def test_passive_health_throttled_and_nonblocking(app, auth, client, fake_build):

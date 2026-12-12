@@ -33,7 +33,7 @@ from argus.db.models import ProviderConfig
 from argus.providers.base import Provider, ProviderError, retry_delay, with_retries
 from argus.providers.catalog import KINDS, build_provider
 from argus.providers.cli.provider import CLI_PROVIDERS
-from argus.providers.health import HealthResult, failure
+from argus.providers.health import HealthResult, failure, is_model_missing
 from argus.providers.mock import MockProvider
 from argus.providers.pricing import register_pricing
 from argus.providers.profiles import register_profile
@@ -254,6 +254,23 @@ class LLMRouter:
         self._health_tasks.add(task)
         task.add_done_callback(self._health_done)
 
+    def _explain_missing_model(
+        self, provider: Provider, model: str, exc: ProviderError, elapsed_ms: int | None = None
+    ) -> ProviderError:
+        """Record the failure against the provider's health, unless the model itself is gone.
+
+        A missing model gets a plain, actionable error and leaves health alone.
+        """
+        if not is_model_missing(exc, model):
+            self.note_health(provider, failure(exc, elapsed_ms))
+            return exc
+        return ProviderError(
+            f"{model} is no longer offered by {provider.name}; pick another model on the Models page",
+            provider=provider.name,
+            status=exc.status,
+            retryable=False,
+        )
+
     def remember_health(self, config_id: uuid.UUID, result: HealthResult) -> None:
         """Record a health result persisted elsewhere (e.g. an explicit test) for throttling."""
         self._health_last[config_id] = (result.status, time.monotonic())
@@ -326,8 +343,9 @@ class LLMRouter:
                         base_delay=self.retry_base_delay,
                     )
                 except ProviderError as exc:
-                    self.note_health(provider, failure(exc, _elapsed_ms(start)))
-                    raise
+                    raise self._explain_missing_model(
+                        provider, request.model, exc, _elapsed_ms(start)
+                    ) from exc
                 self.note_health(provider, HealthResult("ok", latency_ms=_elapsed_ms(start)))
             except (ProviderError, NotFound) as exc:
                 if first_error is None:
@@ -393,10 +411,10 @@ class LLMRouter:
                 return
             except ProviderError as exc:
                 record_llm_error(provider, exc)
-                self.note_health(provider, failure(exc, _elapsed_ms(start)))
-                if emitted or not exc.retryable or attempt == attempts:
-                    raise
-                delay = retry_delay(attempt, exc, base_delay=self.retry_base_delay)
+                err = self._explain_missing_model(provider, request.model, exc, _elapsed_ms(start))
+                if emitted or not err.retryable or attempt == attempts:
+                    raise err from exc
+                delay = retry_delay(attempt, err, base_delay=self.retry_base_delay)
                 log.warning(
                     "llm.stream_retry", provider=route.provider, attempt=attempt, delay=round(delay, 2)
                 )

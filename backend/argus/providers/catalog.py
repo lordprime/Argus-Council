@@ -45,7 +45,7 @@ KINDS: dict[str, ProviderKind] = {
             "openai",
             "https://api.openai.com/v1",
             True,
-            suggested_models=("gpt-5", "gpt-5-mini", "gpt-4.1"),
+            suggested_models=("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"),
         ),
         ProviderKind(
             "gemini",

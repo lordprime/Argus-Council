@@ -66,6 +66,21 @@ def classify_error(exc: BaseException) -> tuple[HealthStatus, str]:
     return "error", _detail(f"{type(exc).__name__}: {exc}")
 
 
+def is_model_missing(exc: BaseException, model: str) -> bool:
+    """True when the provider says the requested model does not exist (retired or mistyped).
+
+    That is a stale model id, not a sick provider, so it must not change connection health.
+    """
+    if not isinstance(exc, ProviderError):
+        return False
+    if exc.status == 404:
+        return True
+    if exc.status == 400:
+        text = str(exc).lower()
+        return "model_not_found" in text or (bool(model) and model.lower() in text)
+    return False
+
+
 def failure(exc: BaseException, latency_ms: int | None = None) -> HealthResult:
     status, detail = classify_error(exc)
     return HealthResult(status=status, detail=detail, latency_ms=latency_ms)
