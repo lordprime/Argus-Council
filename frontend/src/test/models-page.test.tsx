@@ -31,14 +31,14 @@ const DATA = (over: Partial<ModelsResponse> = {}): ModelsResponse => ({
       price: { input: 2.5, output: 10, basis: "feed" },
       prior: { reasoning: 88, coding: 87, writing: 86, speed: 70, source: "catalog" },
       score: { reasoning: 90.1, coding: 89.1, writing: 88.1, speed: 72.1 },
-      adjust: 2.1, evidence: 37, available: "yes", excluded: false, pinned_roles: ["chair"],
+      utility: { chair: 0.9, analyst: 0.4 }, adjust: 2.1, evidence: 37, available: "yes", excluded: false, pinned_roles: ["chair"],
     },
     {
       provider: "anthropic", kind: "anthropic", model: "claude-haiku-9",
       price: { input: 0.25, output: 1.25, basis: "listed" },
       prior: { reasoning: 60, coding: 60, writing: 60, speed: 90, source: "heuristic" },
       score: { reasoning: 60, coding: 60, writing: 60, speed: 90 },
-      adjust: 0, evidence: 0, available: "no", excluded: true, pinned_roles: [],
+      utility: { chair: 0.3, analyst: 0.8 }, adjust: 0, evidence: 0, available: "no", excluded: true, pinned_roles: [],
     },
   ],
   other_models: [{ provider: "openai", model: "tts-1" }],
@@ -78,6 +78,9 @@ function setup(opts: { data?: ModelsResponse; admin?: boolean; fail?: boolean } 
   return { calls, ...view };
 }
 
+const modelOrder = () =>
+  within(modelsTable()).getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("cell")[1]?.querySelector("span")?.textContent);
+
 const modelsTable = () => screen.getByRole("table", { name: /^Models/ });
 const rowOf = async (model: string) => {
   const table = await screen.findByRole("table", { name: /^Models/ });
@@ -97,16 +100,17 @@ describe("Models page", () => {
     expect(within(row).getByText("$2.50 / $10.00")).toBeInTheDocument();
     expect(within(row).getByText("Feed")).toBeInTheDocument();
     expect(within(row).getByText("90")).toBeInTheDocument();
-    expect(row.querySelector("[title*='+2.1 from 37 runs']")).not.toBeNull();
+    expect(within(row).getByText("Scores: built-in, +2.1 from 37 runs")).toBeInTheDocument();
     expect(within(row).queryByText("Unavailable")).toBeNull();
     // Excluded rows are hidden until asked for.
     expect(within(modelsTable()).queryByText("claude-haiku-9")).toBeNull();
     await userEvent.click(screen.getByRole("switch", { name: /show excluded/i }));
     const gone = await rowOf("claude-haiku-9");
     expect(within(gone).getByText("Unavailable")).toBeInTheDocument();
+    expect(within(gone).queryByText("Not checked")).toBeNull();
     expect(within(gone).getByText("Listed")).toBeInTheDocument();
     expect(within(gone).getByRole("button", { name: /^Include/ })).toBeInTheDocument();
-    expect(gone.querySelector("[title*='built-in']")).not.toBeNull();
+    expect(within(gone).getByText("Scores: built-in")).toBeInTheDocument();
   });
 
   it("refetches with the chosen strategy", async () => {
@@ -204,6 +208,37 @@ describe("Models page", () => {
     expect(within(modelsTable()).queryByText("claude-haiku-9")).toBeNull();
     await userEvent.type(search, "zzz-nothing");
     expect(screen.getByText(/no models match/i)).toBeInTheDocument();
+  });
+
+  it("sorts by utility for chair, and re-sorts by role and by strategy", async () => {
+    const mk = (model: string, utility?: Record<string, number>) => ({ ...(DATA().models[0] as ModelEntry), model, excluded: false, utility });
+    const get = (economy: boolean) => ({
+      ...DATA(),
+      models: [
+        mk("alpha", { chair: economy ? 1 : 5, analyst: 1 }),
+        mk("beta", { chair: economy ? 5 : 1, analyst: 2 }),
+        mk("gamma", undefined),
+      ],
+    });
+    useSession.setState({ user: null, status: "authenticated" } as never);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => json(get(String(input).includes("economy"))));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={qc}><MemoryRouter><Models /></MemoryRouter></QueryClientProvider>);
+    await screen.findByRole("table", { name: /^Models/ });
+    expect(modelOrder()).toEqual(["alpha", "beta", "gamma"]); // gamma has no utility: last
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: /sort by role fit/i }), "analyst");
+    expect(modelOrder()).toEqual(["beta", "alpha", "gamma"]);
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: /sort by role fit/i }), "chair");
+    await userEvent.click(screen.getByRole("radio", { name: "Economy" }));
+    await waitFor(() => expect(modelOrder()).toEqual(["beta", "alpha", "gamma"]));
+  });
+
+  it("labels an unreadable provider list as Not checked, not Unavailable", async () => {
+    const base = DATA();
+    setup({ data: { ...base, models: [{ ...(base.models[0] as ModelEntry), available: "unknown" }] } });
+    const row = await rowOf("gpt-6.2-sol");
+    expect(within(row).getByText("Not checked")).toBeInTheDocument();
+    expect(within(row).queryByText("Unavailable")).toBeNull();
   });
 
   it("survives absurd data without crashing", async () => {

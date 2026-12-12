@@ -18,6 +18,8 @@ export interface ModelEntry {
   prior: { reasoning: number; coding: number; writing: number; speed: number; source: string };
   score: { reasoning: number; coding: number; writing: number; speed: number };
   /** Points the owner's runs moved the score, and how many seat records back it. */
+  /** Auto-council utility per role under the requested strategy (higher is better). */
+  utility?: Record<string, number>;
   adjust: number;
   evidence: number;
   available: "yes" | "no" | "unknown";

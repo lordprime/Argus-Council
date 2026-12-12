@@ -5,6 +5,7 @@ import { ConnectionsPage } from "@/components/connections/ConnectionsNav";
 import {
   Badge, Button, Callout, Card, CardTitle, EmptyState, ErrorState, Segmented, SelectField, Skeleton, TextField, Toggle,
 } from "@/components/ui";
+import { isAdminUser, type SessionUser } from "@/features/admin/queries";
 import { fmtUsd } from "@/features/insights/logic";
 import {
   STRATEGIES, useModels, useRefreshFeed, useReplaceModel, useSetModelPreference,
@@ -32,17 +33,14 @@ const finite = (n: unknown): n is number => typeof n === "number" && Number.isFi
 /** Money for display: a missing, NaN or negative amount shows a dash instead of garbage. */
 const money = (n: unknown) => (finite(n) && n >= 0 ? fmtUsd(n) : "—");
 const score = (n: unknown) => (finite(n) ? String(Math.round(Math.min(100, Math.max(0, n)))) : "—");
-const meanScore = (m: ModelEntry) => {
-  const v = DIMENSIONS.map((d) => m.score?.[d]).filter(finite);
-  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : -1;
-};
-
-/** Where a score came from: the built-in prior, plus how far the owner's own runs moved it. */
-function scoreNote(m: ModelEntry, dim: (typeof DIMENSIONS)[number]) {
-  const prior = finite(m.prior?.[dim]) ? `Prior ${Math.round(m.prior[dim])}` : "No prior";
-  if (!finite(m.evidence) || m.evidence <= 0 || !finite(m.adjust)) return `${prior} · built-in`;
-  return `${prior} · ${m.adjust >= 0 ? "+" : ""}${m.adjust.toFixed(1)} from ${m.evidence} runs`;
+/** Where the scores came from: built-in, plus how far the owner's own runs moved them. */
+function scoreNote(m: ModelEntry) {
+  if (!finite(m.evidence) || m.evidence <= 0 || !finite(m.adjust)) return "built-in";
+  return `built-in, ${m.adjust >= 0 ? "+" : ""}${m.adjust.toFixed(1)} from ${m.evidence} runs`;
 }
+
+/** Utility of a model for a role under the current strategy; missing or odd values sort last. */
+const utilityFor = (m: ModelEntry, role: string) => (finite(m.utility?.[role]) ? m.utility[role] : Number.NEGATIVE_INFINITY);
 
 // ------------------------------------------------------------------ header
 function FeedLine({ feed, isAdmin }: { feed?: ModelsResponse["feed"]; isAdmin: boolean }) {
@@ -145,6 +143,7 @@ function ModelRow({ m, roles }: { m: ModelEntry; roles: string[] }) {
       <td className="py-2 pr-3 max-w-[22rem]">
         <span className="font-mono text-xs break-all">{m.model}</span>
         {m.excluded && <Badge className="ml-1">Excluded</Badge>}
+        <p className="text-xs text-fg-subtle">Scores: {scoreNote(m)}</p>
         {(m.pinned_roles ?? []).length > 0 && <p className="text-xs text-fg-subtle">Pinned: {m.pinned_roles.join(", ")}</p>}
       </td>
       <td className="py-2 pr-3 whitespace-nowrap">
@@ -152,13 +151,12 @@ function ModelRow({ m, roles }: { m: ModelEntry; roles: string[] }) {
         <Badge tone={basis?.tone ?? "neutral"}><span title={basis?.hint}>{basis?.label ?? "Unknown"}</span></Badge>
       </td>
       {DIMENSIONS.map((d) => (
-        <td key={d} className="py-2 pr-3 tabular"><span title={scoreNote(m, d)}>{score(m.score?.[d])}</span></td>
+        <td key={d} className="py-2 pr-3 tabular">{score(m.score?.[d])}</td>
       ))}
       <td className="py-2 pr-3">
         {m.available === "yes" ? <Badge tone="success">Available</Badge>
-          : <span title={m.available === "unknown" ? "The provider's model list could not be read" : "The provider no longer lists it"}>
-            <Badge tone="warning">Unavailable</Badge>
-          </span>}
+          : m.available === "unknown" ? <Badge>Not checked</Badge>
+          : <Badge tone="warning">Unavailable</Badge>}
       </td>
       <td className="py-2">
         <div className="flex flex-wrap items-start gap-1">
@@ -176,14 +174,17 @@ function ModelsCard({ data }: { data: ModelsResponse }) {
   const [provider, setProvider] = useState("");
   const [query, setQuery] = useState("");
   const [showExcluded, setShowExcluded] = useState(false);
+  const roles = data.roles ?? [];
+  const [chosenRole, setRole] = useState("chair");
+  const role = roles.includes(chosenRole) ? chosenRole : (roles[0] ?? "");
   const all = useMemo(() => data.models ?? [], [data.models]);
   const providers = useMemo(() => [...new Set(all.map((m) => m.provider))].sort(), [all]);
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return all
       .filter((m) => (showExcluded || !m.excluded) && (!provider || m.provider === provider) && (!q || m.model.toLowerCase().includes(q)))
-      .sort((a, b) => meanScore(b) - meanScore(a));
-  }, [all, provider, query, showExcluded]);
+      .sort((a, b) => utilityFor(b, role) - utilityFor(a, role) || 0);
+  }, [all, provider, query, showExcluded, role]);
 
   return (
     <Card className="p-4 flex flex-col gap-3">
@@ -192,6 +193,9 @@ function ModelsCard({ data }: { data: ModelsResponse }) {
         <SelectField label="Provider" value={provider} onChange={(e) => setProvider(e.target.value)}>
           <option value="">All providers</option>
           {providers.map((p) => <option key={p} value={p}>{p}</option>)}
+        </SelectField>
+        <SelectField label="Sort by role fit" value={role} onChange={(e) => setRole(e.target.value)}>
+          {roles.map((r) => <option key={r} value={r}>{r}</option>)}
         </SelectField>
         <TextField label="Search models" type="search" value={query} onChange={(e) => setQuery(e.target.value)} />
         <Toggle label="Show excluded" checked={showExcluded} onChange={setShowExcluded} />
@@ -209,7 +213,7 @@ function ModelsCard({ data }: { data: ModelsResponse }) {
                 ))}
               </tr>
             </thead>
-            <tbody>{rows.map((m, i) => <ModelRow key={`${m.provider}/${m.model}/${i}`} m={m} roles={data.roles ?? []} />)}</tbody>
+            <tbody>{rows.map((m, i) => <ModelRow key={`${m.provider}/${m.model}/${i}`} m={m} roles={roles} />)}</tbody>
           </table>
         </div>
       )}
@@ -260,7 +264,7 @@ function OtherModels({ data }: { data: ModelsResponse }) {
 // ------------------------------------------------------------------ page
 export default function Models() {
   const { user } = useSession();
-  const isAdmin = Boolean(user?.is_admin || (user as { role?: string } | null)?.role === "admin");
+  const isAdmin = isAdminUser(user as SessionUser | null);
   const [strategy, setStrategy] = useState<Strategy>("balanced");
   const q = useModels(strategy);
   const data = q.data;
