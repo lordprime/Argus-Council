@@ -109,6 +109,10 @@ Migrations 0025 to 0027 apply on start.
 
 ### Fixed
 
+- **The run page no longer scrolls far past its end.** The timeline's scroll box was not
+  positioned, so its screen-reader-only labels (such as the devil's advocate's secret note) were
+  placed against the page instead and stretched it by the length of the whole timeline: a long run
+  left thousands of pixels of empty page below the workspace.
 - **The live browser no longer reads pages before they have shown their content.** After `open`,
   `click`, `back` and `forward` it waits up to 5 seconds for the network to go quiet before taking
   the snapshot and screenshot. Bing, for one, loads its results page twice and shows the results

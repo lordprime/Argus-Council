@@ -282,8 +282,10 @@ function Timeline({ runId, density, focus, onSelect, selected, reveal, onReveale
           {pending.map((a) => a.kind === "approval" && <ApprovalCard key={a.id} runId={runId} a={a} />)}
         </div>
       )}
+      {/* relative: the scroll box must hold its screen-reader-only labels (absolutely positioned); otherwise
+          they are placed against the wrapper above, escape the scroll box and stretch the page far below. */}
       <div ref={ref} onScroll={onScroll} role="feed" aria-label="Run timeline" aria-busy={status === "running"}
-        className="flex-1 min-h-0 overflow-auto p-3 flex flex-col gap-2 scroll-pb-24">
+        className="relative flex-1 min-h-0 overflow-auto p-3 flex flex-col gap-2 scroll-pb-24">
         {shown.length === 0 && <EmptyState title={live ? "Waiting for the council…" : "No events"} />}
         {shown.map((it, i) => (
           <article key={it.id} id={`run-item-${it.id}`} aria-posinset={i + 1} aria-setsize={shown.length} aria-label={`${it.kind} ${"actor" in it ? it.actor?.name ?? "" : ""}`}

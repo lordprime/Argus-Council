@@ -126,6 +126,27 @@ describe("RunWorkspace", () => {
     await noAxeViolations(container);
   });
 
+  it("keeps screen-reader-only labels inside the scroll box that shows them", async () => {
+    // An absolutely positioned label (sr-only) inside a scroll box that is not itself positioned is
+    // placed against an ancestor outside it: it escapes the scroll box and stretches the page by the
+    // full length of the list (a long timeline made the run page scroll thousands of pixels into nothing).
+    mockApi();
+    const { container } = renderWorkspace();
+    const feed = await screen.findByRole("feed", { name: "Run timeline" });
+    expect(feed).toHaveClass("relative", "overflow-auto");
+
+    const positioned = /(^|\s)(relative|absolute|fixed|sticky)(\s|$)/;
+    const scrollers = [...container.querySelectorAll<HTMLElement>("[class*='overflow-auto'], [class*='overflow-y-auto']")];
+    for (const label of container.querySelectorAll<HTMLElement>(".sr-only")) {
+      const scroller = scrollers.filter((s) => s.contains(label)).at(-1); // the innermost one
+      if (!scroller) continue;
+      let anchor: HTMLElement | null = label.parentElement;
+      while (anchor && anchor !== scroller && !positioned.test(anchor.className)) anchor = anchor.parentElement;
+      expect(scroller.contains(anchor), `"${label.textContent}" escapes ${scroller.className}`).toBe(true);
+      if (anchor === scroller) expect(scroller.className).toMatch(positioned);
+    }
+  });
+
   it("opens the inspector in a drawer when an item is inspected below xl", async () => {
     mockApi();
     renderWorkspace();
