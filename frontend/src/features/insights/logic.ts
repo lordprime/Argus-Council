@@ -95,6 +95,9 @@ export function delta(current: number | null | undefined, previous: number | nul
 
 export const totalTokens = (t: InsightsTotals) => t.tokens_in + t.tokens_out;
 
+/** True for a real, finite number: the guard for values that may arrive null, NaN or as text. */
+export const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
 export const fmtUsd = (v: number) => (v >= 100 ? `$${v.toFixed(0)}` : v >= 1 ? `$${v.toFixed(2)}` : `$${v.toFixed(v === 0 ? 2 : 4)}`);
 export function fmtNum(v: number) {
   if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
@@ -133,9 +136,15 @@ const csvCell = (v: unknown) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
+/** Header plus rows as CSV text; null, undefined and non-finite numbers become empty cells. */
+export function toCsv(header: string[], rows: unknown[][]) {
+  const cell = (v: unknown) => csvCell(typeof v === "number" && !Number.isFinite(v) ? null : v);
+  return [header.join(","), ...rows.map((r) => r.map(cell).join(","))].join("\r\n");
+}
+
 export function auditCsv(events: AuditEvent[]) {
   const cols: (keyof AuditEvent)[] = ["id", "ts", "actor_id", "action", "target_type", "target_id", "success", "ip", "user_agent", "detail"];
-  return [cols.join(","), ...events.map((e) => cols.map((c) => csvCell(e[c])).join(","))].join("\r\n");
+  return toCsv(cols, events.map((e) => cols.map((c) => e[c])));
 }
 
 /** Saves text as a file through a short-lived Blob URL (CSP-safe: no data: navigation). */

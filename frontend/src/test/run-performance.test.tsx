@@ -1,15 +1,20 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import RunPerformance from "@/components/viz/performance/RunPerformance";
 import { buildOutcomeGrid, cellFor, COLUMNS } from "@/components/viz/performance/model";
+import { downloadText } from "@/features/insights/logic";
 import type { PairOutcome, SeatRecord } from "@/features/performance/queries";
 import { emptyRun } from "@/stores/run";
 import { useToasts } from "@/stores/toast";
 
+vi.mock("@/features/insights/logic", async (orig) => ({ ...(await orig<typeof import("@/features/insights/logic")>()), downloadText: vi.fn() }));
+
 afterEach(() => {
+  vi.mocked(downloadText).mockClear();
   vi.restoreAllMocks();
   useToasts.setState({ toasts: [] });
 });
@@ -34,7 +39,7 @@ function setup(opts: { status?: string; handler: (url: string, init: RequestInit
   const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => opts.handler(String(input), init ?? {}));
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const run = { ...emptyRun("r1"), status: opts.status ?? "completed" };
-  render(<QueryClientProvider client={qc}><RunPerformance run={run} /></QueryClientProvider>);
+  render(<QueryClientProvider client={qc}><MemoryRouter><RunPerformance run={run} /></MemoryRouter></QueryClientProvider>);
   return spy;
 }
 
@@ -93,7 +98,7 @@ describe("RunPerformance", () => {
           : json({ ...data([REC()]), provisional: mode === "ok" }));
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const view = (status: string) => (
-        <QueryClientProvider client={qc}><RunPerformance run={{ ...emptyRun("r1"), status }} /></QueryClientProvider>
+        <QueryClientProvider client={qc}><MemoryRouter><RunPerformance run={{ ...emptyRun("r1"), status }} /></MemoryRouter></QueryClientProvider>
       );
       const { rerender } = render(view("running"));
       await screen.findByRole("row", { name: /Ana/ });
@@ -169,9 +174,118 @@ describe("RunPerformance", () => {
       counts: {}, scores: { task_success_rate: 0.5, brier: -1, latency_ms_per_thought: Number.POSITIVE_INFINITY },
     });
     setup({ handler: () => json(data([weird, REC()], [OUT("ghost", "m1", 1), OUT("m1", "ghost2", 0.5)])) });
-    expect(await screen.findByText("50%")).toBeInTheDocument();
+    expect((await screen.findAllByText("50%")).length).toBeGreaterThan(0);
     expect(screen.getByText("Challenge outcomes")).toBeInTheDocument();
     expect(screen.getAllByText("ghost").length).toBeGreaterThan(0);
+  });
+});
+
+const WITH_STATS = (over: Partial<SeatRecord> = {}): SeatRecord => REC({
+  stats: {
+    rates: {
+      task_success_rate: { k: 9, n: 11, rate: 9 / 11, lo: 0.523, hi: 0.949, higher_is_better: true },
+      claim_upheld_rate: { k: 3, n: 4, rate: 0.75, lo: 0.3, hi: 0.95, higher_is_better: true },
+    },
+    calibration: {
+      n: 12, brier: 0.21, log_loss: 0.6, overconfidence: 0.1, ece: 0.08, auroc: 0.7,
+      bins: [{ lo: 0, hi: 0.5, n: 5, mean_p: 0.3, mean_y: 0.2 }, { lo: 0.5, hi: 1, n: 7, mean_p: 0.8, mean_y: 0.7 }],
+    },
+  },
+  counts: { tasks_ok: 9, tasks: 11, claims_upheld: 3, claims_rejected: 1, thoughts: 6, stance_flips: 2, tool_ok: 4, tool_err_timeout: 1, reasoning_tokens: 40 },
+  ...over,
+});
+
+describe("RunPerformance statistics", () => {
+  it("shows the Wilson interval beside each rate and nothing extra without stats", async () => {
+    setup({ handler: () => json(data([WITH_STATS()])) });
+    const row = await screen.findByRole("row", { name: /Ana/ });
+    expect(within(row).getByText("82% (9/11) [52–95]")).toBeInTheDocument();
+    expect(within(row).getByText("75% (3/4) [30–95]")).toBeInTheDocument();
+  });
+
+  it("renders seat charts, calibration and a forest plot of the chosen metric", async () => {
+    setup({ handler: () => json(data([WITH_STATS(), WITH_STATS({ member_id: "m2", member_name: "Bo" })])) });
+    await screen.findByRole("row", { name: /Ana/ });
+    expect(screen.getByRole("img", { name: "Tasks finished ok per seat with 95% intervals" })).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Metric"), "claim_upheld_rate");
+    expect(screen.getByRole("img", { name: "Claims upheld per seat with 95% intervals" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Reliability diagram for Ana" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /Tool calls per seat by outcome/ })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /Cost against claims upheld/i })).toBeInTheDocument();
+    expect(screen.getAllByText("0.210").length).toBeGreaterThan(0);
+  });
+
+  it("warns about small samples with a link to Insights, and not when every rate has 10 or more trials", async () => {
+    setup({ handler: () => json(data([WITH_STATS()])) });
+    expect(await screen.findByText("Small sample")).toBeInTheDocument();
+    expect(screen.getByText(/Single-run numbers are descriptive/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Insights → Performance/ })).toHaveAttribute("href", "/insights/performance");
+  });
+
+  it("hides the small-sample warning when every shown rate has at least 10 trials", async () => {
+    const big = REC({ counts: { tasks_ok: 18, tasks: 20 }, scores: { task_success_rate: 0.9 } });
+    setup({ handler: () => json(data([big])) });
+    await screen.findByRole("row", { name: /Ana/ });
+    expect(screen.queryByText("Small sample")).toBeNull();
+  });
+
+  it("shows every rate with k/n and the extra counts under All metrics", async () => {
+    setup({ handler: () => json(data([WITH_STATS()])) });
+    await screen.findByRole("row", { name: /Ana/ });
+    expect(screen.queryByText("Every rate with its interval")).toBeNull();
+    await userEvent.click(screen.getByRole("switch", { name: "All metrics" }));
+    const region = screen.getByRole("region", { name: "Every rate with its interval" });
+    expect(within(region).getByText("9/11")).toBeInTheDocument();
+    expect(within(region).getAllByText("[30–95]").length).toBe(1);
+    const other = screen.getByRole("region", { name: "Other counts" });
+    expect(within(other).getByRole("columnheader", { name: "Stance changes" })).toBeInTheDocument();
+    expect(within(other).getByRole("row", { name: /Ana/ })).toHaveTextContent("6");
+  });
+
+  it("exports one CSV row per seat with lo and hi, and the raw response as JSON", async () => {
+    const body = data([WITH_STATS(), WITH_STATS({ member_id: "m2", member_name: "Bo, the \"2nd\"" })]);
+    setup({ handler: () => json(body) });
+    await screen.findByRole("row", { name: /Ana/ });
+    await userEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+    const [name, csv, type] = vi.mocked(downloadText).mock.calls[0]!;
+    expect(name).toBe("argus-performance-r1.csv");
+    expect(type).toBe("text/csv");
+    const lines = csv.split("\r\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain("task_success_rate,task_success_rate_lo,task_success_rate_hi");
+    expect(lines[0]).toContain("tool_err_timeout");
+    expect(lines[1]).toContain("0.523,0.949");
+    expect(lines[2]).toContain('"Bo, the ""2nd"""');
+    await userEvent.click(screen.getByRole("button", { name: "Download JSON" }));
+    const [jname, json_, jtype] = vi.mocked(downloadText).mock.calls[1]!;
+    expect(jname).toBe("argus-performance-r1.json");
+    expect(jtype).toBe("application/json");
+    expect(JSON.parse(json_)).toEqual(JSON.parse(JSON.stringify(body)));
+  });
+
+  it("renders without stats: no interval, no metric selector, no calibration, and still exports", async () => {
+    setup({ handler: () => json(data([REC()])) });
+    const row = await screen.findByRole("row", { name: /Ana/ });
+    expect(within(row).queryByText(/\[/)).toBeNull();
+    expect(screen.queryByLabelText("Metric")).toBeNull();
+    expect(screen.queryByText("Calibration")).toBeNull();
+    await userEvent.click(screen.getByRole("switch", { name: "All metrics" }));
+    expect(screen.getByText(/Intervals are not available/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+    expect(vi.mocked(downloadText).mock.calls[0]![1]).toContain("Ana");
+  });
+
+  it("survives null, reversed and non-finite stats", async () => {
+    const odd = WITH_STATS({
+      stats: {
+        rates: { task_success_rate: { k: 1, n: 3, rate: null, lo: Number.NaN, hi: 0.2, higher_is_better: null }, claim_upheld_rate: { k: 0, n: 0, rate: 0.5, lo: 0.9, hi: 0.1, higher_is_better: true } },
+        calibration: { n: 3, brier: null, log_loss: null, overconfidence: null, ece: null, auroc: null, bins: [{ lo: null, hi: null, n: 3, mean_p: Number.NaN, mean_y: null }] },
+      },
+    });
+    setup({ handler: () => json(data([odd])) });
+    const row = await screen.findByRole("row", { name: /Ana/ });
+    expect(within(row).getByText("75% (3/4) [10–90]")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Reliability diagram for Ana" })).toBeInTheDocument();
   });
 });
 

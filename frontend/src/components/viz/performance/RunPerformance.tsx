@@ -2,9 +2,14 @@
 // provisional records the backend derives from its events so far; a finished run shows the stored
 // ones, and one with none can compute them.
 
-import { Gauge, RefreshCw } from "lucide-react";
+import { Download, Gauge, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { Link } from "react-router";
 
-import { Badge, Button, Card, EmptyState, ErrorState, Skeleton } from "@/components/ui";
+import { HeatGrid } from "@/components/insights/charts";
+import { Badge, Button, Callout, Card, EmptyState, ErrorState, Skeleton, Toggle } from "@/components/ui";
+import { downloadText } from "@/features/insights/logic";
+import { seatsCsv } from "@/features/performance/logic";
 import { useRecomputePerformance, useRunPerformance } from "@/features/performance/queries";
 import { cn } from "@/lib/cn";
 import { errorMessage } from "@/lib/api";
@@ -12,7 +17,8 @@ import { isTerminal, type RunState } from "@/stores/run";
 import { toast } from "@/stores/toast";
 
 import { VizPane } from "../VizToolbar";
-import { buildOutcomeGrid, cellFor, COLUMNS, type CellTone } from "./model";
+import { buildOutcomeGrid, cellFor, COLUMNS, hasSmallSample, type CellTone } from "./model";
+import { AllMetrics, SeatCharts } from "./RunPerformanceCharts";
 
 const TONE_CLASS: Record<CellTone, string> = {
   success: "text-success", warning: "text-warning", danger: "text-danger", neutral: "",
@@ -20,6 +26,7 @@ const TONE_CLASS: Record<CellTone, string> = {
 
 export default function RunPerformance({ run }: { run: RunState }) {
   const live = !isTerminal(run.status);
+  const [allMetrics, setAllMetrics] = useState(false);
   const q = useRunPerformance(run.runId, live);
   const recompute = useRecomputePerformance(run.runId);
   const compute = () =>
@@ -45,6 +52,7 @@ export default function RunPerformance({ run }: { run: RunState }) {
     );
   }
   const grid = buildOutcomeGrid(records, outcomes);
+  const wins = grid.members.map((a) => grid.members.map((b) => grid.cells.get(`${a.id}|${b.id}`)?.won ?? 0));
 
   return (
     <VizPane labelledBy="perf-title">
@@ -53,8 +61,20 @@ export default function RunPerformance({ run }: { run: RunState }) {
         <Badge>Metrics v{version}</Badge>
         {live && <Badge tone="info"><span title="Rates change as claims are settled and votes come in.">Live · provisional</span></Badge>}
         {q.error && <span role="status" className="text-xs text-warning">Could not refresh; showing the last scores.</span>}
-        {!live && <Button size="sm" className="ml-auto" icon={RefreshCw} loading={recompute.isPending} onClick={compute}>Recompute</Button>}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Toggle label="All metrics" checked={allMetrics} onChange={setAllMetrics} />
+          <Button size="sm" icon={Download} onClick={() => downloadText(`argus-performance-${run.runId}.csv`, seatsCsv(records), "text/csv")}>Download CSV</Button>
+          <Button size="sm" icon={Download} onClick={() => downloadText(`argus-performance-${run.runId}.json`, JSON.stringify(q.data, null, 2), "application/json")}>Download JSON</Button>
+          {!live && <Button size="sm" icon={RefreshCw} loading={recompute.isPending} onClick={compute}>Recompute</Button>}
+        </div>
       </div>
+
+      {hasSmallSample(records) && (
+        <Callout tone="warning" title="Small sample"
+          action={<Link to="/insights/performance" className="self-center text-sm font-medium text-accent hover:underline whitespace-nowrap pr-1">Open Insights → Performance</Link>}>
+          Single-run numbers are descriptive; use Insights → Performance for estimates across runs.
+        </Callout>
+      )}
 
       <Card as="div" className="overflow-hidden">
         <div tabIndex={0} role="region" aria-label="Seat performance" className="relative overflow-x-auto">
@@ -83,9 +103,17 @@ export default function RunPerformance({ run }: { run: RunState }) {
         </div>
       </Card>
 
+      {allMetrics && <AllMetrics records={records} />}
+
+      <SeatCharts records={records} />
+
       {grid.members.length > 0 && (
         <section aria-labelledby="perf-outcomes" className="flex flex-col gap-2">
           <h3 id="perf-outcomes" className="text-sm font-semibold">Challenge outcomes</h3>
+          <Card className="p-4">
+            <HeatGrid rows={grid.members.map((m) => m.name)} cols={grid.members.map((m) => m.name)} values={wins}
+              label="Challenges won by each challenger (row) against each target (column)" tone="accent" />
+          </Card>
           <Card as="div" className="overflow-hidden">
             <div tabIndex={0} role="region" aria-label="Challenge outcomes" className="relative overflow-x-auto">
               <table className="w-full text-sm">

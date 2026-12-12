@@ -20,7 +20,7 @@ export const seriesTone = (i: number): Tone => (i === 0 ? "accent" : "neutral");
 export const color = (t: Tone, alpha = 1) => (alpha === 1 ? `rgb(var(--${t}))` : `rgb(var(--${t}) / ${alpha})`);
 
 // ---------------------------------------------------------------- layout helpers
-function useWidth<T extends HTMLElement>(fallback = 560) {
+export function useWidth<T extends HTMLElement>(fallback = 560) {
   const ref = useRef<T>(null);
   const [w, setW] = useState(fallback);
   useLayoutEffect(() => {
@@ -37,17 +37,17 @@ function useWidth<T extends HTMLElement>(fallback = 560) {
   return [ref, w] as const;
 }
 
-function niceMax(v: number) {
+export function niceMax(v: number) {
   if (v <= 0) return 1;
   const p = 10 ** Math.floor(Math.log10(v));
   const n = v / p;
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
 }
 
-const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, Math.max(1, max - 1))}…` : s);
+export const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, Math.max(1, max - 1))}…` : s);
 
 /** Index-stepping state shared by pointer and keyboard. */
-function useExplorer(n: number, step2d = 1) {
+export function useExplorer(n: number, step2d = 1) {
   const [i, setI] = useState<number | null>(null);
   const onKeyDown = useCallback((e: KeyboardEvent) => {
     const move: Record<string, (c: number) => number> = {
@@ -62,7 +62,7 @@ function useExplorer(n: number, step2d = 1) {
   return { i, setI, onKeyDown, onFocus: () => setI((c) => c ?? 0), onBlur: () => setI(null) };
 }
 
-function Tooltip({ x, y, width, children }: { x: number; y: number; width: number; children: ReactNode }) {
+export function Tooltip({ x, y, width, children }: { x: number; y: number; width: number; children: ReactNode }) {
   const W = 168;
   const left = Math.min(Math.max(0, x - W / 2), Math.max(0, width - W));
   return (
@@ -73,7 +73,7 @@ function Tooltip({ x, y, width, children }: { x: number; y: number; width: numbe
   );
 }
 
-function Explorer({ label, n, i, valueText, onKeyDown, onFocus, onBlur, onPointerMove, onPointerLeave }: {
+export function Explorer({ label, n, i, valueText, onKeyDown, onFocus, onBlur, onPointerMove, onPointerLeave }: {
   label: string; n: number; i: number | null; valueText: string;
 } & Pick<ReturnType<typeof useExplorer>, "onKeyDown" | "onFocus" | "onBlur"> & {
   onPointerMove: (e: PointerEvent<HTMLDivElement>) => void; onPointerLeave: () => void;
