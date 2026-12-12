@@ -16,6 +16,14 @@ Migrations 0025 to 0027 apply on start.
 
 ### Added
 
+- **Model selection that keeps itself current.** Automatic councils now pick from each provider's
+  live model list, so retired models drop out and new ones appear without a code change. Prices
+  come from a daily fetch of OpenRouter's public price list (one anonymous request; set
+  `ARGUS_MODEL_PRICE_FEED_URL=` empty to turn it off), and every price shows its source. A model's
+  score blends its built-in prior with how it did in your Performance records. The new Models
+  page (Connections, Models) shows each model's price and score, the pick each strategy makes for
+  each role, and lets you pin a model to a role or exclude it. Saved councils that use a retired
+  model are flagged, with a one-click replacement. See `docs/concepts/models.md`.
 - **Agent performance records.** Every finished run (completed, failed or cancelled) records one
   entry per council seat, taken from the run's events with no model calls: participation, tokens,
   cost and latency; task and tool outcomes with error types; claims, citation coverage and
@@ -109,6 +117,10 @@ Migrations 0025 to 0027 apply on start.
 
 ### Fixed
 
+- **A retired model no longer marks the whole provider as Error.** A call to a model the provider
+  no longer offers (such as `gpt-5`, shut down by OpenAI on 2026-12-11) now fails only that seat,
+  with a message that names the model and points to the Models page. OpenAI's suggested models are
+  now `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6-luna`.
 - **The run page no longer scrolls far past its end.** The timeline's scroll box was not
   positioned, so its screen-reader-only labels (such as the devil's advocate's secret note) were
   placed against the page instead and stretched it by the length of the whole timeline: a long run

@@ -48,6 +48,7 @@ nav:
       - Knowledge and Memory: concepts/knowledge.md
       - Computation Tools: concepts/tools-computation.md
       - Performance Records: concepts/performance.md
+      - Model Selection: concepts/models.md
       - CLI Agents: cli-agents.md
   - Protocols and Ledger: protocols.md
   - Run Views: run-views.md

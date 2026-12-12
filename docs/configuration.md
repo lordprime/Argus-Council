@@ -59,6 +59,7 @@ those are. To set any other variable in the stack, add it to the `api` service's
 | `ARGUS_MODEL_PRICING` | `{}` | | JSON map of model to prices, overriding the built-in table for cost accounting |
 | `ARGUS_MODEL_PRICE_FEED_URL` | `https://openrouter.ai/api/v1/models` | | Public price list fetched about once a day (no key, no cookies) to price models that have no listed price. Empty turns it off. Billing never uses it |
 | `ARGUS_MODEL_PROFILES` | `{}` | | JSON map of model to competence (`reasoning`, `coding`, `writing`, `speed`, 0-100) and reference prices (`input`, `output` per Mtok) used to pick models; see [Automatic councils and models](concepts/councils.md#automatic-councils-and-models) |
+| `ARGUS_MODEL_PRICE_FEED_URL` | `https://openrouter.ai/api/v1/models` | | Public price feed used to compare models. Empty turns it off. Argus makes one anonymous GET a day; the prices are used to compare models, never for billing. See [Model selection](concepts/models.md) |
 | `ARGUS_SEARCH_PROVIDER` | unset | yes | `searxng`, `tavily` or `brave` for `web_search` |
 | `ARGUS_SEARCH_API_KEY` | unset | yes | API key for Tavily or Brave |
 | `ARGUS_SEARXNG_URL` | unset | yes | Base URL of a SearXNG instance |
