@@ -78,12 +78,14 @@ def _overlap(spans):
 async def test_parallel_safe_calls_of_one_turn_run_at_the_same_time_and_keep_their_order(db, run_row):
     calls = [_call(1, "slow_read", 3), _call(2, "slow_read", 1), _call(3, "slow_read", 2)]
     runner, _, events, llm = _runner(db, run_row, calls)
-    t0 = time.monotonic()
     out = await runner.run_task("Look things up")
-    took = time.monotonic() - t0
     assert out.ok and out.tool_calls == 3
-    assert _overlap([(s, e) for *_, s, e in _Timed.log])
-    assert took < 3 * DELAY  # not one after the other
+    spans = [(s, e) for *_, s, e in _Timed.log]
+    assert _overlap(spans)
+    # Not one after the other: run in turn the three calls would span at least 3 * DELAY. Timed from
+    # the calls themselves, not the whole turn, whose database writes and model replies vary with
+    # the machine's load (a busy CI runner spent 0.35 s on them alone).
+    assert max(e for _, e in spans) - min(s for s, _ in spans) < 2 * DELAY
     # The history keeps the calls' order, whichever finished first.
     results = [m for m in llm.requests[-1].messages if m.role == "tool"]
     assert [r.tool_call_id for r in results] == ["c1", "c2", "c3"]
