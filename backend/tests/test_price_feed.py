@@ -8,6 +8,7 @@ import httpx
 import orjson
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from argus.core.config import Settings
@@ -352,6 +353,26 @@ async def test_lookup_absurd_models(loaded, model):
     assert loaded.lookup("openai", model) is None
 
 
+async def test_a_stored_copy_stops_pricing_when_the_feed_is_turned_off(sm):
+    on = _feed(sm, Server())
+    await on.refresh()
+    assert on.lookup("openai", "gpt-6.2-sol") is not None
+    off = _feed(sm, Server(), url="")
+    await off.load()  # the old copy is still in the table and in memory
+    assert off.status()["entries"] > 0 and off.status()["enabled"] is False
+    assert off.lookup("openai", "gpt-6.2-sol") is None
+    assert off.lookup("openrouter", "openai/gpt-6.2-sol") is None
+
+
+def test_id_variants_cover_dates_dots_prefixes_and_latest():
+    from argus.services.price_feed import id_variants
+
+    assert id_variants("GPT-6.2-Sol-2026-09-01") == ("gpt-6-2-sol-2026-09-01", "gpt-6-2-sol")
+    assert id_variants("llama3:latest") == ("llama3",)
+    assert id_variants("  openai/gpt-x ") == ("gpt-x",)
+    assert id_variants("") == ("",)
+
+
 async def test_lookup_empty_feed_is_none(sm):
     assert _feed(sm, Server()).lookup("openai", "gpt-6.2-sol") is None
 
@@ -396,7 +417,7 @@ async def test_preference_unique_per_owner(sm):
         assert row.excluded is False
         assert row.pinned_roles == []
         s.add(ModelPreference(owner_id=user.id, provider="openai", model="m"))
-        with pytest.raises(Exception):  # noqa: B017 - any integrity error will do
+        with pytest.raises(IntegrityError):
             await s.commit()
 
 

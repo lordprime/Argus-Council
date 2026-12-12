@@ -24,6 +24,8 @@ log = get_logger(__name__)
 
 LIST_TIMEOUT_S = 5.0
 LIST_TTL_S = 600
+ADJUST_TTL_S = 600  # how long an owner's measured blend is reused
+FAILURE_TTL_S = 60  # a list that failed is not retried for this long, so a dead provider costs once
 WINDOW_DAYS = 90
 EVIDENCE_HALF = 20  # a model with this many seat records gets half of its full adjustment
 ADJUST_SCALE = 0.5  # points of competence per point of quality above or below the average
@@ -38,20 +40,41 @@ QUALITY_RATES: dict[str, bool] = {
 
 
 async def live_models(
-    llm: Any, owner_id: uuid.UUID, provider_name: str, *, db: AsyncSession | None = None
+    llm: Any,
+    owner_id: uuid.UUID,
+    provider_name: str,
+    *,
+    db: AsyncSession | None = None,
+    provider: Any = None,
 ) -> list[str] | None:
     """The model ids the provider lists now, or None when the list could not be read (an error, a
-    timeout, an empty or odd answer). Shares the cache of ``GET /providers/{name}/models``."""
+    timeout, an empty or odd answer). Shares the cache of ``GET /providers/{name}/models``.
+
+    Pass ``provider`` when it is already resolved (resolving uses the shared database session, so
+    callers reading several lists at once resolve them one by one first). A failed read is
+    remembered for a minute so the next call answers at once instead of waiting out the timeout.
+    """
 
     async def fetch() -> list[str]:
-        provider = await llm.resolve(db, owner_id, provider_name)
-        return await provider.list_models()
+        source = provider or await llm.resolve(db, owner_id, provider_name)
+        return await source.list_models()
 
     key = llm.cache.key("models", str(owner_id), provider_name)
+    failed_key = llm.cache.key("models_failed", str(owner_id), provider_name)
+    if (
+        await llm.cache.get_best_effort(key) is None
+        and await llm.cache.get_best_effort(failed_key) is not None
+    ):
+        return None
+    # The cache shares one in-flight read between callers; shielding keeps one caller's timeout from
+    # cancelling that read for the others.
+    read = asyncio.ensure_future(llm.cache.get_or_set(key, fetch, ttl=LIST_TTL_S))
+    read.add_done_callback(lambda t: t.cancelled() or t.exception())  # a late failure is already handled
     try:
-        models = await asyncio.wait_for(llm.cache.get_or_set(key, fetch, ttl=LIST_TTL_S), LIST_TIMEOUT_S)
+        models = await asyncio.wait_for(asyncio.shield(read), LIST_TIMEOUT_S)
     except Exception as exc:  # a list that cannot be read is "unknown", never a failure
         log.info("model_catalog.list_failed", provider=provider_name, error=type(exc).__name__)
+        await llm.cache.set_best_effort(failed_key, True, ttl=FAILURE_TTL_S)
         return None
     names = [m for m in models if isinstance(m, str) and m] if isinstance(models, list) else []
     return names or None

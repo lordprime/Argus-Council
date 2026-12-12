@@ -51,6 +51,14 @@ def normalise_model_id(model_id: str) -> str:
     return model_id.lower().rsplit("/", 1)[-1].replace(".", "-")
 
 
+def id_variants(model_id: str) -> tuple[str, ...]:
+    """The forms a model id is matched by: normalised (and without Ollama's ``:latest``), then
+    without a date suffix, so ``x-2026-09-01`` meets ``x`` and ``x:latest`` meets ``x``."""
+    name = normalise_model_id(model_id.strip()).removesuffix(":latest")
+    undated = _DATE_SUFFIX.sub("", name)
+    return (name,) if undated == name else (name, undated)
+
+
 def _per_mtok(value: object) -> float | None:
     """A per-token USD price as USD per million tokens; None unless it is a real positive price."""
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
@@ -195,13 +203,15 @@ class PriceFeed:
     # ------------------------------------------------------------------ lookup
     def lookup(self, kind: str, model: str) -> CallPrice | None:
         """The feed's price for a provider kind and model name, or None. A dated name such as
-        ``gpt-x-2026-09-01`` falls back to the undated one."""
+        ``gpt-x-2026-09-01`` falls back to the undated one. Nothing is priced while the feed is off,
+        whatever copy is still stored."""
+        if not self.enabled:
+            return None
         if kind == "openrouter":
             hit = self._prices.get(model)
         elif (prefix := FEED_PREFIX.get(kind)) is not None:
-            name = normalise_model_id(model.strip())
             hit = None
-            for candidate in (name, _DATE_SUFFIX.sub("", name)):
+            for candidate in id_variants(model):
                 if candidate and (catalog_id := self._index.get((prefix, candidate))):
                     hit = self._prices[catalog_id]
                     break

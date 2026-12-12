@@ -18,7 +18,15 @@ import argus.services.model_catalog as catalog
 from argus.cache.store import Cache, MemoryBackend
 from argus.core.config import Settings
 from argus.db.base import Base
-from argus.db.models import AgentPerformance, ModelPreference, ProviderConfig, Run, User
+from argus.db.models import (
+    AgentPerformance,
+    Council,
+    CouncilMember,
+    ModelPreference,
+    ProviderConfig,
+    Run,
+    User,
+)
 from argus.evaluation import METRICS_VERSION
 from argus.providers.base import ProviderError
 from argus.providers.profiles import CallPrice
@@ -207,11 +215,19 @@ class FakeLLM:
         self.cache = Cache(MemoryBackend())
         self.cli = None
         self.price_feed = None
+        self.resolving = self.most_resolving = 0
+        self.resolve_delay = 0.0
 
     def available_system_providers(self):
         return []
 
     async def resolve(self, db, owner_id, name):
+        self.resolving += 1
+        self.most_resolving = max(self.most_resolving, self.resolving)
+        try:
+            await asyncio.sleep(self.resolve_delay)  # a database round trip on the shared session
+        finally:
+            self.resolving -= 1
         if name not in self.providers:
             raise ProviderError("gone", provider=name)
         return self.providers[name]
@@ -312,6 +328,87 @@ async def test_live_models_reads_once_and_reports_unreadable_as_none(owner):
     assert await live_models(llm, owner, "missing") is None
     assert await live_models(FakeLLM({"oa": FakeProvider(error=RuntimeError("x"))}), owner, "oa") is None
     assert await live_models(FakeLLM({"oa": FakeProvider([])}), owner, "oa") is None  # empty = unreadable
+
+
+async def test_a_caller_that_times_out_does_not_cancel_the_read_others_wait_on(owner, monkeypatch):
+    llm = FakeLLM({"oa": FakeProvider(["a", "b"], delay=0.3)})
+    monkeypatch.setattr(catalog, "LIST_TIMEOUT_S", 0.15)
+    first = asyncio.create_task(live_models(llm, owner, "oa"))  # starts the read, gives up first
+    await asyncio.sleep(0.1)
+    monkeypatch.setattr(catalog, "LIST_TIMEOUT_S", 1.0)
+    second = asyncio.create_task(live_models(llm, owner, "oa"))  # joins the same read
+    assert await first is None
+    assert await second == ["a", "b"]  # not a CancelledError
+    assert llm.providers["oa"].calls == 1
+
+
+async def test_a_waiter_that_times_out_leaves_the_owners_read_alone(owner, monkeypatch):
+    llm = FakeLLM({"oa": FakeProvider(["a"], delay=0.3)})
+    monkeypatch.setattr(catalog, "LIST_TIMEOUT_S", 1.0)
+    first = asyncio.create_task(live_models(llm, owner, "oa"))
+    await asyncio.sleep(0.05)
+    monkeypatch.setattr(catalog, "LIST_TIMEOUT_S", 0.05)
+    assert await live_models(llm, owner, "oa") is None  # the waiter gives up
+    assert await first == ["a"]  # the owner still finishes and stores its result (no InvalidStateError)
+
+
+async def test_a_failed_read_is_remembered_for_a_minute(owner):
+    prov = FakeProvider(error=RuntimeError("down"))
+    llm = FakeLLM({"oa": prov})
+    assert await live_models(llm, owner, "oa") is None
+    assert await live_models(llm, owner, "oa") is None
+    assert prov.calls == 1  # the second answer did not wait on the provider again
+    prov.error, prov.models = None, ["a"]
+    await llm.cache.delete_best_effort(llm.cache.key("models_failed", str(owner), "oa"))  # a minute later
+    assert await live_models(llm, owner, "oa") == ["a"]
+
+
+async def test_a_list_that_arrives_after_a_timeout_is_still_used(owner, monkeypatch):
+    monkeypatch.setattr(catalog, "LIST_TIMEOUT_S", 0.05)
+    llm = FakeLLM({"oa": FakeProvider(["a"], delay=0.2)})
+    assert await live_models(llm, owner, "oa") is None
+    await asyncio.sleep(0.3)  # the read finished in the background and cached its answer
+    assert await live_models(llm, owner, "oa") == ["a"]
+
+
+async def test_providers_are_resolved_one_at_a_time_on_the_shared_session(sm, owner):
+    async with sm() as s:
+        for name in ("ob", "oc"):
+            s.add(ProviderConfig(owner_id=owner, name=name, kind="openai", default_model=f"{name}-m"))
+        await s.commit()
+    llm = FakeLLM({n: FakeProvider([f"{n}-m"]) for n in ("oa", "ob", "oc")})
+    llm.resolve_delay = 0.02
+    seen: dict = {}
+    got = await _candidates(sm, llm, owner, lists=seen)
+    assert llm.most_resolving == 1
+    assert seen == {"oa": ["oa-m"], "ob": ["ob-m"], "oc": ["oc-m"]}
+    assert {c.provider for c in got} == {"oa", "ob", "oc"}
+
+
+async def test_candidates_hand_back_the_lists_they_read(sm, owner):
+    seen: dict = {}
+    await _candidates(sm, FakeLLM({"oa": FakeProvider(["x", "tts-1"])}), owner, lists=seen)
+    assert seen == {"oa": ["x", "tts-1"]}
+    seen = {}
+    await _candidates(sm, FakeLLM({}), owner, lists=seen)
+    assert seen == {"oa": None}  # unreadable is recorded as None, not left out
+
+
+async def test_the_measured_blend_is_kept_for_ten_minutes(sm, owner, monkeypatch):
+    calls = []
+
+    async def fake(db, owner_id):
+        calls.append(owner_id)
+        return {"oa/my-default": (4.0, 12)}
+
+    monkeypatch.setattr(autocouncil, "measured_adjustments", fake)
+    llm = FakeLLM({"oa": FakeProvider(["my-default"])})
+    first = await _candidates(sm, llm, owner)
+    second = await _candidates(sm, llm, owner)
+    assert len(calls) == 1
+    assert (second[0].adjust, second[0].evidence) == (first[0].adjust, first[0].evidence) == (4.0, 12)
+    await _candidates(sm, FakeLLM({"oa": FakeProvider(["my-default"])}), uuid.uuid4())  # another owner
+    assert len(calls) == 2
 
 
 async def test_excluded_models_are_dropped_unless_asked_for(sm, owner):
@@ -422,3 +519,54 @@ async def test_the_cheaper_seat_chooser_never_returns_an_excluded_model(sm, owne
     seat = await _choose(ctx, member, 50.0)
     assert seat.model != "cheap-strong-x"
     assert "cheap-strong-x" not in {c.model for c in ctx.extra["spawn_pool"]}
+
+
+async def test_the_seats_own_model_is_priced_like_its_rivals(sm, owner):
+    """The seat's model has a feed price in the pool, and a rival that is cheaper only by the guess loses."""
+    from argus.runtime.agent import MemberSpec
+    from argus.runtime.models import _choose
+
+    class Feed:
+        def lookup(self, kind, model):
+            return CallPrice(0.01, 0.01, "feed") if model == "seat-model" else None
+
+    llm = FakeLLM({"oa": FakeProvider(["seat-model", "rival-flash"])})
+    llm.price_feed = Feed()
+    ctx = SimpleNamespace(extra={}, llm=llm, owner_id=owner, sessionmaker=sm)
+    member = MemberSpec(id="m", name="n", role="chair", provider="oa", model="seat-model", system_prompt="")
+    # Priced at the feed's 0.01 the seat is already cheaper than any estimate, so it stays put.
+    assert (await _choose(ctx, member, 0.0)).model == "seat-model"
+
+
+# ---------------------------------------------------------------- the page's view, with the real catalog
+async def _seat(sm, owner, provider, model, name="c"):
+    async with sm() as s:
+        council = Council(owner_id=owner, name=name)
+        council.members.append(CouncilMember(name="Chair", role="chair", provider=provider, model=model))
+        s.add(council)
+        await s.commit()
+
+
+async def test_retired_ignores_cli_seats_and_accepts_aliases(sm, owner):
+    from argus.services.models_view import ModelsView
+
+    await _seat(sm, owner, "claude-cli", "claude-opus-5-5", "cli")  # CLI lists are only suggestions
+    await _seat(sm, owner, "oa", "gpt-6.2-sol", "alias")  # the list says a dated release
+    await _seat(sm, owner, "oa", "gone-model", "gone")
+    llm = FakeLLM({"oa": FakeProvider(["gpt-6.2-sol-2026-09-01", "my-default"])})
+    async with sm() as s:
+        view = await ModelsView(s, llm, owner).load()
+        flagged = await view.retired()
+    assert [r["model"] for r in flagged] == ["gone-model"]
+
+
+async def test_a_view_reads_each_list_once(sm, owner):
+    from argus.services.models_view import ModelsView
+
+    prov = FakeProvider(["gpt-6.2-sol", "tts-1"])
+    llm = FakeLLM({"oa": prov})
+    async with sm() as s:
+        view = await ModelsView(s, llm, owner).load()
+        await view.other_models()
+        await view.retired()
+    assert prov.calls == 1 and llm.most_resolving == 1

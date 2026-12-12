@@ -46,7 +46,7 @@ from argus.providers.profiles import (
 )
 from argus.providers.types import CompletionRequest, Message
 from argus.services.llm import LLMRouter, Route
-from argus.services.model_catalog import live_models, measured_adjustments
+from argus.services.model_catalog import ADJUST_TTL_S, live_models, measured_adjustments
 from argus.services.price_feed import PriceFeed
 
 log = get_logger(__name__)
@@ -153,7 +153,8 @@ class Candidate:
     feed_price: CallPrice | None = None
     adjust: float = 0.0  # competence points earned or lost from the owner's own records
     evidence: int = 0  # seat records behind that adjustment
-    available: Literal["yes", "unknown"] = "unknown"  # "yes": seen in the provider's live list
+    # "yes": seen in the provider's live list; "no": a saved preference for a model it no longer lists
+    available: Literal["yes", "no", "unknown"] = "unknown"
     pinned_roles: tuple[str, ...] = ()
 
     @property
@@ -278,20 +279,28 @@ async def candidates(
     *,
     feed: PriceFeed | None = None,
     include_excluded: bool = False,
+    lists: dict[str, list[str] | None] | None = None,
 ) -> list[Candidate]:
     """Every provider/model pair the owner can run, best-known models first. Mock only if enabled.
 
     API-key providers contribute what they list now (chat models only); when a list cannot be read
     the default and suggested models stand in, marked ``available="unknown"``. Each candidate carries
     its feed price, what the owner's records say about it and the roles it is pinned to; models the
-    owner excluded are left out unless ``include_excluded``.
+    owner excluded are left out unless ``include_excluded``. When ``lists`` is given it is filled with
+    each provider's list as read (None when unreadable), so the caller need not read them again.
     """
     feed = feed or getattr(llm, "price_feed", None)
     out: list[Candidate] = []
     seen: set[tuple[str, str]] = set()
     kinds: dict[str, str] = {}
     try:
-        measured = await measured_adjustments(db, owner_id)
+        # Reading every record is not cheap and selection runs often, so the blend is kept for ten minutes.
+        stored = await llm.cache.get_or_set(
+            llm.cache.key("model_adjust", str(owner_id)),
+            lambda: measured_adjustments(db, owner_id),
+            ttl=ADJUST_TTL_S,
+        )
+        measured = {k: (float(v[0]), int(v[1])) for k, v in stored.items()}
         prefs = {
             (p.provider, p.model): p
             for p in (await db.execute(select(ModelPreference).where(ModelPreference.owner_id == owner_id)))
@@ -307,7 +316,7 @@ async def candidates(
         model: str,
         auth: Literal["api_key", "account", "system"],
         self_hosted: bool = False,
-        available: Literal["yes", "unknown"] = "unknown",
+        available: Literal["yes", "no", "unknown"] = "unknown",
     ) -> None:
         pref = prefs.get((provider, model))
         if not model or (provider, model) in seen or (pref and pref.excluded and not include_excluded):
@@ -343,9 +352,22 @@ async def candidates(
         )
     ).scalars()
     configs = list(configs)
-    # Each list has its own timeout; reading them together keeps one dead provider from stacking delays.
-    lists = await asyncio.gather(*(live_models(llm, owner_id, cfg.name, db=db) for cfg in configs))
-    for cfg, listed in zip(configs, lists, strict=True):
+    # Resolving shares the one database session, so it is done one provider at a time; the lists
+    # are then read together, each with its own timeout, so one dead provider cannot stack delays.
+    resolved: dict[str, Any] = {}
+    for cfg in configs:
+        try:
+            resolved[cfg.name] = await llm.resolve(db, owner_id, cfg.name)
+        except Exception as exc:  # an unresolvable provider is an unreadable list
+            log.info("autocouncil.resolve_failed", provider=cfg.name, error=type(exc).__name__)
+    readable = [cfg for cfg in configs if cfg.name in resolved]
+    reads = await asyncio.gather(
+        *(live_models(llm, owner_id, cfg.name, db=db, provider=resolved[cfg.name]) for cfg in readable)
+    )
+    read = {cfg.name: listed for cfg, listed in zip(readable, reads, strict=True)}
+    found = lists if lists is not None else {}
+    for cfg in configs:
+        listed = found[cfg.name] = read.get(cfg.name)
         spec = KINDS.get(cfg.kind)
         hosted = bool(spec and spec.self_hosted)
         kinds[cfg.name] = cfg.kind
