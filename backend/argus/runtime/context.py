@@ -276,6 +276,8 @@ class Correction:
     # own work takes it at its next turn. A member may work several tasks at once (parallel steps,
     # answers to teammates), and each correction reaches exactly one of them.
     seat: str | None = None
+    # The overseers' corrections it passes on, by the ids they were issued under.
+    issued: tuple[str, ...] = ()
 
 
 class PauseGate(asyncio.Event):

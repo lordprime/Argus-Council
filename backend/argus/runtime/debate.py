@@ -38,6 +38,7 @@ from argus.core.logging import get_logger
 from argus.providers.base import ProviderError
 from argus.runtime.context import Correction
 from argus.runtime.council_bus import CouncilBus, conceal
+from argus.runtime.exposure import Sources, collecting, include
 from argus.runtime.models import cheapest_strong
 from argus.runtime.oversight import parse_json_object
 from argus.runtime.resume import TASK_EVENT, task_key
@@ -213,6 +214,7 @@ class Debate:
         context: str = "",
         *,
         light: bool = True,
+        sources: Sources | None = None,
     ) -> tuple[AgentOutcome, dict[str, Any]]:
         """One debate task. A *light* move (challenge, position, signature, amendment vote) reads the
         digests it is given: one call without tools, on the seat's light model. An answer to a
@@ -220,11 +222,11 @@ class Debate:
         if light:
             seat = await self.light_seat(member)
             out = await self.o.runner(seat).run_task(
-                prompt, step_title=title, phase=phase, context=context, tools="none"
+                prompt, step_title=title, phase=phase, context=context, tools="none", sources=sources
             )
         else:
             out = await self.o.runner(member).run_task(
-                prompt, step_title=title, phase=phase, context=context, tools="read"
+                prompt, step_title=title, phase=phase, context=context, tools="read", sources=sources
             )
         return out, (parse_json_object(out.text or "") or {}) if out.ok else {}
 
@@ -365,6 +367,7 @@ class Debate:
 
     # ------------------------------------------------------------ the record, as prompts show it
     def work_text(self) -> str:
+        include("messages", *(s.thought_event_id for s in self.o.steps if s.output))
         return "\n".join(
             f"- {s.title} ({s.assignee.name}, {s.status}): {' '.join(s.output.split())[:WORK_CHARS]}"
             for s in self.o.steps
@@ -383,6 +386,7 @@ class Debate:
         for mid, p in positions.items():
             if mid == exclude:
                 continue
+            include("messages", p.get("message_id"))
             lines = [f"### {self._name(mid)}", f"Conclusion: {p['conclusion'][:800]}"]
             lines += [f"- {s['claim_id']}: {s['stance']}: {s['reason'][:240]}" for s in p.get("stances", [])]
             if p.get("alternative"):
@@ -454,25 +458,28 @@ class Debate:
         bus = self.bus
         self._seen[m.id] = self._view(m)
         settle = bus.awaiting_resolution(m.id)
-        prompt = (
-            f"Deliberation, round {r}. Challenge what is weak, unsupported or wrong in your teammates' "
-            "claims and work (never your own), and settle the answers to challenges you raised.\n\n"
-            f"## Claims on record\n{bus.claims_digest() or '(none yet)'}\n\n"
-            f"## The council's work\n{self.work_text() or '(none)'}\n\n"
-            "## Open challenges\n"
-            + ("\n".join(bus.challenge_line(c) for c in bus.open_challenges()) or "(none)")
-            + (
-                "\n\n## Answers to your challenges (accept or reject each)\n"
-                + "\n".join(bus.challenge_line(c) for c in settle)
-                if settle
-                else ""
+        with collecting(self.ctx) as sources:
+            prompt = (
+                f"Deliberation, round {r}. Challenge what is weak, unsupported or wrong in your teammates' "
+                "claims and work (never your own), and settle the answers to challenges you raised.\n\n"
+                f"## Claims on record\n{bus.claims_digest() or '(none yet)'}\n\n"
+                f"## The council's work\n{self.work_text() or '(none)'}\n\n"
+                "## Open challenges\n"
+                + ("\n".join(bus.challenge_line(c) for c in bus.open_challenges()) or "(none)")
+                + (
+                    "\n\n## Answers to your challenges (accept or reject each)\n"
+                    + "\n".join(bus.challenge_line(c) for c in settle)
+                    if settle
+                    else ""
+                )
+                + f"\n\nRespond with ONLY a JSON object: {_CHALLENGE_FORMAT}. An empty list means nothing "
+                "needs challenging. Challenge only what matters, and say why."
             )
-            + f"\n\nRespond with ONLY a JSON object: {_CHALLENGE_FORMAT}. An empty list means nothing "
-            "needs challenging. Challenge only what matters, and say why."
-        )
         if m.stance == ADVOCATE:
             prompt += "\nThis round, raise at least one challenge."
-        _, data = await self._ask(m, prompt, f"Deliberation round {r}: challenge", "deliberate_challenge")
+        _, data = await self._ask(
+            m, prompt, f"Deliberation round {r}: challenge", "deliberate_challenge", sources=sources
+        )
         await self.apply(m, data)
 
     async def _answer(self, m: MemberSpec, r: int) -> None:
@@ -480,22 +487,25 @@ class Debate:
         mine = bus.open_challenges(m.id)
         if not mine:
             return
-        prompt = (
-            f"Deliberation, round {r}: teammates have challenged your work. Answer each challenge below: "
-            "defend it with evidence, concede it, or revise your claim. A defence against a proof demand "
-            "without evidence is recorded as unsupported and stays open.\n\n"
-            "## Challenges against you\n"
-            + "\n".join(bus.challenge_line(c) for c in mine)
-            + f"\n\n## Claims on record\n{bus.claims_digest() or '(none)'}"
-            + f"\n\nRespond with ONLY a JSON object: {_ANSWER_FORMAT}"
-        )
+        with collecting(self.ctx) as sources:
+            prompt = (
+                f"Deliberation, round {r}: teammates have challenged your work. Answer each challenge below: "
+                "defend it with evidence, concede it, or revise your claim. A defence against a proof demand "
+                "without evidence is recorded as unsupported and stays open.\n\n"
+                "## Challenges against you\n"
+                + "\n".join(bus.challenge_line(c) for c in mine)
+                + f"\n\n## Claims on record\n{bus.claims_digest() or '(none)'}"
+                + f"\n\nRespond with ONLY a JSON object: {_ANSWER_FORMAT}"
+            )
+            context = bus._own_work(m)
         _, data = await self._ask(
             m,
             prompt,
             f"Deliberation round {r}: answer",
             "deliberate_answer",
-            context=bus._own_work(m),
+            context=context,
             light=False,
+            sources=sources,
         )
         await self.apply(m, data)
 
@@ -552,32 +562,36 @@ class Debate:
         previous: dict[str, dict[str, Any]],
     ) -> dict[str, Any] | None:
         bus = self.bus
-        others = self._positions_text(previous, exclude=m.id)
-        prompt = (
-            f"Converge, round {r}: write your position on the council's conclusion. Take a stance on "
-            "every claim below: endorse it if the evidence and the debate support it, object if not, "
-            "with a reason.\n\n## Claims on record\n"
-            + ("\n".join(bus.claim_line(c) for c in claims) or "(none)")
-            + (
-                "\n\n## The debate\n"
-                + "\n".join(bus.challenge_line(c) for c in list(bus.challenges.values())[:12])
-                if bus.challenges
-                else ""
+        with collecting(self.ctx) as sources:
+            others = self._positions_text(previous, exclude=m.id)
+            prompt = (
+                f"Converge, round {r}: write your position on the council's conclusion. Take a stance on "
+                "every claim below: endorse it if the evidence and the debate support it, object if not, "
+                "with a reason.\n\n## Claims on record\n"
+                + ("\n".join(bus.claim_line(c) for c in claims) or "(none)")
+                + (
+                    "\n\n## The debate\n"
+                    + "\n".join(bus.challenge_line(c) for c in list(bus.challenges.values())[:12])
+                    if bus.challenges
+                    else ""
+                )
+                + (
+                    "\n\n## Your teammates' positions so far (read them side by side; revise yours if they "
+                    f"persuade you)\n{others}"
+                    if others
+                    else ""
+                )
+                + (
+                    f"\n\n## Your previous position\n{self._positions_text({m.id: previous[m.id]})}"
+                    if m.id in previous
+                    else ""
+                )
+                + f"\n\nRespond with ONLY a JSON object: {_POSITION_FORMAT}"
             )
-            + (
-                "\n\n## Your teammates' positions so far (read them side by side; revise yours if they "
-                f"persuade you)\n{others}"
-                if others
-                else ""
-            )
-            + (
-                f"\n\n## Your previous position\n{self._positions_text({m.id: previous[m.id]})}"
-                if m.id in previous
-                else ""
-            )
-            + f"\n\nRespond with ONLY a JSON object: {_POSITION_FORMAT}"
+            context = self.work_text()
+        out, data = await self._ask(
+            m, prompt, f"Position, round {r}", "position", context=context, sources=sources
         )
-        out, data = await self._ask(m, prompt, f"Position, round {r}", "position", context=self.work_text())
         if not out.ok or not (out.text or "").strip():
             return None
         known = {c["claim_id"] for c in claims}
@@ -600,7 +614,8 @@ class Debate:
         text = f"Position, round {r}: {conclusion}" + "".join(
             f"\n- {s['claim_id']}: {s['stance']} ({s['reason'][:200]})" for s in stances
         )
-        await bus.debate_message(m, [], text, "position", position, audience="council")
+        msg = await bus.debate_message(m, [], text, "position", position, audience="council")
+        position["message_id"] = msg["messageId"]
         await self.ctx.sink.emit("debate.position", event, actor=m.actor)
         return position
 
@@ -610,28 +625,33 @@ class Debate:
         await self._round("compile", n, "started")
         scribe = self.o.writer
         fmt = ", ".join(self.ctx.outputs) or "markdown"
-        prompt = (
-            f"Compile the council's conclusion into the final deliverable for the user, in Markdown (it "
-            f"will be exported to: {fmt}). You are the scribe: assemble what the council agreed, in the "
-            "authors' own words from their positions, and keep citations. Present contested claims "
-            "with both sides and their evidence, and record dissent by name. Do not add content the "
-            "council did not agree on; a new factual statement must go on record with make_claim "
-            "instead.\n\n" + self.record_text()
-        )
-        if amendments:
-            prompt += "\n\n## Amendments the council endorsed (apply each)\n" + "\n".join(
-                f'- Replace "{a["passage"][:600]}" with "{a["replacement"][:900]}" ({a["reason"][:200]})'
-                for a in amendments
+        with collecting(self.ctx) as sources:
+            prompt = (
+                f"Compile the council's conclusion into the final deliverable for the user, in Markdown (it "
+                f"will be exported to: {fmt}). You are the scribe: assemble what the council agreed, in the "
+                "authors' own words from their positions, and keep citations. Present contested claims "
+                "with both sides and their evidence, and record dissent by name. Do not add content the "
+                "council did not agree on; a new factual statement must go on record with make_claim "
+                "instead.\n\n" + self.record_text()
             )
-        if problems:
-            prompt += f"\n\n## Problems raised when co-signing (fix each)\n{problems[:4_000]}"
-        prompt += (
-            "\n\nReturn ONLY the deliverable. Do not write a section on how the council reached it: "
-            "that section is added after yours."
-        )
+            if amendments:
+                include("messages", *(a["message_id"] for a in amendments))
+                prompt += "\n\n## Amendments the council endorsed (apply each)\n" + "\n".join(
+                    f'- Replace "{a["passage"][:600]}" with "{a["replacement"][:900]}" ({a["reason"][:200]})'
+                    for a in amendments
+                )
+            if problems:
+                # The co-signers' messages that say so (``cosign`` makes ``problems`` from them).
+                include("messages", *(x["message_id"] for x in self.signatures if x["action"] != "sign"))
+                prompt += f"\n\n## Problems raised when co-signing (fix each)\n{problems[:4_000]}"
+            prompt += (
+                "\n\nReturn ONLY the deliverable. Do not write a section on how the council reached it: "
+                "that section is added after yours."
+            )
+            context = self.work_text()
         try:
             out = await self.o.runner(scribe).run_task(
-                prompt, step_title=f"Compile, round {n}", phase="compile", context=self.work_text()
+                prompt, step_title=f"Compile, round {n}", phase="compile", context=context, sources=sources
             )
             text = (out.text or "").strip() if out.ok else ""
         except (ProviderError, NotFound) as exc:
@@ -684,6 +704,7 @@ class Debate:
                 continue
             c = claims.get(a["claim_id"])
             for mid in a["object"]:
+                include("claims", a["claim_id"])
                 reason = self._reason(mid, a["claim_id"])
                 out.append(
                     f"{self._name(mid)} objects to {a['claim_id']}"
@@ -695,6 +716,7 @@ class Debate:
                 out.append(f"{self._name(mid)} proposes an alternative conclusion: {p['alternative'][:400]}")
         for ch in self.bus.challenges.values():
             if ch["status"] in ("open", "unsupported", "rejected"):
+                include("claims", ch["challenge_id"])
                 out.append(
                     f"{ch['challenger']}'s challenge {ch['challenge_id']} to {ch['target']} is unresolved "
                     f"({ch['status']}): {' '.join(ch['objection'].split())[:240]}"
@@ -845,7 +867,8 @@ class Debate:
             if sig.get("amendment")
             else ""
         )
-        await self.bus.debate_message(m, [], body, "signature", sig, audience="council")
+        msg = await self.bus.debate_message(m, [], body, "signature", sig, audience="council")
+        sig["message_id"] = msg["messageId"]
         return sig
 
     async def _weigh(self, proposed: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
@@ -858,6 +881,7 @@ class Debate:
                 "passage": s["amendment"]["passage"],
                 "replacement": s["amendment"]["replacement"],
                 "reason": s["reason"],
+                "message_id": s["message_id"],
                 "endorsed_by": [s["member_id"]],
             }
             for i, s in enumerate(proposed, 1)
@@ -875,7 +899,8 @@ class Debate:
                 '{"endorse": ["am_1"], "reasons": {"am_1": "..."}}'
                 f"\n\n## Amendments\n{listing}"
             )
-            _, data = await self._ask(m, prompt, f"Co-sign, round {n}: amendments", "cosign")
+            shown = {"messages": [a["message_id"] for a in amendments]}
+            _, data = await self._ask(m, prompt, f"Co-sign, round {n}: amendments", "cosign", sources=shown)
             chosen = data.get("endorse") if isinstance(data.get("endorse"), list) else []
             return m.id, [str(x) for x in chosen]
 

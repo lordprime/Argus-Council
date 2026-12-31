@@ -37,6 +37,7 @@ from argus.core.logging import get_logger
 from argus.db.models import GraphEdge, GraphNode
 from argus.knowledge.bm25 import Doc, rank
 from argus.knowledge.text import STOPWORDS, term_counts, tokenize
+from argus.runtime.exposure import include
 
 if TYPE_CHECKING:
     from argus.runtime.context import RunContext
@@ -227,6 +228,7 @@ class CouncilGraph:
         self._again = False
         self._load: asyncio.Future[None] | None = None
         self._recall: str | None = None
+        self._recalled: list[Node] = []  # the nodes ``_recall`` shows
         self.closed = False
         self.saved = {"raw_chars": 0, "sent_chars": 0}
 
@@ -889,7 +891,17 @@ class CouncilGraph:
         return [(s, self.nodes[k], h) for k, (s, h) in ranked[: limit * 2]]
 
     @staticmethod
-    def line(node: Node, limit: int = 240) -> str:
+    def _show(node: Node) -> None:
+        """A prompt shows ``node``; one that stands for a claim, a challenge or a note counts as it."""
+        include("graph", node.key)
+        if node.type == "claim" or node.meta.get("challenge"):
+            include("claims", node.key)
+        elif not node.prior:  # an earlier run's notes had numbers of their own
+            include("notes", node.meta.get("note"))
+
+    @classmethod
+    def line(cls, node: Node, limit: int = 240) -> str:
+        cls._show(node)
         tags = node.type + (f", {node.status}" if node.status else "")
         if node.confidence is not None:
             tags += f", confidence {node.confidence:g}"
@@ -949,6 +961,7 @@ class CouncilGraph:
         """One dependency in at most ``digest_chars``: summary, claims, key points, a pointer."""
         cap = self.policy.digest_chars
         node = self.ensure_result(step)
+        self._show(node)
         output = step.output or ""
         head = f"## {step.title} ({step.assignee.name}) [{node.key}]"
         claims = self.claims_of(node.key)
@@ -958,9 +971,10 @@ class CouncilGraph:
         lines = [head, f"Summary: {node.summary}"]
         used = sum(len(x) + 1 for x in lines) + len(tail) + 1
         extra: list[str] = []
+        claim_lines = {f"- [{c.key}] ({c.status or 'open'}) {summarize(c.label, 160)}": c for c in claims}
         if claims:
             extra.append("Claims:")
-            extra += [f"- [{c.key}] ({c.status or 'open'}) {summarize(c.label, 160)}" for c in claims]
+            extra += claim_lines
         points = key_points(output)
         if points:
             extra.append("Key points:")
@@ -969,6 +983,8 @@ class CouncilGraph:
             if used + len(x) + 1 > cap:
                 break
             lines.append(x)
+            if x in claim_lines:
+                self._show(claim_lines[x])
             used += len(x) + 1
         if lines[-1].endswith(":"):
             lines.pop()  # a section title with nothing under it
@@ -1005,6 +1021,7 @@ class CouncilGraph:
                 )
                 break
             lines.append(line)
+            include("notes", n["id"])
             used += len(line)
         text = "\n".join(reversed(lines))
         open_ = [
@@ -1015,6 +1032,7 @@ class CouncilGraph:
         if open_:
             rows = []
             for c in open_[-10:]:
+                self._show(c)
                 target = str(c.meta.get("target_id") or "")
                 on = f" on {c.meta['claim_id']}" if c.meta.get("claim_id") else ""
                 demand = c.meta.get("demand") or "challenge"
@@ -1029,6 +1047,8 @@ class CouncilGraph:
         """The "What this council already knows" section: earlier runs' nodes that match the
         topic (cached once loaded, so the stable part of the system prompt stays stable)."""
         if self._recall is not None:
+            for node in self._recalled:
+                self._show(node)
             return self._recall
         if self._load is None or not self._load.done():
             return ""
@@ -1047,6 +1067,7 @@ class CouncilGraph:
             self._recall = ""
             return ""
         lines = [f"- {self.line(n, 220)}" for _, n, _ in hits]
+        self._recalled = [n for _, n, _ in hits]
         self._recall = (
             "\n## What this council already knows (from its earlier runs; graph_read gives the full "
             "text, graph_query searches more)\n" + "\n".join(lines)

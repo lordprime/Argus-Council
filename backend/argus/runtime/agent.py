@@ -38,6 +38,17 @@ from argus.providers.types import (
 from argus.runtime.context import Correction, RunCancelled, RunContext
 from argus.runtime.council_bus import conceal
 from argus.runtime.events import Actor
+from argus.runtime.exposure import (
+    Call,
+    Sources,
+    collecting,
+    complete,
+    include,
+    record_prompt,
+    record_served,
+    served_identity,
+    sources_of,
+)
 from argus.runtime.failures import ErrorCategory, categorize_exception, categorize_result
 from argus.runtime.graph import graph_for
 from argus.runtime.guardrails import GuardrailBreach
@@ -152,16 +163,6 @@ MIN_OVERFLOW_BUDGET = 8_000
 def is_context_overflow(exc: ProviderError) -> bool:
     status = getattr(exc, "status", None)
     return (status in (None, 400, 413, 422)) and bool(_OVERFLOW.search(str(exc)))
-
-
-def served_identity(response: CompletionResponse) -> dict[str, Any]:
-    """Who answered a request, and what became of its sampling settings (for events)."""
-    return {
-        "served_model": response.served_model,
-        "fingerprint": response.fingerprint,
-        "seed_applied": response.seed_applied,
-        "unsupported": response.unsupported,
-    }
 
 
 @dataclass
@@ -396,8 +397,14 @@ class AgentRunner:
         self.delivery = seat or f"{member.id}#{uuid.uuid4().hex[:10]}"
         self._read: set[str] = set()  # teammates' messages this answer task has already shown
         self._summary = ""  # the latest condensed record of this task's earlier turns
+        self._tool_sources: dict[str, Sources] = {}  # tool call id -> what its result shows
 
     # ------------------------------------------------------------ prompts
+    def _system_message(self) -> Message:
+        with collecting(self.ctx) as sources:
+            text = self._system_prompt()
+        return Message.system(text).showing(sources)
+
     def _system_prompt(self, extra: str = "") -> str:
         rails = self.ctx.engine.rails
         parts = [
@@ -461,6 +468,7 @@ class AgentRunner:
             parts.append(graph.recall_text())  # earlier runs' knowledge: fixed once loaded
         _, standing = self.ctx.corrections_for_peek(self.member.id)
         if standing:
+            include("corrections", *(c.id for c in standing))
             parts.append("\nStanding orders (always follow):\n" + "\n".join(f"- {c.text}" for c in standing))
         # Everything above is the stable prefix (cached where the provider can); what follows
         # changes from turn to turn (board, working now, guidance).
@@ -535,6 +543,26 @@ class AgentRunner:
         return self.ctx.engine.tool_allowed(name, self._member_tools(name)) is None
 
     # ------------------------------------------------------------ LLM turn
+    def _planned(self) -> Route:
+        """The seat's own model. A light move or a summary may run on a cheaper one of its provider."""
+        bus = self.ctx.extra.get("council_bus")
+        seat = (bus.members.get(self.member.id) if bus is not None else None) or self.member
+        return Route(seat.provider, seat.model)
+
+    async def _record_prompt(
+        self, req: CompletionRequest, route: Route, phase: str, step_id: str | None, cause: str
+    ) -> Call | None:
+        return await record_prompt(
+            self.ctx,
+            req,
+            route,
+            actor=self.member.actor,
+            phase=phase,
+            planned=self._planned(),
+            step_id=step_id,
+            causation_id=cause,
+        )
+
     async def _think(self, messages: list[Message], step_id: str | None, phase: str) -> tuple[str, str, Any]:
         """Stream one LLM turn as a thought. Returns ``(thought_id, event_id, response)``."""
         thought_id = f"th_{uuid.uuid4().hex[:12]}"
@@ -586,6 +614,7 @@ class AgentRunner:
         received = 0  # chars of output this stream delivered (text, reasoning, tool calls)
         failure: Exception | None = None
         thinking = _ReasoningStream(self.member) if reasoning != "off" else None
+        call = await self._record_prompt(req, primary, phase, step_id, started.id)
         try:
             # The router retries retryable errors that happen before any output was produced.
             async for ev in self.ctx.llm.stream(req, primary, owner_id=self.ctx.owner_id):
@@ -649,6 +678,7 @@ class AgentRunner:
                         await self._emit_partial(usage, primary, thought_id, step_id, exc)
             raise
         if response is None:
+            call = await self._record_prompt(req, primary, phase, step_id, started.id)  # a call of its own
             response = await self.ctx.llm.complete(
                 req,
                 primary,
@@ -671,6 +701,7 @@ class AgentRunner:
                     actor=actor,
                     step_id=step_id,
                 )
+        await record_served(call, response)
         self.ctx.ledger.record(response)  # argus_llm_* metrics are recorded by the router
         self.ctx.engine.record_usage(response.usage)
         self.ctx.engine.record_step()
@@ -721,7 +752,7 @@ class AgentRunner:
         bus = self.ctx.extra.get("council_bus")
         if bus is not None:  # the "Working now" view teammates see (CouncilBus.live)
             tail = response.content or ", ".join(f"calling {c.name}" for c in response.tool_calls)
-            await bus.set_live(self.member, getattr(self, "_live_task", "") or phase, tail)
+            await bus.set_live(self.member, getattr(self, "_live_task", "") or phase, tail, event_id=done.id)
         return thought_id, done.id, response
 
     def _book_partial(self, req: CompletionRequest, route: Route, received: int) -> Usage | None:
@@ -904,9 +935,12 @@ class AgentRunner:
         timeout = tool.timeout_for(tool.parse(args) if args is not call.arguments else parsed)
 
         async def attempt() -> ToolResult:
-            if timeout is None:
-                return await tool.invoke(args, tctx)
-            return await asyncio.wait_for(tool.invoke(args, tctx), timeout=timeout)
+            with collecting(self.ctx) as sources:
+                if sources is not None:
+                    self._tool_sources[call.id] = sources
+                if timeout is None:
+                    return await tool.invoke(args, tctx)
+                return await asyncio.wait_for(tool.invoke(args, tctx), timeout=timeout)
 
         # Read-only built-in calls that time out or lose their connection get one more try (what an
         # MCP server or remote agent does with a call is unknown, so those are never repeated).
@@ -1141,7 +1175,7 @@ class AgentRunner:
                 Message.user(
                     f"{prior}The agent's task:\n{task_message[:6_000]}\n\n"
                     f"Work to condense:\n{render_for_summary(messages[2:cut])}"
-                ),
+                ).showing(sources_of(messages[1:cut])),
             ],
             max_tokens=CONDENSE_MAX_TOKENS,
             **seat.sampling,
@@ -1155,9 +1189,14 @@ class AgentRunner:
             },
         )
         try:
-            resp = await self.ctx.llm.complete(
+            resp = await complete(
+                self.ctx,
                 req,
                 Route(seat.provider, seat.model),
+                actor=self.member.actor,
+                phase="condense",
+                planned=self._planned(),
+                step_id=step_id,
                 owner_id=self.ctx.owner_id,
                 fallbacks=[f for f in seat.fallbacks if f.provider not in CLI_PROVIDERS],
             )
@@ -1174,7 +1213,7 @@ class AgentRunner:
         if not summary or resp.finish_reason == "error":
             return False
         self._summary = summary
-        messages[1] = Message.user(fold_summary(task_message, summary))
+        messages[1] = Message.user(fold_summary(task_message, summary)).showing(messages[1].sources)
         del messages[2:cut]
         await self.ctx.sink.emit(
             "context.condensed",
@@ -1198,11 +1237,13 @@ class AgentRunner:
         own = self.seat is None
         one_shot, _ = self.ctx.corrections_for(self.member.id, self.delivery, shared=own)
         for c in one_shot:
-            messages.append(Message.user(f"[Correction from {c.by}] {c.text}"))
+            ids = list(c.issued) or [c.id]
+            messages.append(Message.user(f"[Correction from {c.by}] {c.text}").showing({"corrections": ids}))
         # Overseer annotations without a correction (argus.runtime.oversight.ThoughtBus.notes).
         take_notes = getattr(self.bus, "take_notes", None)
         for by, note in take_notes(self.member.id, self.delivery, shared=own) if take_notes else []:
-            messages.append(Message.user(f"[Note from {by}] {note}"))
+            ids = [i for i in (getattr(note, "intercept_id", None),) if i]
+            messages.append(Message.user(f"[Note from {by}] {note}").showing({"corrections": ids}))
         inbox = [
             m
             for m in self.ctx.controls.user_messages
@@ -1212,7 +1253,10 @@ class AgentRunner:
         for m in inbox:
             m["seen_by"].add(self.member.id)
             ref = f" {m['message_id']}" if m.get("message_id") else ""
-            messages.append(Message.user(f"[A2A message{ref} from the user] {m['text']}"))
+            ids = [str(m["message_id"])] if ref else []
+            messages.append(
+                Message.user(f"[A2A message{ref} from the user] {m['text']}").showing({"messages": ids})
+            )
         # Messages from teammates (A2A), read at this turn. An answer task (``seat``) shows them but
         # leaves them for the member's own work, which may be running at the same time; the user's
         # messages above stay in every turn's instructions anyway (CouncilBus.prompt_for).
@@ -1221,10 +1265,10 @@ class AgentRunner:
             for msg in bus.peek_inbox(self.member.id):
                 if msg["messageId"] not in self._read:
                     self._read.add(msg["messageId"])
-                    messages.append(Message.user(bus.render(msg)))
+                    messages.append(Message.user(bus.render(msg)).showing({"messages": [msg["messageId"]]}))
         elif bus is not None:
             for msg in bus.take_inbox(self.member.id):
-                messages.append(Message.user(bus.render(msg)))
+                messages.append(Message.user(bus.render(msg)).showing({"messages": [msg["messageId"]]}))
         return one_shot
 
     def _finish_gate(self, phase: str, answer: str) -> str | None:
@@ -1258,11 +1302,13 @@ class AgentRunner:
         context: str = "",
         phase: str = "execute",
         tools: Literal["all", "read", "none"] = "all",
+        sources: Sources | None = None,
     ) -> AgentOutcome:
         """Do one task, or, in a resumed run, replay the answer the old run already gave it.
 
         ``tools`` narrows what the task may call: ``"read"`` offers only the read-only tools, and
-        ``"none"`` none at all, so the task is one model call (a debate's light moves).
+        ``"none"`` none at all, so the task is one model call (a debate's light moves). ``sources``:
+        the ids ``task`` and ``context`` were built from, when the run records its prompts.
 
         Every finished task is recorded as ``task.completed`` (see ``argus.runtime.resume``).
         """
@@ -1285,7 +1331,7 @@ class AgentRunner:
         self.ctx.open_seat(self.delivery)
         try:
             outcome = await self._run_task(
-                task, step_id=step_id, step_title=step_title, context=context, phase=phase
+                task, step_id=step_id, step_title=step_title, context=context, phase=phase, sources=sources
             )
         finally:
             # Whatever is still addressed to this piece of work goes to the member's own work.
@@ -1343,7 +1389,14 @@ class AgentRunner:
         return "\n\n".join(texts)
 
     async def _run_task(
-        self, task: str, *, step_id: str | None, step_title: str, context: str, phase: str
+        self,
+        task: str,
+        *,
+        step_id: str | None,
+        step_title: str,
+        context: str,
+        phase: str,
+        sources: Sources | None = None,
     ) -> AgentOutcome:
         rails = self.ctx.engine.rails
         skills_text = await self._auto_skills(task, step_title, step_id)
@@ -1356,7 +1409,10 @@ class AgentRunner:
             )
             + f"Your task:\n{task}"
         )
-        messages: list[Message] = [Message.system(self._system_prompt()), Message.user(task_message)]
+        messages: list[Message] = [
+            self._system_message(),
+            Message.user(task_message).showing(sources),
+        ]
         self._summary = ""
         last_text = ""
         last_event: str | None = None
@@ -1373,7 +1429,7 @@ class AgentRunner:
             ):
                 break
             await self.ctx.checkpoint(self.member.id)
-            messages[0] = Message.system(self._system_prompt())  # picks up new standing orders
+            messages[0] = self._system_message()  # picks up new standing orders
             applied = self._apply_corrections(messages)
             for c in applied:
                 await self.ctx.sink.emit(
@@ -1407,7 +1463,7 @@ class AgentRunner:
                             f"[{verdict.by.name}] Your previous turn was {word} and NOT executed. "
                             f"Reason: {verdict.note or verdict.reason}. "
                             f"Correction: {verdict.correction or 'revise it.'}"
-                        )
+                        ).showing({"corrections": list(verdict.issued)})
                     )
                     continue
                 if verdict.action == "block":
@@ -1430,6 +1486,7 @@ class AgentRunner:
                         verdict.by.name or "overseer",
                         target_member_id=self.member.id,
                         seat=self.delivery,
+                        issued=tuple(verdict.issued),
                     )
                 )
             corrections_this_thought = 0
@@ -1444,9 +1501,10 @@ class AgentRunner:
                     thought_event_id=last_event,
                 )
             if not resp.tool_calls:
-                nudge = self._finish_gate(phase, resp.content)
+                with collecting(self.ctx) as asked:
+                    nudge = self._finish_gate(phase, resp.content)
                 if nudge:
-                    messages.append(Message.user(nudge))
+                    messages.append(Message.user(nudge).showing(asked))
                     continue
                 await self.ctx.sink.emit(
                     "member.status", {"member_id": self.member.id, "status": "idle"}, actor=self.member.actor
@@ -1479,7 +1537,7 @@ class AgentRunner:
                         f'<tool_output tool="{call.name}" untrusted="true">\n'
                         f"{result.content}\n</tool_output>",
                         is_error=result.is_error,
-                    )
+                    ).showing(self._tool_sources.pop(call.id, None))
                 )
         await self.ctx.sink.emit(
             "member.status", {"member_id": self.member.id, "status": "idle"}, actor=self.member.actor
