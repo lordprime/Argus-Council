@@ -223,10 +223,12 @@ under `ARGUS_DATA_DIR` (the `argusdata` volume in Docker).
 | ReaLMistake | No study yet | [CC BY-SA 4.0](https://github.com/psunlpgroup/ReaLMistake/blob/main/LICENSE.md) | **Gated**: accept the terms at the source with your own account and supply the files | Yours to pin |
 
 *Yours to pin* means that no checksum is known here yet, and loading is refused until the protocol names
-one (`params.datasets.<name>.sha256`). This prints it, after downloading the file:
+one (`params.datasets.<name>.sha256`). `datasets pin` prints it and puts the file where the studies look for it:
 
 ```bash
-uv run python -c "from argus.research.datasets import registry; print(registry.pin('mmlu_pro'))"
+uv run argus-lab datasets list
+uv run argus-lab datasets pin mmlu_pro                       # downloads it and prints the SHA-256
+uv run argus-lab datasets pin musique_ans --file musique.zip # a copy you downloaded yourself
 ```
 
 The terms of ReaLMistake forbid posting its examples in plain text, so its items leave the Lab as an ID

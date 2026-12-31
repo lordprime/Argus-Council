@@ -28,7 +28,7 @@ columns and tables. No model result ships with it: a number exists only after so
     stopped and several workers can share one. The most a trial may cost is held against the caps of
     the stage and the study before it starts. A failure of the model counts as a failure; a fault of the
     infrastructure is tried again and kept in the record.
-  - **`argus-lab`**: `run`, `status`, `check`, `freeze`, `results`, `score`, `export` and `worker`.
+  - **`argus-lab`**: `run`, `status`, `check`, `freeze`, `results`, `score`, `export`, `datasets` and `worker`.
   - **Results** are computed from stored trials only: exact paired tests, Holm correction, bootstrap
     intervals at the level of the unit. A confirmatory stage stays closed until every trial has ended.
     Each row keeps the hash of its trials and its data class, so scripted output cannot pass as a model's.
