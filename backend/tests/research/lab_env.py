@@ -138,7 +138,12 @@ async def open_lab(url: str, monkeypatch: Any) -> AsyncIterator[Lab]:
     monkeypatch.setattr(seams, "settings_hash", digest)
     monkeypatch.setattr(seams, "required_checks", lambda pack, stage: [])
     monkeypatch.setattr(seams, "prompt_sink", lambda sessionmaker: None)
-    settings = Settings(env="test", database_url=url, secret_key="test-secret-key-long-enough-1234567890")
+    settings = Settings(
+        env="test",
+        database_url=url,
+        secret_key="test-secret-key-long-enough-1234567890",
+        model_price_feed_url="",
+    )
     db = Database(settings)
     await db.create_all()
     try:

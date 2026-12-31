@@ -199,9 +199,9 @@ def selected(all_trials: Iterable[Row], query: Row) -> list[Row]:
 
 def set_hash(all_trials: Iterable[Row], query: Row) -> str:
     """The hash of the trials behind one result (argus.research.results.trial_set_hash)."""
-    out = []
+    out, metrics = [], {query["metric"], *query.get("decided_by", ())}
     for t in selected(all_trials, query):
-        wanted = [list(s) for s in t["scores"] if s[0] == query["metric"]]
+        wanted = [list(s) for s in t["scores"] if s[0] in metrics]
         out.append(
             json.dumps(
                 [
@@ -217,9 +217,12 @@ def set_hash(all_trials: Iterable[Row], query: Row) -> str:
 
 
 # ---------------------------------------------------------------- results, from the trials
-def outcome_value(t: Row, metric: str, oracle: str, failure_scores: Row) -> float | None:
+def outcome_value(t: Row, metric: str, oracle: str | None, failure_scores: Row) -> float | None:
     """A done trial's value. A failed one is worth what the protocol says, else what its oracle gave,
-    else 0. It is never left out."""
+    else 0. It is never left out. A metric that is no outcome of the protocol (``oracle`` None) is what
+    was stored."""
+    if oracle is None:
+        return next((s[3] for s in reversed(t["scores"]) if s[0] == metric), None)
     stored = [s[3] for s in t["scores"] if s[0] == metric and s[1] == oracle]
     value = stored[-1] if stored else None
     if t["failure"]:
@@ -234,10 +237,60 @@ def mean(xs: list[float]) -> float:
     return sum(xs) / len(xs)
 
 
-def unit_values(all_trials: list[Row], query: Row, arm: str, failure_scores: Row) -> dict[str, float]:
+def arm_trials(all_trials: Iterable[Row], row: Row, arm: str, failure_scores: Row) -> list[Row]:
+    """The trials of one condition. A derived one has none of its own: it is, for each unit and run, the
+    trial of one of its sources, picked by a score."""
+    query = row["query"]
+    rule = row["detail"].get("derived", {}).get(arm)
+    if rule is None:
+        return selected(all_trials, dict(query, arms=[arm]))
+    cells: dict[tuple, dict[str, Row]] = {}
+    for t in selected(all_trials, dict(query, arms=rule["sources"])):
+        cells.setdefault((t["unit"], t["model_key"], t["replicate"]), {})[t["arm"]] = t
+    out, oracle = [], row["detail"]["oracles"].get(rule["metric"])
+    for by_arm in cells.values():
+        said = [
+            outcome_value(t, rule["metric"], oracle, failure_scores)
+            for t in by_arm.values()
+            if t["state"] == "done"
+        ]
+        chosen = rule["then"] if rule["equals"] in said else rule["otherwise"]
+        if said and chosen in by_arm:
+            out.append(by_arm[chosen])
+    return out
+
+
+def recipe_values(all_trials: list[Row], row: Row, failure_scores: Row) -> dict[str, float]:
+    """An estimate that only its study makes, as one number per unit: 1 where every term of ``plus``
+    holds, less 1 where every term of ``minus`` does. A term is a condition, a metric and a value. Only
+    units whose conditions in ``complete`` have all ended count, with their first run."""
+    recipe, oracles = row["detail"]["recipe"], row["detail"]["oracles"]
+    units: dict[str, dict[str, Row]] = {}
+    for arm in recipe["complete"]:
+        for t in arm_trials(all_trials, row, arm, failure_scores):
+            if t["state"] == "done" and t["replicate"] == 0:
+                units.setdefault(t["unit"], {})[arm] = t
+
+    def hold(by_arm: dict[str, Row], terms: list) -> bool:
+        return bool(terms) and all(
+            outcome_value(by_arm[arm], metric, oracles.get(metric), failure_scores) == value
+            for arm, metric, value in terms
+        )
+
+    return {
+        unit: float(hold(by_arm, recipe["plus"])) - float(hold(by_arm, recipe["minus"]))
+        for unit, by_arm in units.items()
+        if len(by_arm) == len(recipe["complete"]) and ("only" not in recipe or hold(by_arm, recipe["only"]))
+    }
+
+
+def unit_values(all_trials: list[Row], row: Row, arm: str, failure_scores: Row) -> dict[str, float]:
     """Each unit's value in one condition: repeats of a model averaged first, then models."""
+    if "recipe" in row["detail"]:
+        return recipe_values(all_trials, row, failure_scores)
+    query = row["query"]
     runs: dict[str, dict[str, list[float]]] = {}
-    for t in selected(all_trials, dict(query, arms=[arm])):
+    for t in arm_trials(all_trials, row, arm, failure_scores):
         if t["state"] != "done":
             continue
         value = outcome_value(t, query["metric"], query["oracle"], failure_scores)
@@ -284,8 +337,7 @@ def wilson(k: float, n: int) -> tuple[float, float]:
 def differences(all_trials: list[Row], row: Row, failure_scores: Row) -> tuple[list[float], bool]:
     """The paired differences behind a contrast, in the order of the units, and whether every value
     is 0 or 1."""
-    query = row["query"]
-    first, second = (unit_values(all_trials, query, arm, failure_scores) for arm in query["arms"])
+    first, second = (unit_values(all_trials, row, arm, failure_scores) for arm in row["detail"]["arms"])
     both = sorted(first.keys() & second.keys())
     binary = all(v in (0.0, 1.0) for u in both for v in (first[u], second[u]))
     return [first[u] - second[u] for u in both], binary
@@ -294,9 +346,8 @@ def differences(all_trials: list[Row], row: Row, failure_scores: Row) -> tuple[l
 def recompute(all_trials: list[Row], row: Row, failure_scores: Row) -> Row:
     """The numbers of one result that whole numbers and square roots give. What is missing here
     (bootstrap intervals, sampled permutations, t tests) is in recompute.py."""
-    query = row["query"]
     if row["kind"] == "descriptive":
-        by_unit = unit_values(all_trials, query, query["arms"][0], failure_scores)
+        by_unit = unit_values(all_trials, row, row["detail"]["arms"][0], failure_scores)
         values = [by_unit[u] for u in sorted(by_unit)]
         out = {"n": len(values), "estimate": mean(values) if values else None, "p_value": None}
         if not values:

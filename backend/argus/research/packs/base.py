@@ -155,8 +155,17 @@ class DerivedArm:
     """
 
     sources: tuple[str, ...]  # the conditions it picks from
-    decided_by: tuple[str, ...]  # the metrics the choice rests on, so that they are hashed with it
-    choose: Callable[[Mapping[str, RunRow]], str | None]  # the unit's rows by condition -> one of them
+    metric: str  # the choice rests on this one, so it is hashed with the trials
+    equals: float
+    then: str  # the condition taken when a finished trial of the unit has that value
+    otherwise: str
+
+    def choose(self, rows: Mapping[str, RunRow]) -> str | None:
+        """Which of the unit's finished trials it is, or None when there is none."""
+        if not rows:
+            return None
+        said = {r.values.get(self.metric) for r in rows.values()}
+        return self.then if self.equals in said else self.otherwise
 
 
 @dataclass(frozen=True)
@@ -172,7 +181,7 @@ class Finding:
     high: float | None
     n: int
     world: str | None = None  # None: as the metric's outcome says
-    detail: dict[str, Any] = field(default_factory=dict)
+    detail: dict[str, Any] = field(default_factory=dict)  # with "recipe": see bundle_verify.recipe_values
 
 
 class PackHooks(Protocol):

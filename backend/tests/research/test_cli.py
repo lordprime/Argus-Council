@@ -32,7 +32,10 @@ def lab(tmp_path, monkeypatch, capsys):
     """Call the command as a shell would; returns its exit code and what it printed."""
     scripted_pack.install()
     settings = Settings(
-        env="test", database_url=sqlite_url(tmp_path), secret_key="test-secret-key-long-enough-1234567890"
+        env="test",
+        database_url=sqlite_url(tmp_path),
+        secret_key="test-secret-key-long-enough-1234567890",
+        model_price_feed_url="",
     )
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "configure_logging", lambda *a: None)

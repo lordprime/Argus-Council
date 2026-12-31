@@ -197,7 +197,7 @@ def _query(
         "model_key": model,
     }
     if derived:
-        query["decided_by"] = sorted({m for rule in derived for m in rule.decided_by})
+        query["decided_by"] = sorted({rule.metric for rule in derived})
     return query
 
 
@@ -514,6 +514,20 @@ def _row(
         "trials_pending": d.pending,
         "unblinded_early": d.stage.unblinded_at is not None,
     }
+    if d.derived and ("recipe" in detail or d.derived.keys() & set(arms)):
+        # What a reader without the pack needs to pick the same trials (bundle_verify).
+        detail["derived"] = {
+            name: {
+                "sources": list(rule.sources),
+                "metric": rule.metric,
+                "equals": rule.equals,
+                "then": rule.then,
+                "otherwise": rule.otherwise,
+            }
+            for name, rule in d.derived.items()
+        }
+    if "recipe" in detail or "derived" in detail:
+        detail["oracles"] = {name: o.oracle for name, o in d.manifest.outcomes.items()}
     return LabResult(
         study_id=d.stage.study_id,
         protocol_id=d.stage.protocol_id,

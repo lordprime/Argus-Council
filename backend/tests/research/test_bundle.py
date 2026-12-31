@@ -1001,7 +1001,9 @@ def test_the_command_writes_a_bundle_of_study_one(tmp_path, monkeypatch, capsys)
     """The whole way of Study 1, on scripted teams: run, results, export, unzip, verify."""
     from argus.core.config import Settings
 
-    settings = Settings(env="test", database_url=sqlite_url(tmp_path), secret_key=SECRETS["own"])
+    settings = Settings(
+        env="test", database_url=sqlite_url(tmp_path), secret_key=SECRETS["own"], model_price_feed_url=""
+    )
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "configure_logging", lambda *a: None)
     where = ("team-fdr", "--stage", "scripted")
@@ -1020,3 +1022,36 @@ def test_the_command_writes_a_bundle_of_study_one(tmp_path, monkeypatch, capsys)
     protocol = read(folder, "protocol/protocol.json")
     assert {p["name"] for p in protocol["prompts"]} == {"statistician", "plain", "worker_task", "lead_task"}
     assert all((folder / p["file"]).read_text() for p in protocol["prompts"])
+
+
+def test_the_bundle_of_study_two_recomputes_from_its_files_alone(tmp_path, monkeypatch, capsys):
+    """Its gated condition has no trials of its own, and some estimates are made by the study: both
+    come out of the files again, and a changed score shows in them."""
+    from argus.core.config import Settings
+
+    settings = Settings(
+        env="test", database_url=sqlite_url(tmp_path), secret_key=SECRETS["own"], model_price_feed_url=""
+    )
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "configure_logging", lambda *a: None)
+    where = ("oversight-authority", "--stage", "scripted")
+    assert cli.main(["run", *where, "--units", "30"]) == 0
+    assert cli.main(["results", *where]) == 0
+    assert cli.main(["export", *where, "--out", str(tmp_path / "x.zip")]) == 0
+    folder = unzipped(tmp_path / "x.zip", tmp_path)
+    found = {r["contrast"]: r for r in read(folder, "results.json")["results"]}
+    ours = {"H2", "S2", "trigger_rate", "noise_floor", "destruction:hold", "repair:witness_gated"}
+    assert ours | {"net:hold:flagged", "net:annotate:grounded"} <= set(found)
+    code, out = verify(folder)
+    assert code == 0 and f"{len(found)} estimates" in out, out
+    code, out = run(folder, "recompute.py")
+    assert code == 0 and f"{len(found)} results recomputed from the CSV files, 0 differ" in out, out
+
+    def change(rows):  # the witness now confirms nothing, so the gated condition is another one
+        for r in rows:
+            if r["metric"] == "witness_confirms":
+                r["value"] = "0.0"
+
+    edit_csv(folder, "scores", change)
+    code, out = run(folder, "recompute.py")
+    assert code == 1 and "FAIL  H2" in out and "FAIL  net:witness_gated:flagged" in out

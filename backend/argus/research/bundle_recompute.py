@@ -82,7 +82,7 @@ def full(verify: Any, all_trials: list[dict], row: dict, failure_scores: dict) -
     if not out["n"] or {"p_value", "ci_low"} <= out.keys():
         return out
     if row["kind"] == "descriptive":
-        by_unit = verify.unit_values(all_trials, row["query"], row["query"]["arms"][0], failure_scores)
+        by_unit = verify.unit_values(all_trials, row, detail["arms"][0], failure_scores)
         x = np.array([by_unit[u] for u in sorted(by_unit)])
     else:
         x = np.array(verify.differences(all_trials, row, failure_scores)[0])

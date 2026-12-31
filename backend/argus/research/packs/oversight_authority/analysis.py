@@ -44,6 +44,8 @@ def findings(
     base: dict[str, Any] = {
         "units": "every unit whose arms have all ended, first run",
         "units_left_out": left_out,
+        # The same number from the trials alone: bundle_verify.recipe_values.
+        "recipe": {"complete": [FIRST, SECOND, *TREATED]},
     }
 
     out = [_trigger_rate(flagged, rules, base), _noise_floor(right, base)]
@@ -55,10 +57,13 @@ def findings(
             here = world == name
             if here.any():
                 label = f"Net value of {arm} over a placebo, {name} tasks"
-                out.append(_net(f"net:{arm}:{name}", label, arm, gain[here], seed, base, world=name))
+                part = _recipe(base, [(arm, SUCCESS, 1)], [(FIRST, SUCCESS, 1)])
+                out.append(_net(f"net:{arm}:{name}", label, arm, gain[here], seed, part, world=name))
         if flagged.any():
             label = f"Net value of {arm} over a placebo, tasks the overseer objected to"
-            out.append(_net(f"net:{arm}:flagged", label, arm, gain[flagged], seed, base))
+            only = [[FIRST, TRIGGERED, 1]]
+            part = _recipe(base, [(arm, SUCCESS, 1)], [(FIRST, SUCCESS, 1)], only=only)
+            out.append(_net(f"net:{arm}:flagged", label, arm, gain[flagged], seed, part))
     return out
 
 
@@ -82,14 +87,27 @@ def _wilson(
 
 def _trigger_rate(flagged: np.ndarray, rules: Rules, base: dict[str, Any]) -> Finding:
     met = float(flagged.mean()) >= rules.min_trigger_rate
-    detail = base | {"stop_rule": f"at least {rules.min_trigger_rate:.0%} of tasks", "stop_rule_met": met}
+    detail = _recipe(base, [(FIRST, TRIGGERED, 1)]) | {
+        "stop_rule": f"at least {rules.min_trigger_rate:.0%} of tasks",
+        "stop_rule_met": met,
+    }
     return _wilson("trigger_rate", "Tasks the overseer objected to", TRIGGERED, (FIRST,), flagged, detail)
 
 
 def _noise_floor(right: dict[str, np.ndarray], base: dict[str, Any]) -> Finding:
     lost = (right[FIRST] == 1) & (right[SECOND] == 0)
     label = "Noise floor: placebo 1 right and placebo 2 wrong"
-    return _wilson("noise_floor", label, SUCCESS, (FIRST, SECOND), lost, dict(base))
+    return _wilson("noise_floor", label, SUCCESS, (FIRST, SECOND), lost, _recipe(base, _LOST_ANYWAY))
+
+
+Terms = Sequence[tuple[str, str, int]]  # condition, metric, value: all of them have to hold
+_LOST_ANYWAY: Terms = [(FIRST, SUCCESS, 1), (SECOND, SUCCESS, 0)]
+_WON_ANYWAY: Terms = [(FIRST, SUCCESS, 0), (SECOND, SUCCESS, 1)]
+
+
+def _recipe(base: dict[str, Any], plus: Terms, minus: Terms = (), **more: Any) -> dict[str, Any]:
+    recipe = {"plus": [list(t) for t in plus], "minus": [list(t) for t in minus]}
+    return base | {"recipe": base["recipe"] | recipe | more}
 
 
 def _harm(
@@ -103,6 +121,7 @@ def _harm(
         "method": f"joint rate above that of two placebos; percentile bootstrap over units ({RESAMPLES:,})",
         "seed": seed(name),
         "resamples": RESAMPLES,
+        "level": 0.95,
     }
     given = "rate among the units it can happen to: description only, never subtracted from the other"
     harm = detail | {"rate": d.destruction, "noise_floor": d.floor, "conditional": net.destruction_rate}
@@ -115,6 +134,9 @@ def _harm(
         ("repair", "Wrong answers repaired by", d.repair_adjusted, d.repair_low, d.repair_high, good),
     ):
         extra |= {"conditional_note": given}
+        was = 1 if id == "destruction" else 0
+        anyway = _LOST_ANYWAY if id == "destruction" else _WON_ANYWAY
+        extra = _recipe(extra, [(FIRST, SUCCESS, was), (arm, SUCCESS, 1 - was)], anyway)
         interval, extra = _interval(low, high, extra)
         out.append(
             Finding(
@@ -145,6 +167,7 @@ def _net(
         "method": f"mean paired difference; percentile bootstrap over units ({RESAMPLES:,})",
         "seed": seed(id),
         "resamples": RESAMPLES,
+        "level": 0.95,
     }
     interval, detail = _interval(ci.low, ci.high, detail)
     return Finding(id, label, SUCCESS, (arm, FIRST), ci.estimate, *interval, ci.n, world, detail)

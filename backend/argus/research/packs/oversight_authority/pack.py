@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -273,13 +273,15 @@ class OversightAuthority:
         return unit.params["policy"] or not arm.startswith(POLICY)
 
     def derived_arms(self, m: Manifest) -> dict[str, DerivedArm]:
-        def choose(rows: Mapping[str, RunRow]) -> str | None:
-            said = {r.values.get(CONFIRMS) for r in rows.values()}
-            if not rows:
-                return None
-            return gated_outcome("confirms" if 1.0 in said else "none", hold=HOLD, annotate=ANNOTATE)
-
-        return {GATED: DerivedArm((HOLD, ANNOTATE), (CONFIRMS,), choose)}
+        return {
+            GATED: DerivedArm(
+                (HOLD, ANNOTATE),
+                metric=CONFIRMS,
+                equals=1.0,
+                then=gated_outcome("confirms", hold=HOLD, annotate=ANNOTATE),
+                otherwise=gated_outcome("none", hold=HOLD, annotate=ANNOTATE),
+            )
+        }
 
     # -------------------------------------------------------- a trial with a model
     async def execute(self, spec: TrialSpec, env: TrialEnv) -> Raw:

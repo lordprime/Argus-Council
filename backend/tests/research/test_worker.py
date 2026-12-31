@@ -432,6 +432,7 @@ def _spawn(tmp_path, *args, **env):
             "ARGUS_ENV": "test",
             "ARGUS_DATABASE_URL": sqlite_url(tmp_path),
             "ARGUS_SECRET_KEY": "test-secret-key-long-enough-1234567890",
+            "ARGUS_MODEL_PRICE_FEED_URL": "",
             "SCRIPTED_PACK_MARKER": str(marker),
             **env,
         },
