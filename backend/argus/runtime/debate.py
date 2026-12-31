@@ -3,10 +3,11 @@
 ``plan → devil's advocate → execute → deliberate → converge → compile → co-sign``
 
 * **Devil's advocate.** Right after the plan, one debater is picked at random in code
-  (``secrets.SystemRandom``): never an overseer, never the chair unless it is the only debater. The
-  pick is a secret only the run's owner sees (the durable ``council.role_assigned`` event, marked
-  ``secret``). The advocate's orders go only into its own instructions, and anything it says to the
-  council is passed through :func:`argus.runtime.council_bus.conceal`.
+  (``secrets.SystemRandom``, or following from ``Run.seed`` when the run has one): never an
+  overseer, never the chair unless it is the only debater. The pick is a secret only the run's
+  owner sees (the durable ``council.role_assigned`` event, marked ``secret``). The advocate's
+  orders go only into its own instructions, and anything it says to the council is passed through
+  :func:`argus.runtime.council_bus.conceal`.
 * **Deliberate.** Rounds of concurrent challenge tasks by every debater, then concurrent answers
   by the challenged, until nothing is open or the rounds run out.
 * **Converge.** Every debater writes a position at the same time (a conclusion, and endorse or
@@ -41,6 +42,7 @@ from argus.runtime.council_bus import CouncilBus, conceal
 from argus.runtime.models import cheapest_strong
 from argus.runtime.oversight import parse_json_object
 from argus.runtime.resume import TASK_EVENT, task_key
+from argus.runtime.seeds import seeded_index
 
 if TYPE_CHECKING:
     from argus.reports.model import Report
@@ -279,7 +281,12 @@ class Debate:
         pick = next((m for m in pool if m.id == earlier), None)
         replayed = pick is not None
         if pick is None:
-            pick = secrets.SystemRandom().choice(pool)
+            seed = self.ctx.seed
+            pick = (
+                secrets.SystemRandom().choice(pool)
+                if seed is None
+                else pool[seeded_index(seed, ADVOCATE, len(pool))]
+            )
         pick.stance = ADVOCATE
         self.ctx.controls.standing[pick.id].append(
             Correction(f"cor_{uuid.uuid4().hex[:8]}", ADVOCATE_ORDERS, "member", "system", pick.id)

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from argus.core.config import Settings
@@ -56,6 +56,9 @@ FINALIZE_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0)
 CANCEL_GRACE_S = 10.0
 
 
+_NOT_OURS = "This run is driven by the Lab's worker. Stop or steer it from its study in the Lab"
+
+
 class RunStartFailed(ArgusError):
     status_code = 500
     code = "run_start_failed"
@@ -84,8 +87,11 @@ class RunManager:
         tool_factory: Any = None,
         webhooks: Any = None,
         features: Any = None,
+        executor: str = "api",
     ) -> None:
         self.webhooks = webhooks
+        # The runs this process owns (``Run.executor``): it starts, steers and recovers no others.
+        self.executor = executor
         # argus.services.features.FeatureSwitches (None: every installed feature is on).
         self.features = features
         self.settings = settings
@@ -117,7 +123,11 @@ class RunManager:
     def _browser_on(self) -> bool:
         return self.features is None or self.features.is_on("browser")
 
-    def _notifier(self, owner: uuid.UUID, depth: int) -> Callable[[str, dict[str, Any]], None]:
+    def _notifier(
+        self, owner: uuid.UUID, depth: int, kind: str = "user"
+    ) -> Callable[[str, dict[str, Any]], None]:
+        if kind != "user":
+            return lambda event, data: None  # thousands of trials: the Lab reports per stage
         # In-app notifications share the webhook dispatcher's task set so one drain covers both.
         notifier = Notifier(self.sessionmaker, getattr(self.webhooks, "tasks", None))
 
@@ -133,7 +143,8 @@ class RunManager:
 
     # ------------------------------------------------------------ lifecycle
     async def recover(self) -> None:
-        """Runs left mid-flight by a previous process cannot be resumed in memory: fail them.
+        """Runs left mid-flight by a previous process of this executor cannot be resumed in memory:
+        fail them. Runs of another executor may well be working: they are left alone.
 
         Each one also gets a terminal ``run.status`` event, so the event log, snapshots and live
         streams agree with the row, plus the usual ``run.failed`` webhook and metric.
@@ -142,8 +153,14 @@ class RunManager:
             rows = (
                 await s.execute(
                     select(
-                        Run.id, Run.owner_id, Run.council_id, Run.parent_run_id, Run.mode, Run.topic
-                    ).where(Run.status.in_(ACTIVE_STATUSES))
+                        Run.id,
+                        Run.owner_id,
+                        Run.council_id,
+                        Run.parent_run_id,
+                        Run.mode,
+                        Run.topic,
+                        Run.kind,
+                    ).where(Run.status.in_(ACTIVE_STATUSES), Run.executor == self.executor)
                 )
             ).all()
         for row in rows:
@@ -167,7 +184,7 @@ class RunManager:
         sink = EventSink(row.id, row.council_id, self.sessionmaker, self.broker, start_seq=int(last or 0))
         await sink.emit("run.status", {"status": "failed", "reason": RESTART_REASON})
         RUNS_FINISHED.labels(row.mode, "failed").inc()
-        notify = self._notifier(row.owner_id, 0 if row.parent_run_id is None else 1)
+        notify = self._notifier(row.owner_id, 0 if row.parent_run_id is None else 1, row.kind)
         notify(
             "run.failed",
             {
@@ -198,6 +215,8 @@ class RunManager:
             run = await s.get(Run, run_id)
             if run is None:
                 raise NotFound("Run not found")
+            if run.executor != self.executor:
+                raise Conflict(_NOT_OURS)
             if run.status != "queued":
                 raise Conflict(f"Run is {run.status}")
         sink = EventSink(run.id, run.council_id, self.sessionmaker, self.broker, start_seq=run.last_seq)
@@ -246,8 +265,10 @@ class RunManager:
             approval_timeout_s=self.settings.approval_timeout_s,
             blob_root=self.blob_root,
             depth=depth,
+            kind=run.kind,
+            seed=run.seed,
         )
-        ctx.notify = self._notifier(run.owner_id, depth)
+        ctx.notify = self._notifier(run.owner_id, depth, run.kind)
         ctx.extra["closers"] = closers
         if run.resumed_from_id is not None:
             ctx.extra["resume"] = await load_resume_state(self.sessionmaker, run.resumed_from_id)
@@ -268,10 +289,11 @@ class RunManager:
             # An admin may have switched a feature since the last run; failures keep the last state.
             await self.features.refresh()
         registry = self.tool_factory(run)
-        closers.extend(
-            await attach_connections(registry, self.sessionmaker, run.owner_id, self.settings, sink.emit)
-            or []
-        )
+        if run.kind == "user":  # a trial's tools may not depend on what its owner has connected
+            closers.extend(
+                await attach_connections(registry, self.sessionmaker, run.owner_id, self.settings, sink.emit)
+                or []
+            )
         # The strategy the run's models were chosen with also picks its helpers' (argus.tools.spawn).
         ctx.extra["model_strategy"] = (run.council_snapshot.get("plan") or {}).get("strategy") or "balanced"
         orchestrator = CouncilOrchestrator(ctx, members, registry)
@@ -303,7 +325,7 @@ class RunManager:
             await sink.emit("run.status", {"status": status, **({"reason": error} if marked else {})})
             RUNS_FINISHED.labels(run.mode, status).inc()
             if marked:
-                self._notifier(run.owner_id, depth)(
+                self._notifier(run.owner_id, depth, run.kind)(
                     "run.failed",
                     {
                         "run_id": str(run.id),
@@ -347,7 +369,10 @@ class RunManager:
     async def _shared_knowledge(self, run: Run) -> list[dict[str, Any]]:
         """Every knowledge base this run can search besides the linked ones: the owner's own and the
         research library (unless the council limits them), so agents know the shared knowledge is
-        there. The same scope as ``knowledge_search`` (argus.tools.knowledge._scope)."""
+        there. The same scope as ``knowledge_search`` (argus.tools.knowledge._scope). A lab run is
+        told of none: its prompts may not change with what the owner uploads."""
+        if run.kind != "user":
+            return []
         from sqlalchemy import select
 
         from argus.db.models import KnowledgeBase
@@ -470,7 +495,8 @@ class RunManager:
             "runtime_s": round(ctx.engine.runtime_s, 1),
         }
         await _best_effort(ctx.budget_update(final=True), "run.budget_unrecorded")
-        if status == "completed" and ctx.depth == 0 and ctx.engine.rails.memory.episodic:
+        episodic = ctx.engine.rails.memory.episodic and ctx.kind == "user"
+        if status == "completed" and ctx.depth == 0 and episodic:
             await _best_effort(self._record_episode(ctx, result), "run.episode_unrecorded")
         # Before the status write, so the status and the terminal event stay back to back.
         await self._record_performance(ctx, status)
@@ -612,21 +638,31 @@ class RunManager:
             await asyncio.wait_for(asyncio.shield(live.task), limit_s)
 
     # ------------------------------------------------------------ commands
-    def _live(self, run_id: uuid.UUID) -> LiveRun:
+    async def _live(self, run_id: uuid.UUID) -> LiveRun:
         live = self.live.get(run_id)
+        if live is None:
+            await self._refuse_foreign(run_id)
         if live is None or live.finalising or (live.task is not None and live.task.done()):
             raise Conflict("Run is not active")
         return live
 
+    async def _refuse_foreign(self, run_id: uuid.UUID) -> None:
+        """409 for an unfinished run that another process drives: a command here would only change
+        the row, and the process that works on the run would never hear of it."""
+        async with self.sessionmaker() as s:
+            row = (await s.execute(select(Run.executor, Run.status).where(Run.id == run_id))).first()
+        if row is not None and row.executor != self.executor and row.status not in TERMINAL_STATUSES:
+            raise Conflict(_NOT_OURS)
+
     async def pause(self, run_id: uuid.UUID) -> None:
-        live = self._live(run_id)
+        live = await self._live(run_id)
         if not await self._set(run_id, where=Run.status == "running", status="paused"):
             raise Conflict("Run is not running")
         live.ctx.controls.resume.clear()
         await live.ctx.sink.emit("run.status", {"status": "paused"}, actor=Actor.user())
 
     async def resume(self, run_id: uuid.UUID) -> None:
-        live = self._live(run_id)
+        live = await self._live(run_id)
         if not await self._set(run_id, where=Run.status == "paused", status="running"):
             raise Conflict("Run is not paused")
         live.ctx.controls.resume.set()
@@ -639,11 +675,12 @@ class RunManager:
     async def cancel(self, run_id: uuid.UUID) -> None:
         live = self.live.get(run_id)
         if live is None:
+            await self._refuse_foreign(run_id)
             # Not driven here (finished, or still being started): the conditional update never
             # touches a terminal run, and a starting run sees it when it tries to go "running".
             await self._set(
                 run_id,
-                where=Run.status.not_in(TERMINAL_STATUSES),
+                where=and_(Run.status.not_in(TERMINAL_STATUSES), Run.executor == self.executor),
                 status="cancelled",
                 finished_at=datetime.now(UTC),
             )
@@ -670,7 +707,7 @@ class RunManager:
         self, run_id: uuid.UUID, *, tools: bool | None = None, extensions: bool | None = None
     ) -> dict[str, bool]:
         """Switch a live run's auto mode (and its running sub-councils'); returns the new flags."""
-        live = self._live(run_id)
+        live = await self._live(run_id)
         flags = live.ctx.set_auto_mode(tools=tools, extensions=extensions)
         await live.ctx.sink.emit("run.auto_mode", flags, actor=Actor.user())
         for child_id in list(live.ctx.children) if tools is not None else ():
@@ -682,7 +719,7 @@ class RunManager:
         self, run_id: uuid.UUID, message: dict[str, Any], user_name: str = "You"
     ) -> dict:
         """The user's A2A ``message/send`` to a live council; returns the recorded A2A message."""
-        live = self._live(run_id)
+        live = await self._live(run_id)
         text = "\n".join(p["text"] for p in message["parts"] if p.get("kind") == "text").strip()
         to = (message.get("metadata") or {}).get("to")
         names = [to] if isinstance(to, str) else [str(n) for n in to or []]
@@ -699,17 +736,17 @@ class RunManager:
 
     async def adjust_budget(self, run_id: uuid.UUID, **changes: Any) -> dict[str, Any]:
         """Raise a live run's budget or set its reserve; returns the new budget snapshot."""
-        return await self._live(run_id).ctx.adjust_budget(**changes)
+        return await (await self._live(run_id)).ctx.adjust_budget(**changes)
 
     async def resolve_approval(self, run_id: uuid.UUID, approval_id: str, decision: dict[str, Any]) -> None:
-        if not self._live(run_id).ctx.resolve_approval(approval_id, decision):
+        if not (await self._live(run_id)).ctx.resolve_approval(approval_id, decision):
             raise NotFound("Approval not found or already resolved")
 
     async def intervene(
         self, run_id: uuid.UUID, cmd: dict[str, Any], user_name: str = "You"
     ) -> dict[str, Any]:
         """Apply a user intervention. The user outranks every overseer."""
-        live = self._live(run_id)
+        live = await self._live(run_id)
         ctx = live.ctx
         kind = cmd["kind"]
         target = cmd.get("target") or {}
@@ -827,7 +864,7 @@ class RunManager:
         return True
 
     async def release(self, run_id: uuid.UUID, member_id: str | None) -> None:
-        live = self._live(run_id)
+        live = await self._live(run_id)
         if member_id:
             live.ctx.controls.held_members.discard(member_id)
             await live.ctx.sink.emit(

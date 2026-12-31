@@ -67,12 +67,18 @@ def _out(user: User, run_count: int) -> AdminUserOut:
 
 
 async def _run_count(db: DbDep, user_id: uuid.UUID) -> int:
-    return (await db.execute(select(func.count(Run.id)).where(Run.owner_id == user_id))).scalar_one()
+    q = select(func.count(Run.id)).where(Run.owner_id == user_id, Run.kind == "user")
+    return (await db.execute(q)).scalar_one()
 
 
 @router.get("/users", response_model=list[AdminUserOut])
 async def list_users(_: AdminPrincipal, db: DbDep) -> list[AdminUserOut]:
-    runs = select(Run.owner_id, func.count(Run.id).label("n")).group_by(Run.owner_id).subquery()
+    runs = (
+        select(Run.owner_id, func.count(Run.id).label("n"))
+        .where(Run.kind == "user")
+        .group_by(Run.owner_id)
+        .subquery()
+    )
     rows = await db.execute(
         select(User, func.coalesce(runs.c.n, 0))
         .outerjoin(runs, runs.c.owner_id == User.id)

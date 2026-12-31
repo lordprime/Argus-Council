@@ -19,6 +19,7 @@ from argus.db.models import Run
 from argus.providers.types import Usage
 from argus.runtime.events import TERMINAL_STATUSES, Envelope
 from argus.runtime.guardrails import GuardrailEngine, Guardrails
+from argus.runtime.seeds import derived_seed
 from argus.services import autocouncil
 from argus.services.llm import Route
 from argus.tools.base import Tool, ToolCallContext, ToolResult
@@ -126,6 +127,10 @@ class SubCouncilTool(Tool):
                     outputs=["md"],
                     guardrails=child_rails.model_dump(),
                     council_snapshot={"council_id": None, "name": "Sub-council", "members": roster},
+                    kind=parent.kind,
+                    executor=self.manager.executor,
+                    # From the task, not the order of the calls: parallel calls may start in any order.
+                    seed=None if parent.seed is None else derived_seed(parent.seed, "subcouncil", args.task),
                 )
             )
             await s.commit()

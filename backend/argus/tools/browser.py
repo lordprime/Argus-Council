@@ -294,6 +294,8 @@ class Browse(Tool):
     async def _capture(self, ctx: ToolCallContext, url: str, title: str, text: str) -> None:
         from argus.knowledge.service import capture_source
 
+        if ctx.run.kind != "user":
+            return  # a lab run adds nothing to what the owner's other runs can find
         try:
             async with ctx.run.sessionmaker() as s:
                 await capture_source(

@@ -31,10 +31,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 
 from argus.core.logging import get_logger
-from argus.db.models import GraphEdge, GraphNode
+from argus.db.models import GraphEdge, GraphNode, Run
 from argus.knowledge.bm25 import Doc, rank
 from argus.knowledge.text import STOPWORDS, term_counts, tokenize
 
@@ -267,8 +267,14 @@ class CouncilGraph:
         """Load the council's earlier knowledge: the newest ``PRIOR_NODES`` nodes without their
         bodies (up to 100,000 chars each; summaries, labels and stored search terms are what the
         context and graph_query use) and the newest ``PRIOR_EDGES`` edges. ``load_body`` reads a
-        body when graph_read asks for one."""
-        prior_run = or_(GraphNode.run_id.is_(None), GraphNode.run_id != self.run_id)
+        body when graph_read asks for one. Lab runs and the owner's own runs never see each other's."""
+        if self.ctx.kind != "user" and not self.council_id:
+            return
+        others = select(Run.id).where(Run.owner_id == self.owner_id, Run.kind != self.ctx.kind)
+        prior_run = or_(
+            GraphNode.run_id.is_(None),
+            and_(GraphNode.run_id != self.run_id, GraphNode.run_id.not_in(others)),
+        )
         async with self.ctx.sessionmaker() as s:
             rows = (
                 await s.execute(
@@ -315,7 +321,10 @@ class CouncilGraph:
                     select(GraphEdge.src, GraphEdge.dst, GraphEdge.relation, GraphEdge.author)
                     .where(
                         *self._scope(GraphEdge),
-                        or_(GraphEdge.run_id.is_(None), GraphEdge.run_id != self.run_id),
+                        or_(
+                            GraphEdge.run_id.is_(None),
+                            and_(GraphEdge.run_id != self.run_id, GraphEdge.run_id.not_in(others)),
+                        ),
                     )
                     .order_by(GraphEdge.created_at.desc())
                     .limit(PRIOR_EDGES)

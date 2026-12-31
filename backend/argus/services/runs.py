@@ -236,6 +236,8 @@ async def resume_run(
     old = await db.get(Run, run_id)
     if old is None or old.owner_id != owner_id:
         raise NotFound("Run not found")
+    if old.kind != "user":
+        raise Conflict("The Lab repeats its own trials; this run cannot be continued")
     if old.parent_run_id is not None:
         raise ArgusError("Resume the top-level run; sub-councils resume with it")
     if old.status not in RESUMABLE_STATUSES:

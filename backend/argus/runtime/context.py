@@ -345,9 +345,13 @@ class RunContext:
         approval_timeout_s: float = 3600,
         depth: int = 0,
         blob_root: Path | None = None,
+        kind: str = "user",
+        seed: int | None = None,
     ) -> None:
         self.run_id = run_id
         self.owner_id = owner_id
+        self.kind = kind  # "lab" runs neither read nor add to what the owner's other runs share
+        self.seed = seed  # fixes the run's own random choices; None: system randomness
         self.topic = topic
         self.description = description
         self.mode = mode

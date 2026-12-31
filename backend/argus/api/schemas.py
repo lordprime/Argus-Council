@@ -403,6 +403,8 @@ class ResumeIn(BaseModel):
 
 
 class RunDetail(RunOut):
+    kind: str = "user"  # user | lab
+    executor: str = "api"
     result: str
     council_snapshot: dict[str, Any]
 

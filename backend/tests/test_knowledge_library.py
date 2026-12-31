@@ -54,6 +54,7 @@ async def test_web_fetch_captures_sources_into_the_library_once(app, client, aut
             sessionmaker=app.state.db.sessionmaker,
             owner_id=uid,
             run_id=None,
+            kind="user",
         ),
         step_id="s1",
         member_name="R",
@@ -223,7 +224,9 @@ async def test_linked_knowledge_widens_a_council_restricted_scope(app, client, a
         await s.commit()
         n_docs = (await s.execute(select(func.count(KnowledgeDocument.id)))).scalar_one()
     ctx = SimpleNamespace(
-        run=SimpleNamespace(extra={}, sessionmaker=app.state.db.sessionmaker, run_id=run.id, owner_id=uid)
+        run=SimpleNamespace(
+            extra={}, sessionmaker=app.state.db.sessionmaker, run_id=run.id, owner_id=uid, kind="user"
+        )
     )
     scope = await _scope(ctx)
     assert set(scope["kbs"]) == {"a", "b", service.LIBRARY_NAME} and n_docs == 0
