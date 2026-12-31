@@ -16,7 +16,7 @@ from sqlalchemy import select
 from argus.core.config import Settings, get_settings
 from argus.core.errors import ArgusError
 from argus.core.logging import configure_logging
-from argus.research import seams, stages
+from argus.research import notify, seams, stages
 from argus.research.manifest import Manifest
 from argus.research.packs.base import STAGES, STUDIES, UnknownPack
 from argus.research.runtime_env import LabRuntime, lab_runtime, pick_owner
@@ -91,7 +91,8 @@ async def cmd_run(rt: LabRuntime, args: argparse.Namespace) -> int:
             raise ArgusError("The study has no protocol yet")
         settings_hash = seams.settings_hash(Manifest.model_validate(protocol.manifest))
         repeats = await stages.pick_repeats(s, protocol, args.stage, args.repeat, settings_hash)
-    worker = Worker(rt, on_progress=None, concurrency=args.concurrency)
+    hook = notify.sender(rt.settings, rt.sessionmaker)
+    worker = Worker(rt, on_progress=None, concurrency=args.concurrency, hook=hook)
     done: list[Any] = []
     with worker.signals(say=say):
         for repeat in repeats:
@@ -210,6 +211,9 @@ async def cmd_check(rt: LabRuntime, args: argparse.Namespace) -> int:
     results = await _call(checks.run_checks, args.ids or None, study)
     for r in results:
         say(f"{r.id}  {r.status}  {r.summary}")
+    if study is not None:
+        send = notify.sender(rt.settings, rt.sessionmaker)
+        await notify.report_failed_checks(send, study.owner_id, study, results)
     return REFUSED if any(r.status == "fail" for r in results) else OK
 
 
@@ -259,7 +263,8 @@ async def cmd_export(rt: LabRuntime, args: argparse.Namespace) -> int:
 async def cmd_worker(rt: LabRuntime, args: argparse.Namespace) -> int:
     if getattr(rt.settings, "lab_enabled", True) is False:
         raise ArgusError("The Lab is off. Set ARGUS_LAB_ENABLED=true to run its worker")
-    worker = Worker(rt, concurrency=args.concurrency)
+    hook = notify.sender(rt.settings, rt.sessionmaker)
+    worker = Worker(rt, concurrency=args.concurrency, hook=hook)
     say(f"Worker {worker.worker_id} on commit {worker.commit[:12]}, {worker.slots} trials at a time")
     with worker.signals(say=say):
         await worker.run_forever()

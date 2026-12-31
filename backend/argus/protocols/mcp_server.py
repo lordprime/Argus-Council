@@ -130,6 +130,15 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _lab_tools(request: Request) -> list[dict[str, Any]]:
+    """Two tools that read the Lab. Without the Lab they do not exist, and it is not even imported."""
+    if not request.app.state.features.is_on("lab"):
+        return []
+    from argus.research.views import MCP_TOOLS
+
+    return [t.listed() for t in MCP_TOOLS]
+
+
 def _text(obj: Any, is_error: bool = False) -> dict[str, Any]:
     text = obj if isinstance(obj, str) else json.dumps(obj, default=str, indent=2)
     out: dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": is_error}
@@ -216,6 +225,10 @@ async def _call_tool(request: Request, db, principal: Principal, name: str, args
         return _text(
             {"councils": [{"id": str(c.id), "name": c.name, "mode": c.mode} for c in rows.scalars()]}
         )
+    if name in {t["name"] for t in _lab_tools(request)}:
+        from argus.research.views import mcp_call
+
+        return _text(await mcp_call(db, principal.id, name, args))
     raise RpcError(INVALID_PARAMS, f"Unknown tool: {name}")
 
 
@@ -237,7 +250,7 @@ async def _dispatch(request: Request, db, principal: Principal, method: str, par
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": TOOLS}
+        return {"tools": [*TOOLS, *_lab_tools(request)]}
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
