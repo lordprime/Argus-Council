@@ -21,7 +21,15 @@ from argus.db.base import utcnow
 from argus.db.models import Run
 from argus.research import provenance, seams, simulate, stages
 from argus.research.packs.team_fdr.pack import PACK as TEAM_FDR
-from argus.research.tables import LabAnchor, LabAttempt, LabDeviation, LabStage, LabStudy, LabTrial
+from argus.research.tables import (
+    LabAnchor,
+    LabAttempt,
+    LabDeviation,
+    LabSeries,
+    LabStage,
+    LabStudy,
+    LabTrial,
+)
 from tests.research import scripted_pack
 from tests.research.lab_app import API, Site, open_site, scripted_checks, without
 from tests.research.lab_env import COMMIT
@@ -94,7 +102,7 @@ async def test_a_scripted_study_from_creation_to_results(site: Site):
     assert done["stages"][0] | {"started_at": 0, "finished_at": 0} == {
         **{"stage": "scripted", "repeat": 0, "state": "complete", "data_class": "scripted", "planned": 36},
         **{"done": 36, "pending": 0, "leased": 0, "void": 0, "failed": 0, "cost_usd": 0, "cap_usd": None},
-        **{"units": 3, "started_at": 0, "finished_at": 0, "blinded": False},
+        **{"units": 3, "started_at": 0, "finished_at": 0, "blinded": False, "series_id": None, "round": None},
     }
     assert done["next_step"]["code"] == "finish_protocol" and done["blocked"] is None  # no model named yet
 
@@ -218,6 +226,19 @@ def _requests(study: Any, trial: Any) -> dict[tuple[str, str], dict[str, Any]]:
         ("GET", s + "/stream"): {},
         ("GET", "/checks"): {"params": {"study_id": str(study)}},
         ("POST", "/checks/run"): {"json": {"study_id": str(study)}},
+        # Rounds: the series below belongs to the study too.
+        ("POST", s + "/rounds/preview"): {"json": {"stage": "scripted", "rounds": 2}},
+        ("POST", s + "/rounds"): {
+            "json": {"stage": "scripted", "rounds": 2},
+            "headers": {"Idempotency-Key": "k"},
+        },
+        ("GET", s + "/rounds"): {},
+        ("POST", "/rounds/{series_id}/stop"): {"json": {}},
+        ("POST", "/rounds/{series_id}/resume"): {"json": {}},
+        ("POST", "/rounds/{series_id}/add"): {"json": {"rounds": 1}},
+        ("GET", "/rounds/{series_id}/results"): {},
+        ("POST", "/rounds/{series_id}/results/compute"): {},
+        ("GET", "/rounds/{series_id}/export"): {},
     }
 
 
@@ -234,7 +255,8 @@ def _routes() -> list[tuple[str, str]]:
 
 
 def _fill(path: str, study: Any, trial: Any) -> str:
-    return path.format(study_id=study, trial_id=trial, stage="scripted")
+    # The series of the fixture has the study's own id: one name less to hand around.
+    return path.format(study_id=study, trial_id=trial, stage="scripted", series_id=study)
 
 
 OWNED = sorted(set(_routes()) - _OF_NOBODY)
@@ -246,6 +268,11 @@ async def owned(site: Site):
     study = await site.lab.study()
     await site.start(study.id, "scripted")
     trial = (await site.lab.trials(await site.row(study.id, "scripted")))[0]
+    async with site.lab.sessionmaker() as s:
+        protocol = await stages.current_protocol(s, study.id)
+        fields = {"id": study.id, "study_id": study.id, "protocol_id": protocol.id, "stage": "scripted"}
+        s.add(LabSeries(**fields, rounds=1, units=1, state="stopped"))
+        await s.commit()
     return site, study, trial
 
 
@@ -262,7 +289,7 @@ async def test_another_users_study_is_404_on_every_route(owned, monkeypatch):
             **{**requests[method, path], "headers": site.other | requests[method, path].get("headers", {})},
         )
         assert r.status_code == 404, f"{method} {path}: {r.status_code} {r.text}"
-        assert r.json()["error"]["message"] in ("Study not found", "Trial not found")
+        assert r.json()["error"]["message"] in ("Study not found", "Trial not found", "Rounds not found")
     assert await site.get(f"/studies/{study.id}") == before
     assert (await site.get("/studies", auth=site.other))["studies"] == []
 

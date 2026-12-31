@@ -59,7 +59,7 @@ class Offload:
 
         async def job() -> T:
             async with self._slots:
-                result = await _in_thread(fn)
+                result = await in_thread(fn)
             if then is not None:
                 await then(result)
             return result
@@ -80,7 +80,8 @@ class Offload:
         return await asyncio.shield(self.start(key, limit, message, fn))
 
 
-async def _in_thread[T](fn: Callable[[], T]) -> T:
+async def in_thread[T](fn: Callable[[], T]) -> T:
+    """``fn()`` on a daemon thread of its own."""
     loop = asyncio.get_running_loop()
     done: asyncio.Future[T] = loop.create_future()
 

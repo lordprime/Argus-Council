@@ -693,11 +693,9 @@ class _Export:
     # ------------------------------------------------------------ results
     async def results(self, trials: list[dict[str, Any]]) -> list[dict[str, Any]]:
         st = self.stage
-        found = [
-            r
-            for r in await results.latest_results(self.db, self.study, st.stage, st.repeat)
-            if r.protocol_id == st.protocol_id
-        ]
+        found = await results.latest_results(
+            self.db, self.study, st.stage, st.repeat, protocol_id=st.protocol_id
+        )
         if not found:
             self.notes.append(
                 f"No results are stored. Compute them with `argus-lab results {self.study.key} "
@@ -709,9 +707,8 @@ class _Export:
                 old += 1
                 continue
             row = {c.name: getattr(r, c.name) for c in _core(LabResult).c}
-            row = {
-                k: v for k, v in row.items() if k not in ("id", "study_id", "protocol_id", "stage", "repeat")
-            }
+            left = ("id", "study_id", "protocol_id", "stage", "repeat", "series_id")
+            row = {k: v for k, v in row.items() if k not in left}
             fresh.append(self.clean.value(row | {"created_at": _time(r.created_at)})[0])
         if old:
             self.notes.append(
@@ -826,9 +823,11 @@ async def build(
     *,
     settings: Settings | None = None,
     max_bytes: int | None = None,
+    row: LabStage | None = None,
 ) -> Path:
     """Write the bundle of one stage and repeat to ``out`` and return its path. Reads the database
-    only. A folder as ``out`` gets a file named after the stage.
+    only. A folder as ``out`` gets a file named after the stage. ``row`` names the stage exactly, where
+    an edited protocol has started a newer one of the same name.
 
     A confirmatory stage with trials to run is exported without scores, texts and results, because
     each of them could tell how the conditions compare. ``max_bytes`` (default:
@@ -836,7 +835,7 @@ async def build(
     """
     settings = settings or get_settings()
     limit = _Limit(max_bytes or settings.export_max_bytes)
-    row = await results._stage_row(db, study, stage, repeat)
+    row = row or await results._stage_row(db, study, stage, repeat)
     protocol = await db.get_one(LabProtocol, row.protocol_id)
     name = f"{bundle_text.slug(study.key)}-{row.stage}-r{row.repeat}"
     out = out / f"{name}.zip" if await asyncio.to_thread(out.is_dir) else out

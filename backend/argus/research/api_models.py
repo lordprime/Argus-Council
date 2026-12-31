@@ -176,6 +176,8 @@ class StageInfo(BaseModel):
     started_at: datetime
     finished_at: datetime | None
     blinded: bool
+    series_id: uuid.UUID | None = None  # the rounds it belongs to, and its place among them
+    round: int | None = None
 
 
 class TrialCounts(BaseModel):

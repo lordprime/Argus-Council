@@ -18,14 +18,18 @@ from scipy import stats as sp
 from argus.evaluation.stats import holm, wilson_interval
 
 __all__ = [
+    "Agreement",
     "Destruction",
     "Interval",
+    "Intraclass",
     "NetValue",
     "Permutation",
     "Tost",
     "benjamini_hochberg",
     "effective_units",
     "holm",
+    "icc_absolute",
+    "intraclass",
     "mcnemar_exact",
     "net_value",
     "noise_adjusted_destruction",
@@ -284,6 +288,100 @@ def noise_adjusted_destruction(
         r.high,
         len(first),
     )
+
+
+# ---------------------------------------------------------------- agreement between rounds
+@dataclass(frozen=True)
+class Intraclass:
+    """Three intraclass correlations of single measurements (P. E. Shrout and J. L. Fleiss, Psychological
+    Bulletin 86 (1979)): ICC(1,1), ICC(2,1) and ICC(3,1)."""
+
+    one_way: float
+    absolute: float  # two-way random effects: a shift between rounds counts as disagreement
+    consistency: float  # two-way mixed effects: it does not
+
+
+@dataclass(frozen=True)
+class Agreement:
+    icc: float  # ICC(2,1)
+    low: float
+    high: float
+    units: int
+    rounds: int
+    undefined: int  # resamples in which nothing varied: they have no correlation and are left out
+
+
+def _square(matrix: ArrayLike) -> NDArray[np.float64]:
+    x = _finite(matrix)
+    if x.ndim != 2 or x.shape[0] < 2 or x.shape[1] < 2:
+        raise ValueError("agreement needs two units and two rounds at least")
+    if np.ptp(x) == 0:
+        raise ValueError("agreement is not defined where every value is the same")
+    return x
+
+
+def _ratio(top: ArrayLike, bottom: ArrayLike) -> NDArray[np.float64]:
+    top, bottom = np.asarray(top, dtype=np.float64), np.asarray(bottom, dtype=np.float64)
+    out = np.full(top.shape, np.nan)
+    return np.divide(top, bottom, out=out, where=np.abs(bottom) > 1e-12)
+
+
+def _mean_squares(
+    x: NDArray[np.float64], weights: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Between units, within units, between rounds and residual, for each row of ``weights``: how often
+    each unit is drawn."""
+    n, k = x.shape
+    rows = x.sum(axis=1)
+    by_round = weights @ x
+    centre = by_round.sum(axis=1) ** 2 / (n * k)
+    all_ = weights @ (x**2).sum(axis=1) - centre
+    units = weights @ (rows**2) / k - centre
+    rounds = (by_round**2).sum(axis=1) / n - centre
+    return (
+        units / (n - 1),
+        (all_ - units) / (n * (k - 1)),
+        rounds / (k - 1),
+        (all_ - units - rounds) / ((n - 1) * (k - 1)),
+    )
+
+
+def intraclass(matrix: ArrayLike) -> Intraclass:
+    """The correlations of a table with a row per unit and a column per round (or rater)."""
+    x = _square(matrix)
+    n, k = x.shape
+    # Around the mean, so that large values with a small spread keep their digits.
+    between, within, rounds, rest = _mean_squares(x - x.mean(), np.ones((1, n)))
+    return Intraclass(
+        one_way=float(_ratio(between - within, between + (k - 1) * within)[0]),
+        absolute=float(_ratio(between - rest, between + (k - 1) * rest + k * (rounds - rest) / n)[0]),
+        consistency=float(_ratio(between - rest, between + (k - 1) * rest)[0]),
+    )
+
+
+def icc_absolute(matrix: ArrayLike, n: int = 10_000, seed: int = 0, level: float = 0.95) -> Agreement:
+    """ICC(2,1), two-way random effects, absolute agreement, one measurement (Shrout and Fleiss 1979), with
+    a percentile interval from resampling whole units (B. Efron, Annals of Statistics 7 (1979)).
+
+    ``matrix`` has a row per unit and a column per round. Its rounds are fixed in the resampling: the
+    interval says how sure the number is over units, not over rounds that were never run.
+    """
+    x = _square(matrix)
+    units, k = x.shape
+    x = x - x.mean()
+    rng = np.random.default_rng(seed)
+    block = max(1, BLOCK // units)
+    parts = []
+    for start in range(0, n, block):
+        drawn = rng.multinomial(units, np.full(units, 1.0 / units), size=min(block, n - start))
+        between, _, rounds, rest = _mean_squares(x, drawn.astype(np.float64))
+        parts.append(_ratio(between - rest, between + (k - 1) * rest + k * (rounds - rest) / units))
+    draws = np.concatenate(parts)
+    defined = draws[np.isfinite(draws)]
+    tail = (1.0 - level) / 2.0
+    low, high = np.quantile(defined, [tail, 1.0 - tail]) if len(defined) else (np.nan, np.nan)
+    estimate = intraclass(x).absolute
+    return Agreement(estimate, float(low), float(high), units, k, int(n - len(defined)))
 
 
 # ---------------------------------------------------------------- power and sample size

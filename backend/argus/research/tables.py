@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,6 +29,7 @@ from argus.db.base import Base, IdMixin, TimestampMixin, utcnow
 
 SCRIPTED_PROVIDERS = ("scripted", "mock")
 DATA_CLASSES = ("scripted", "pilot", "confirmatory", "replication")
+_SERIES_OPEN = "state IN ('running', 'stopping')"
 _DATA_CLASS_KNOWN = "data_class IN ('scripted', 'pilot', 'confirmatory', 'replication')"
 
 
@@ -105,7 +107,18 @@ class LabSeries(IdMixin, TimestampMixin, Base):
     its own, with its own seeds, and stays one: a series compares rounds and never adds them up."""
 
     __tablename__ = "lab_series"
-    __table_args__ = (CheckConstraint("rounds >= 1", name="rounds_positive"),)
+    __table_args__ = (
+        CheckConstraint("rounds >= 1", name="rounds_positive"),
+        UniqueConstraint("study_id", "idempotency_key"),
+        # One series of a study at a time, however many starts there are at the same moment.
+        Index(
+            "uq_lab_series_open",
+            "study_id",
+            unique=True,
+            sqlite_where=text(_SERIES_OPEN),
+            postgresql_where=text(_SERIES_OPEN),
+        ),
+    )
 
     study_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("lab_studies.id", ondelete="CASCADE"), index=True
@@ -131,6 +144,8 @@ class LabStage(IdMixin, TimestampMixin, Base):
     __tablename__ = "lab_stages"
     __table_args__ = (
         UniqueConstraint("study_id", "protocol_id", "stage", "repeat"),
+        # Of two workers that start the next round, the database lets one through.
+        UniqueConstraint("series_id", "round_no"),
         CheckConstraint("(stage = 'scripted') = (data_class = 'scripted')", name="scripted_is_scripted"),
         CheckConstraint(_DATA_CLASS_KNOWN, name="data_class_known"),
     )

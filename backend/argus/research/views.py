@@ -208,6 +208,8 @@ def _info(row: LabStage, n: dict[str, int]) -> StageInfo:
             "started_at": utc(row.created_at),
             "finished_at": utc(row.finished_at),
             "blinded": is_blinded(row, pending),
+            "series_id": row.series_id,
+            "round": row.round_no,
         }
     )
 
@@ -320,6 +322,9 @@ async def _next(
     """What stands in the study's way, if anything, and what to do now."""
     if (running := next((r for r in rows if r.state == "running"), None)) is not None:
         return None, NextStep(code="wait", text=f"The {NOUN[running.stage]} is running")
+    if (series := await stages.open_series(db, study.id)) is not None:  # between two rounds
+        done = sum(r.series_id == series.id for r in rows)
+        return None, NextStep(code="wait", text=f"{done} of {series.rounds} rounds are done")
     stage: Stage
     if (stopped := next((r for r in rows if r.state == "stopped"), None)) is not None:
         stage, repeat, verb = stopped.stage, stopped.repeat, "Continue"  # type: ignore[assignment]
@@ -372,6 +377,7 @@ async def _after_the_last(db: AsyncSession, study: LabStudy, row: LabStage) -> N
     computed = select(LabResult.id).where(
         LabResult.protocol_id == row.protocol_id, LabResult.stage == row.stage, LabResult.repeat == row.repeat
     )
+    computed = computed.where(LabResult.series_id.is_(None))
     if (await db.execute(computed.limit(1))).first() is None:
         return NextStep(code="compute_results", text="Compute the results")
     if any(a.location is None for a in await _anchors(db, study.id)):
@@ -687,8 +693,7 @@ async def results_view(db: AsyncSession, study: LabStudy, row: LabStage) -> Resu
     stale = False
     if not info.blinded:
         results = part("results", "read results")
-        stored = await results.latest_results(db, study, row.stage, row.repeat)
-        rows = [r for r in stored if r.protocol_id == row.protocol_id]
+        rows = await results.latest_results(db, study, row.stage, row.repeat, protocol_id=row.protocol_id)
         stale = await results.any_stale(db, row, rows)
     return ResultsOut(
         stage=info.stage,

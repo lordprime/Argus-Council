@@ -43,7 +43,10 @@ async def inbox(site: Site) -> list[dict[str, Any]]:
 
 
 def test_the_lab_events_are_known():
-    assert LAB_EVENTS == ("lab.stage.finished", "lab.check.failed", "lab.budget.reached")
+    assert LAB_EVENTS == (
+        *("lab.stage.finished", "lab.check.failed", "lab.budget.reached"),
+        "lab.rounds.finished",
+    )
     assert set(LAB_EVENTS) <= set(EVENTS) and set(LAB_EVENTS) <= set(KINDS)
 
 

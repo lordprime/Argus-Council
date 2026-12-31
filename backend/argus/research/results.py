@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from argus.db.base import utcnow
@@ -491,6 +491,16 @@ def _label(c: Contrast) -> str:
     return f"{c.greater} {'above' if c.sided == 'one' else 'against'} {c.than} on {c.outcome}"
 
 
+def derived_rule(rule: DerivedArm) -> dict[str, Any]:
+    return {
+        "sources": list(rule.sources),
+        "metric": rule.metric,
+        "equals": rule.equals,
+        "then": rule.then,
+        "otherwise": rule.otherwise,
+    }
+
+
 def _row(
     d: _Data,
     e: _Estimate,
@@ -517,16 +527,7 @@ def _row(
     }
     if d.derived and ("recipe" in detail or d.derived.keys() & set(arms)):
         # What a reader without the pack needs to pick the same trials (bundle_verify).
-        detail["derived"] = {
-            name: {
-                "sources": list(rule.sources),
-                "metric": rule.metric,
-                "equals": rule.equals,
-                "then": rule.then,
-                "otherwise": rule.otherwise,
-            }
-            for name, rule in d.derived.items()
-        }
+        detail["derived"] = {name: derived_rule(rule) for name, rule in d.derived.items()}
     if "recipe" in detail or "derived" in detail:
         detail["oracles"] = {name: o.oracle for name, o in d.manifest.outcomes.items()}
     return LabResult(
@@ -553,8 +554,8 @@ def _row(
     )
 
 
-async def _open(db: AsyncSession, study: LabStudy, stage: str, repeat: int) -> _Data:
-    d = await _load(db, await _stage_row(db, study, stage, repeat))
+async def _open(db: AsyncSession, row: LabStage) -> _Data:
+    d = await _load(db, row)
     if is_blinded(d.stage, d.pending):
         raise StageBlinded(d.pending)
     return d
@@ -588,7 +589,15 @@ async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0
     :class:`StageBlinded` for a confirmatory stage with trials still to run, unless :func:`unblind`
     was called.
     """
-    d = await _open(db, study, stage, repeat)
+    return await compute_stage(db, await _stage_row(db, study, stage, repeat))
+
+
+async def compute_stage(db: AsyncSession, row: LabStage) -> list[LabResult]:
+    """:func:`compute` for one stage by its row: a stage of an earlier version of the protocol too."""
+    return await _compute(db, await _open(db, row))
+
+
+async def _compute(db: AsyncSession, d: _Data) -> list[LabResult]:
     # Seconds of arithmetic: in a thread, so that a server doing it still answers.
     out = await asyncio.to_thread(_registered, d)
     db.add_all(out)
@@ -635,7 +644,7 @@ async def exploratory(
 ) -> list[LabResult]:
     """Contrasts the protocol does not register. They are marked exploratory for good, and their p
     values are not adjusted because nobody knows how many others were looked at (evidence rule 8)."""
-    d = await _open(db, study, stage, repeat)
+    d = await _open(db, await _stage_row(db, study, stage, repeat))
     unknown = {c.outcome for c in contrasts} - set(d.manifest.outcomes)
     unknown |= {a for c in contrasts for a in (c.greater, c.than)} - {*d.manifest.conditions, *d.derived}
     if unknown:
@@ -682,20 +691,28 @@ async def unblind(
 async def is_stale(db: AsyncSession, result: LabResult) -> bool:
     """Have the trials behind a stored result changed since it was computed? The stored query is run
     again; a trial that ended, was edited or was scored again changes the hash."""
-    q = result.query
-    stage = (
-        await db.execute(
-            select(LabStage).where(
-                LabStage.study_id == result.study_id,
-                LabStage.protocol_id == result.protocol_id,
-                LabStage.stage == q["stage"],
-                LabStage.repeat == q["repeat"],
+    several = result.query.get("rounds")  # a number over several rounds rests on a query for each
+    hashes = []
+    for q in several or [result.query]:
+        stage = (
+            await db.execute(
+                select(LabStage).where(
+                    LabStage.study_id == result.study_id,
+                    LabStage.protocol_id == result.protocol_id,
+                    LabStage.stage == q["stage"],
+                    LabStage.repeat == q["repeat"],
+                )
             )
-        )
-    ).scalar_one_or_none()
-    if stage is None:
-        return True
-    return _set_hash(await _load(db, stage), q) != result.trial_set_hash
+        ).scalar_one_or_none()
+        if stage is None:
+            return True
+        hashes.append(_set_hash(await _load(db, stage), q))
+    return (rounds_hash(hashes) if several else hashes[0]) != result.trial_set_hash
+
+
+def rounds_hash(hashes: Sequence[str]) -> str:
+    """The trial-set hash of a number over several rounds: over the hash of each, in their order."""
+    return hashlib.sha256("\n".join(hashes).encode()).hexdigest()
 
 
 async def any_stale(db: AsyncSession, stage: LabStage, rows: Sequence[LabResult]) -> bool:
@@ -710,13 +727,23 @@ async def any_stale(db: AsyncSession, stage: LabStage, rows: Sequence[LabResult]
     return await asyncio.to_thread(changed)
 
 
-async def latest_results(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0) -> list[LabResult]:
-    """The rows of the newest :func:`compute`, and every exploratory row there is."""
+async def latest_results(
+    db: AsyncSession,
+    study: LabStudy,
+    stage: str,
+    repeat: int = 0,
+    *,
+    protocol_id: uuid.UUID | None = None,
+) -> list[LabResult]:
+    """The rows of the newest :func:`compute`, and every exploratory row there is. Numbers over several
+    rounds are not among them: they belong to a series and not to this stage."""
+    version = LabResult.protocol_id == protocol_id if protocol_id is not None else true()
     rows = list(
         (
             await db.execute(
                 select(LabResult)
                 .where(LabResult.study_id == study.id, LabResult.stage == stage, LabResult.repeat == repeat)
+                .where(LabResult.series_id.is_(None), version)
                 .order_by(LabResult.created_at, LabResult.model_key, LabResult.contrast)
             )
         ).scalars()

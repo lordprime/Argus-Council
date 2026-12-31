@@ -51,8 +51,18 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_lab_series")),
+        sa.UniqueConstraint("study_id", "idempotency_key", name=op.f("uq_lab_series_study_id")),
     )
     op.create_index(op.f("ix_lab_series_study_id"), "lab_series", ["study_id"])
+    is_open = sa.text("state IN ('running', 'stopping')")
+    op.create_index(
+        "uq_lab_series_open",
+        "lab_series",
+        ["study_id"],
+        unique=True,
+        sqlite_where=is_open,
+        postgresql_where=is_open,
+    )
     with op.batch_alter_table("lab_protocols") as batch_op:
         batch_op.add_column(sa.Column("source", sa.Text(), server_default="", nullable=False))
     with op.batch_alter_table("lab_stages") as batch_op:
@@ -66,6 +76,7 @@ def upgrade() -> None:
             ondelete="SET NULL",
         )
         batch_op.create_index(op.f("ix_lab_stages_series_id"), ["series_id"])
+        batch_op.create_unique_constraint(op.f("uq_lab_stages_series_id"), ["series_id", "round_no"])
     with op.batch_alter_table("lab_trials") as batch_op:
         batch_op.add_column(sa.Column("dataset", sa.String(length=80), server_default="", nullable=False))
         batch_op.add_column(sa.Column("stratum", sa.String(length=80), server_default="", nullable=False))
@@ -90,11 +101,13 @@ def downgrade() -> None:
         batch_op.drop_column("stratum")
         batch_op.drop_column("dataset")
     with op.batch_alter_table("lab_stages") as batch_op:
+        batch_op.drop_constraint(op.f("uq_lab_stages_series_id"), type_="unique")
         batch_op.drop_index(op.f("ix_lab_stages_series_id"))
         batch_op.drop_constraint(op.f("fk_lab_stages_series_id_lab_series"), type_="foreignkey")
         batch_op.drop_column("round_no")
         batch_op.drop_column("series_id")
     with op.batch_alter_table("lab_protocols") as batch_op:
         batch_op.drop_column("source")
+    op.drop_index("uq_lab_series_open", table_name="lab_series")
     op.drop_index(op.f("ix_lab_series_study_id"), table_name="lab_series")
     op.drop_table("lab_series")
