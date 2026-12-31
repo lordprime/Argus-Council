@@ -4,11 +4,12 @@ import { useState, type FormEvent } from "react";
 import { FreezeDialog } from "@/components/lab/FreezeDialog";
 import { ManifestValue, ManifestView } from "@/components/lab/ManifestView";
 import { Async, DataTable, Facts, Hash, Panel } from "@/components/lab/parts";
+import { PlanFile } from "@/components/lab/PlanFile";
 import { Anchors, Deviations } from "@/components/lab/records";
 import { StudyPage } from "@/components/lab/StudyPage";
 import { Badge, Button, Callout, FormActions, TextArea, TextField } from "@/components/ui";
 import { manifestErrors, money, plural } from "@/features/lab/logic";
-import { useProtocol, useSaveProtocol, useUpdateStudy } from "@/features/lab/queries";
+import { useCanWriteLab, useProtocol, useSaveProtocol, useUpdateStudy } from "@/features/lab/queries";
 import type { Protocol, Study } from "@/features/lab/types";
 import { errorMessage } from "@/lib/api";
 import { toast } from "@/stores/toast";
@@ -25,11 +26,12 @@ function PilotList({ values }: { values: string[] }) {
 
 function ProtocolRecord({ study, protocol: p, onFreeze }: { study: Study; protocol: Protocol; onFreeze: () => void }) {
   const left = p.pilot_values.length;
+  const canWrite = useCanWriteLab();
   return (
     <Panel title={p.frozen_at ? "Frozen protocol" : "Draft protocol"}
       description={p.frozen_at ? "This is what the confirmatory stage runs. It cannot be edited; a change is recorded as a deviation."
         : "Finish it with what the pilot shows, then freeze it. The confirmatory stage needs a frozen protocol."}
-      actions={!p.frozen_at && left === 0 && <Button variant="primary" icon={Lock} onClick={onFreeze}>Freeze protocol</Button>}>
+      actions={!p.frozen_at && left === 0 && canWrite && <Button variant="primary" icon={Lock} onClick={onFreeze}>Freeze protocol</Button>}>
       {!p.frozen_at && left > 0 && (
         <Callout tone="warning" title={`${plural(left, "value")} to fill before it can be frozen`}>
           The pilot supplies these. They are marked PILOT in the protocol.<PilotList values={p.pilot_values} />
@@ -149,19 +151,21 @@ function Content({ study, protocol }: { study: Study; protocol: Protocol }) {
   const [editing, setEditing] = useState(false);
   const [freezing, setFreezing] = useState(false);
   const draft = !protocol.frozen_at;
+  const canWrite = useCanWriteLab();
   return (
     <>
       <ProtocolRecord study={study} protocol={protocol} onFreeze={() => setFreezing(true)} />
+      <PlanFile study={study} />
       <Panel title={editing ? "Edit protocol" : "Design"}
-        actions={draft && !editing && <span className="hidden md:inline"><Button size="sm" icon={Pencil} onClick={() => setEditing(true)}>Edit protocol</Button></span>}>
-        {draft && <p className="text-sm text-fg-muted md:hidden">Editing the protocol needs a larger screen. You can read it here.</p>}
+        actions={draft && canWrite && !editing && <span className="hidden md:inline"><Button size="sm" icon={Pencil} onClick={() => setEditing(true)}>Edit protocol</Button></span>}>
+        {draft && canWrite && <p className="text-sm text-fg-muted md:hidden">Editing the protocol as JSON needs a larger screen. You can read it here, or change the plan file above.</p>}
         {editing && <div className="hidden md:block"><Editor studyId={study.id} protocol={protocol} onDone={() => setEditing(false)} /></div>}
         <div className={editing ? "md:hidden" : undefined}><ManifestView manifest={protocol.manifest} /></div>
       </Panel>
       <Prompts protocol={protocol} />
       <CleanRoom protocol={protocol} />
-      <StudyCap key={String(study.cap_usd)} study={study} />
-      <Deviations protocol={protocol} studyId={study.id} editable />
+      {canWrite && <StudyCap key={String(study.cap_usd)} study={study} />}
+      <Deviations protocol={protocol} studyId={study.id} editable={canWrite} />
       <Anchors protocol={protocol} studyId={study.id} />
       <FreezeDialog study={study} protocol={protocol} open={freezing} onOpenChange={setFreezing} />
     </>

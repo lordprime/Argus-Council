@@ -1,77 +1,32 @@
 import { CheckCircle2, CircleDashed, ListChecks, XCircle } from "lucide-react";
-import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 
 import { ForestPlot, type ForestRow } from "@/components/insights/statsCharts";
+import { AllRounds, ExportRounds } from "@/components/lab/AllRounds";
+import { ByDataset } from "@/components/lab/ByDataset";
+import { Closed } from "@/components/lab/ClosedResults";
 import { DataClassBadge } from "@/components/lab/DataClassBadge";
 import { LabChartCard } from "@/components/lab/LabChartCard";
 import { ExportButton } from "@/components/lab/ExportButton";
 import { Async, Disclose, Panel } from "@/components/lab/parts";
-import { StageMonitor, StagePicker, usePickedStage } from "@/components/lab/StageMonitor";
+import { StagePicker, usePickedStage } from "@/components/lab/StageMonitor";
 import { StartControl } from "@/components/lab/StartStage";
 import { StudyPage } from "@/components/lab/StudyPage";
-import { Badge, Button, Callout, Card, EmptyState, FormActions, TextArea } from "@/components/ui";
+import { Badge, Button, Callout, Card, EmptyState, Segmented, SelectField, StatusPill } from "@/components/ui";
 import { finite } from "@/features/insights/logic";
 import {
-  armMean, armsOf, count, coverage, groupResults, isRate, modelName, NONE, percent, pValue, rowNotes, sentence, shortHash, signedPoints, stageTitle, VOID_GLOSS,
+  armMean, armsOf, count, coverage, domainOf, groupResults, intervalText, isRate, modelName, NONE, percent, pValue, rowModel, rowNotes, sentence, seriesTitle, shortHash, signedPoints,
+  stageTitle, VOID_GLOSS,
 } from "@/features/lab/logic";
-import { useComputeResults, useResults, useUnblind } from "@/features/lab/queries";
-import type { ResultRow, Results, StageInfo, Study, TrustItem } from "@/features/lab/types";
+import { useCanWriteLab, useComputeResults, useResults, useSeries } from "@/features/lab/queries";
+import type { ResultRow, Results, Series, StageInfo, Study, TrustItem } from "@/features/lab/types";
 import { errorMessage } from "@/lib/api";
 import { toast } from "@/stores/toast";
 
 const VOID_LIMIT = 0.02;
 
-// ------------------------------------------------------------------ closed during a confirmatory stage
-function OpenEarly({ study, stage }: { study: Study; stage: StageInfo }) {
-  const unblind = useUnblind(study.id);
-  const [asking, setAsking] = useState(false);
-  const [reason, setReason] = useState("");
-  const [tried, setTried] = useState(false);
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    setTried(true);
-    if (reason.trim()) unblind.mutate({ stage: stage.stage, reason: reason.trim() }, { onSuccess: () => toast({ tone: "info", title: "Results opened early", body: "A deviation was recorded." }) });
-  };
-  if (!asking) return <div><Button onClick={() => setAsking(true)}>Open results early</Button></div>;
-  return (
-    <form onSubmit={submit} noValidate className="flex max-w-2xl flex-col gap-3">
-      <TextArea label="Why do they need to open now" value={reason} onChange={(e) => setReason(e.target.value)} required
-        hint="This is recorded as a dated deviation and prints in the evidence bundle." error={tried && !reason.trim() ? "Give the reason." : undefined} />
-      {unblind.error && <Callout tone="danger" title="The results stayed closed">{errorMessage(unblind.error)}</Callout>}
-      <FormActions cancel={{ label: "Keep closed", onClick: () => setAsking(false) }}>
-        <Button type="submit" variant="danger" loading={unblind.isPending}>Open and record a deviation</Button>
-      </FormActions>
-    </form>
-  );
-}
-
-function Closed({ study, stage }: { study: Study; stage: StageInfo }) {
-  return (
-    <>
-      <StageMonitor stage={stage} />
-      <Panel title="Results are closed until the stage is complete"
-        description="Watching estimates while trials still arrive makes it tempting to stop at a lucky moment, which would spoil the test.">
-        <p className="text-sm tabular">{stage.state === "running" ? `${count(stage.planned - stage.done - stage.void)} trials to go.` : `The stage is stopped with ${count(stage.planned - stage.done - stage.void)} trials left. Continue it from the Trials tab.`}</p>
-        <OpenEarly study={study} stage={stage} />
-      </Panel>
-    </>
-  );
-}
-
 // ------------------------------------------------------------------ estimates
-const intervalText = (r: ResultRow, f: (v: number) => string) =>
-  finite(r.ci_low) && finite(r.ci_high) ? `${f(Math.min(r.ci_low, r.ci_high)).replace(" pts", "")} to ${f(Math.max(r.ci_low, r.ci_high))}` : NONE;
-
-/** An axis with zero in the middle for differences, wide enough for every interval. */
-function domainOf(rows: ResultRow[]): [number, number] {
-  const far = Math.max(0.05, ...rows.flatMap((r) => [r.estimate, r.ci_low, r.ci_high]).filter(finite).map(Math.abs));
-  const edge = Math.min(1, [0.1, 0.25, 0.5, 1].find((e) => e >= far) ?? 1);
-  return [-edge, edge];
-}
-
 type Group = ReturnType<typeof groupResults>[number];
-const rowModel = (r: ResultRow) => `${modelName(r.model_key)}${r.data_class === "scripted" && !/scripted/i.test(modelName(r.model_key)) ? " (scripted)" : ""}`;
 
 /** Links from a number to the trials it was computed from. */
 function trialsHref(study: Study, res: Results, r: ResultRow, arm?: string) {
@@ -178,6 +133,7 @@ function Trust({ items }: { items: TrustItem[] }) {
 
 function Estimates({ study, stage, res }: { study: Study; stage: StageInfo; res: Results }) {
   const compute = useComputeResults(study.id);
+  const canWrite = useCanWriteLab();
   const run = () => compute.mutate({ stage: res.stage, repeat: res.repeat }, { onError: (e) => toast({ tone: "danger", title: "The results were not computed", body: errorMessage(e) }) });
   const models = new Set(res.void_share.map((v) => v.model_key)).size;
   const voids = res.void_share.filter((v) => finite(v.share) && v.share > VOID_LIMIT);
@@ -194,7 +150,7 @@ function Estimates({ study, stage, res }: { study: Study; stage: StageInfo; res:
       <Card as="div">
         <EmptyState icon={ListChecks} title={stage.done ? "Not computed yet" : "No finished trials yet"}
           body={stage.done ? "The trials are stored. Computing reads them and writes one row per comparison." : "Results can be computed once trials finish."}
-          action={stage.done > 0 && <Button variant="primary" loading={compute.isPending} onClick={run}>Compute results</Button>} />
+          action={canWrite && stage.done > 0 && <Button variant="primary" loading={compute.isPending} onClick={run}>Compute results</Button>} />
       </Card>
     );
   }
@@ -209,7 +165,7 @@ function Estimates({ study, stage, res }: { study: Study; stage: StageInfo; res:
         <Callout tone="warning" title="Part of the stage is missing">These estimates use {count(stage.done)} of {count(stage.planned)} trials. Missing trials are not filled in.</Callout>
       )}
       {res.stale && (
-        <Callout tone="warning" title="The trials changed after this was computed" action={<Button size="sm" loading={compute.isPending} onClick={run}>Compute again</Button>}>
+        <Callout tone="warning" title="The trials changed after this was computed" action={canWrite && <Button size="sm" loading={compute.isPending} onClick={run}>Compute again</Button>}>
           The numbers below describe the earlier set of trials.
         </Callout>
       )}
@@ -217,20 +173,57 @@ function Estimates({ study, stage, res }: { study: Study; stage: StageInfo; res:
         <div className="flex min-w-0 flex-col gap-4">{of(lead)}</div>
         <div className="min-w-0 lg:sticky lg:top-16"><Trust items={res.trust} /></div>
       </div>
+      <ByDataset study={study} res={res} />
       {more && <div className="grid items-start gap-4 lg:grid-cols-2">{of((g) => !lead(g))}</div>}
     </>
   );
 }
 
 function NoModelResults({ study }: { study: Study }) {
+  const canWrite = useCanWriteLab();
   return (
     <Panel title="No model results yet" description="The next step is the scripted stage: the full design with known behaviour. It gives the baseline that models are compared with.">
-      <StartControl study={study} stage="scripted" units={null} cap={null} />
+      {canWrite && <StartControl study={study} stage="scripted" units={null} cap={null} />}
     </Panel>
   );
 }
 
+/** One stage, or all rounds of a series beside each other: `?rounds=<series>` in the address. */
+function ViewPicker({ series, value, onChange }: { series: Series[]; value: string; onChange: (id: string) => void }) {
+  return (
+    <div className="flex flex-wrap items-end gap-3">
+      <Segmented label="Show" value={value ? "rounds" : "one"} onChange={(v) => onChange(v === "rounds" ? series[0]!.id : "")} options={[{ value: "one", label: "One stage" }, { value: "rounds", label: "All rounds" }]} />
+      {value && series.length > 1 && (
+        <SelectField label="Rounds of" value={value} onChange={(e) => onChange(e.target.value)} className="w-full sm:w-80">
+          {series.map((s) => <option key={s.id} value={s.id}>{seriesTitle(s)}{s.started_at ? `, ${new Date(s.started_at).toLocaleDateString(undefined, { dateStyle: "medium" })}` : ""}</option>)}
+        </SelectField>
+      )}
+    </div>
+  );
+}
+
 function ResultsTab({ study }: { study: Study }) {
+  const [params, setParams] = useSearchParams();
+  const series = useSeries(study.id).data ?? [];
+  const picked = series.find((s) => s.id === params.get("rounds"));
+  const show = (id: string) => setParams((p) => { if (id) p.set("rounds", id); else p.delete("rounds"); return p; }, { replace: true });
+  return (
+    <>
+      {series.length > 0 && <ViewPicker series={series} value={picked?.id ?? ""} onChange={show} />}
+      {picked ? (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-lg">{seriesTitle(picked)}</h2><StatusPill status={picked.state} />{picked.members[0] && <DataClassBadge value={picked.members[0].data_class} />}
+            {!picked.members.some((m) => m.blinded) && picked.members.length > 0 && <div className="sm:ml-auto"><ExportRounds study={study} series={picked} /></div>}
+          </div>
+          <AllRounds study={study} series={picked} />
+        </>
+      ) : <OneStage study={study} />}
+    </>
+  );
+}
+
+function OneStage({ study }: { study: Study }) {
   const [stage, pick] = usePickedStage(study);
   // While a stage's results are closed the page does not even ask for them.
   const closed = Boolean(stage?.blinded);

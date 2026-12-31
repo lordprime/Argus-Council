@@ -4,7 +4,7 @@
 // Every input is treated as untrusted: null, NaN, reversed intervals and out-of-range values are
 // drawn as best they can be and never throw.
 
-import type { PointerEvent } from "react";
+import type { CSSProperties, PointerEvent } from "react";
 
 import { finite } from "@/features/insights/logic";
 
@@ -23,6 +23,8 @@ export interface ForestRow {
   n?: number;
   /** Drawn faded: too little data to lean on. */
   muted?: boolean;
+  /** Stands for all the others together: a bolder name and a diamond in place of the dot. */
+  strong?: boolean;
   /** Extra words for the tooltip and screen readers, for example "too few". */
   note?: string;
 }
@@ -32,10 +34,12 @@ export function orderedInterval(lo: unknown, hi: unknown): [number, number] | nu
   return finite(lo) && finite(hi) ? [Math.min(lo, hi), Math.max(lo, hi)] : null;
 }
 
-export function ForestPlot({ rows, label, domain = [0, 1], reference, format = pct, tone = "accent", missing = "—" }: {
+export function ForestPlot({ rows, label, domain = [0, 1], reference, band, format = pct, tone = "accent", missing = "—" }: {
   rows: ForestRow[]; label: string; domain?: [number, number]; reference?: number; format?: (v: number) => string; tone?: Tone;
   /** What a row without an estimate shows. */
   missing?: string;
+  /** Shades the plot between two values, for example the lowest and highest estimate of several rounds. */
+  band?: [number, number] | null;
 }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const ex = useExplorer(rows.length);
@@ -60,6 +64,7 @@ export function ForestPlot({ rows, label, domain = [0, 1], reference, format = p
   return (
     <div ref={ref} className="relative w-full">
       <svg role="img" aria-label={label} width={w} height={H} className="block max-w-full">
+        {band && <rect x={x(band[0])} width={Math.max(2, x(band[1]) - x(band[0]))} y={0} height={rows.length * ROW} style={{ fill: "rgb(var(--surface-3))" }} />}
         {ticks.map((t) => (
           <g key={t}>
             <line x1={x(t)} x2={x(t)} y1={0} y2={rows.length * ROW} style={{ stroke: "rgb(var(--border))" }} />
@@ -78,7 +83,7 @@ export function ForestPlot({ rows, label, domain = [0, 1], reference, format = p
           const op = (ex.i == null || ex.i === i ? 1 : 0.5) * (r.muted ? 0.45 : 1);
           return (
             <g key={`${r.label}-${i}`} opacity={op}>
-              <text x={0} y={stacked ? y + 9 : cy} dominantBaseline="central" className="text-xs" style={{ fill: "rgb(var(--text-muted))" }}>
+              <text x={0} y={stacked ? y + 9 : cy} dominantBaseline="central" className={r.strong ? "text-xs font-semibold" : "text-xs"} style={{ fill: r.strong ? "rgb(var(--text))" : "rgb(var(--text-muted))" }}>
                 {clip(r.label, Math.floor((stacked ? w : labelW) / 6.6))}
               </text>
               {iv && (
@@ -88,7 +93,8 @@ export function ForestPlot({ rows, label, domain = [0, 1], reference, format = p
                   <line x1={x(iv[1])} x2={x(iv[1])} y1={cy - 4} y2={cy + 4} />
                 </g>
               )}
-              {finite(r.value) && <circle cx={x(r.value)} cy={cy} r={4.5} strokeWidth={2} style={{ fill: color(tone), stroke: "rgb(var(--surface))" }} />}
+              {finite(r.value) && r.strong && <rect x={x(r.value) - 4.5} y={cy - 4.5} width={9} height={9} transform={`rotate(45 ${x(r.value)} ${cy})`} strokeWidth={2} style={{ fill: color(tone), stroke: "rgb(var(--surface))" }} />}
+              {finite(r.value) && !r.strong && <circle cx={x(r.value)} cy={cy} r={4.5} strokeWidth={2} style={{ fill: color(tone), stroke: "rgb(var(--surface))" }} />}
               <text x={w - 2} y={cy} textAnchor="end" dominantBaseline="central" className="text-xs font-semibold tabular" style={{ fill: "rgb(var(--text))" }}>
                 {finite(r.value) ? format(r.value) : missing}
               </text>
@@ -110,14 +116,34 @@ export function ForestPlot({ rows, label, domain = [0, 1], reference, format = p
 }
 
 // ---------------------------------------------------------------- Scatter plot
-export interface ScatterPoint { label: string; x: number; y: number; /** Scales the dot (for example a bin's sample size). */ size?: number }
+export type MarkerShape = "circle" | "square" | "triangle";
+export interface ScatterPoint {
+  label: string;
+  x: number;
+  y: number;
+  /** Scales the dot (for example a bin's sample size). */
+  size?: number;
+  /** A group's own colour and shape, in place of the plot's tone. */
+  look?: { fill: string; shape: MarkerShape };
+}
 
-export function ScatterPlot({ points, label, xLabel, yLabel, formatX = String, formatY = String, xDomain, yDomain, diagonal = false, height = 260, tone = "accent" }: {
+/** One dot, in a shape that tells its group apart without colour. */
+export function Marker({ shape, x, y, r, style, strokeWidth }: { shape: MarkerShape; x: number; y: number; r: number; style: CSSProperties; strokeWidth: number }) {
+  if (shape === "square") return <rect x={x - r * 0.9} y={y - r * 0.9} width={r * 1.8} height={r * 1.8} strokeWidth={strokeWidth} style={style} />;
+  if (shape === "triangle") return <path d={`M${x} ${y - r * 1.15}L${x + r * 1.1} ${y + r * 0.85}L${x - r * 1.1} ${y + r * 0.85}Z`} strokeWidth={strokeWidth} style={style} />;
+  return <circle cx={x} cy={y} r={r} strokeWidth={strokeWidth} style={style} />;
+}
+
+export function ScatterPlot({ points, label, xLabel, yLabel, formatX = String, formatY = String, xDomain, yDomain, xTicks, yTicks, diagonal = false, height = 260, tone = "accent", radius: base = 5 }: {
   points: ScatterPoint[]; label: string; xLabel: string; yLabel: string;
   formatX?: (v: number) => string; formatY?: (v: number) => string;
   xDomain?: [number, number]; yDomain?: [number, number];
+  /** Where the axis is labelled; its ends and middle otherwise. */
+  xTicks?: number[]; yTicks?: number[];
   /** Draw y = x (the line a perfectly calibrated forecaster sits on). */
   diagonal?: boolean; height?: number; tone?: Tone;
+  /** Of a dot without a size. Smaller where there are many. */
+  radius?: number;
 }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const pts = points.filter((p) => finite(p.x) && finite(p.y));
@@ -128,7 +154,7 @@ export function ScatterPlot({ points, label, xLabel, yLabel, formatX = String, f
   const x = (v: number) => L + ((clamp(v, dx[0], dx[1]) - dx[0]) / (dx[1] - dx[0] || 1)) * (w - L - R);
   const y = (v: number) => T + (1 - (clamp(v, dy[0], dy[1]) - dy[0]) / (dy[1] - dy[0] || 1)) * (height - T - B);
   const maxSize = Math.max(0, ...pts.map((p) => (finite(p.size) ? p.size : 0)));
-  const radius = (p: ScatterPoint) => (finite(p.size) && maxSize > 0 ? 4 + 7 * Math.sqrt(Math.max(0, p.size) / maxSize) : 5);
+  const radius = (p: ScatterPoint) => (finite(p.size) && maxSize > 0 ? 4 + 7 * Math.sqrt(Math.max(0, p.size) / maxSize) : base);
   const mid = (d: [number, number]) => (d[0] + d[1]) / 2;
   const active = ex.i != null ? pts[ex.i] : undefined;
   const pick = (e: PointerEvent<HTMLDivElement>) => {
@@ -145,13 +171,13 @@ export function ScatterPlot({ points, label, xLabel, yLabel, formatX = String, f
   return (
     <div ref={ref} className="relative w-full">
       <svg role="img" aria-label={label} width={w} height={height} className="block max-w-full">
-        {[dy[0], mid(dy), dy[1]].map((t) => (
+        {(yTicks ?? [dy[0], mid(dy), dy[1]]).map((t) => (
           <g key={`y${t}`}>
             <line x1={L} x2={w - R} y1={y(t)} y2={y(t)} style={{ stroke: "rgb(var(--border))" }} />
             <text x={L - 6} y={y(t)} textAnchor="end" dominantBaseline="central" className="text-2xs tabular" style={MUTED_TEXT}>{formatY(t)}</text>
           </g>
         ))}
-        {[dx[0], mid(dx), dx[1]].map((t) => (
+        {(xTicks ?? [dx[0], mid(dx), dx[1]]).map((t) => (
           <text key={`x${t}`} x={x(t)} y={height - 20} textAnchor="middle" className="text-2xs tabular" style={MUTED_TEXT}>{formatX(t)}</text>
         ))}
         <text x={(L + w - R) / 2} y={height - 5} textAnchor="middle" className="text-xs" style={{ fill: "rgb(var(--text-muted))" }}>{xLabel}</text>
@@ -160,10 +186,14 @@ export function ScatterPlot({ points, label, xLabel, yLabel, formatX = String, f
           <line x1={x(lo)} y1={y(lo)} x2={x(hi)} y2={y(hi)} strokeDasharray="4 3" style={{ stroke: "rgb(var(--border-strong))" }} />
         )}
         {!pts.length && <text x={(L + w - R) / 2} y={(T + height - B) / 2} textAnchor="middle" className="text-xs" style={MUTED_TEXT}>No points to plot</text>}
-        {pts.map((p, i) => (
+        {pts.map((p, i) => p.look ? (
+          // A ring in the surface's colour keeps dots that overlap apart.
+          <Marker key={`${p.label}-${i}`} shape={p.look.shape} x={x(p.x)} y={y(p.y)} r={radius(p)} strokeWidth={1} style={{ fill: p.look.fill, stroke: "rgb(var(--surface))" }} />
+        ) : (
           <circle key={`${p.label}-${i}`} cx={x(p.x)} cy={y(p.y)} r={radius(p)} strokeWidth={2}
             style={{ fill: color(tone, ex.i == null || ex.i === i ? 0.85 : 0.35), stroke: color(tone) }} />
         ))}
+        {active?.look && <circle cx={x(active.x)} cy={y(active.y)} r={radius(active) + 3} fill="none" strokeWidth={2} style={{ stroke: "rgb(var(--text))" }} />}
       </svg>
       <Explorer label={`${label} — explore points`} n={pts.length} i={ex.i}
         valueText={active ? `${active.label}: ${xLabel} ${formatX(active.x)}, ${yLabel} ${formatY(active.y)}` : "Use arrow keys to read each point"}

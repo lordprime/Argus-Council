@@ -105,6 +105,7 @@ export function ManifestView({ manifest: m }: { manifest: Record<string, unknown
           ...(isRecord(m.budget) ? [
             { label: "Cap per trial, USD", value: <ManifestValue value={m.budget.trial_usd} /> },
             { label: "Cap per stage, USD", value: <ManifestValue value={m.budget.stage_usd} /> },
+            ...(m.budget.total_usd != null ? [{ label: "Cap for all rounds, USD", value: <ManifestValue value={m.budget.total_usd} /> }] : []),
           ] : [{ label: "Budget", value: <ManifestValue value={m.budget} /> }]),
           { label: "Void rules", value: <ManifestValue value={m.void_rules} /> },
           { label: "Master seed", value: <span className="tabular"><ManifestValue value={m.master_seed} /></span> },

@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router";
 import { SectionNav, SelectField, type SectionLink } from "@/components/ui";
 import { BREAKPOINT, useMediaQuery } from "@/lib/useMediaQuery";
 
-/** Section tabs, or a select on phones, where four of them would scroll out of sight. */
+/** Section tabs, or a select on phones, where that many would scroll out of sight. */
 export function LabNav({ label, links }: { label: string; links: SectionLink[] }) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
