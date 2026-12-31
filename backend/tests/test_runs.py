@@ -18,9 +18,18 @@ async def wait_status(
     for _ in range(int(timeout / 0.05)):
         r = (await client.get(f"{API}/{run_id}", headers=auth)).json()
         if r["status"] in statuses:
+            await end_of(client, run_id)
             return r
         await asyncio.sleep(0.05)
     raise AssertionError(f"run stuck in {r['status']}")
+
+
+async def end_of(client, run_id):
+    """A run that ends has its status a moment before its last event. Wait for that event too, so that a
+    test reads the whole log."""
+    live = client._transport.app.state.runs.live.get(uuid.UUID(str(run_id)))
+    if live is not None and live.finalising and live.task:
+        await asyncio.wait([live.task], timeout=15)
 
 
 async def events_of(client, auth, run_id):
