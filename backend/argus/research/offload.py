@@ -76,6 +76,11 @@ class Offload:
         task.add_done_callback(ended)
         return task
 
+    async def settled(self) -> None:
+        """Wait until no job is left, whatever came of them."""
+        while jobs := list(self._jobs):
+            await asyncio.gather(*jobs, return_exceptions=True)
+
     async def run[T](self, key: Any, limit: int, message: str, fn: Callable[[], T]) -> T:
         return await asyncio.shield(self.start(key, limit, message, fn))
 

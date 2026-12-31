@@ -34,8 +34,10 @@ from argus.core.errors import ArgusError
 from argus.db.base import Base
 from argus.research import bundle_text, results, stages
 from argus.research import bundle_verify as verify
+from argus.research.assign import with_units
 from argus.research.blobs import sha256_text
 from argus.research.bundle_clean import WITHHELD, Cleaner, GatedText, dumps
+from argus.research.datasets import DatasetError
 from argus.research.datasets.registry import ENTRIES
 from argus.research.manifest import Manifest, canonical
 from argus.research.packs.base import UnknownPack, load_pack
@@ -231,10 +233,14 @@ class _Datasets:
     open_items: set[str] = field(default_factory=set)
     passages: GatedText = field(default_factory=GatedText)
 
-    def is_gated(self, unit: str) -> bool:
-        """Did the trial use a gated item? Yes unless its item is known to be an open one: a wrong
-        no would publish what the dataset's terms forbid."""
-        return bool(self.gated_names) and not (_names_in(unit) & self.open_items)
+    def is_gated(self, unit: str, dataset: str = "", scripted: bool = False) -> bool:
+        """Did the trial use a gated item? Yes unless its benchmark or its item is known to be an open
+        one: a wrong no would publish what the dataset's terms forbid."""
+        if not self.gated_names:
+            return False
+        if dataset in ENTRIES:  # a scripted trial names a benchmark and uses none of its items
+            return not scripted and dataset in self.gated_names
+        return not (_names_in(unit) & self.open_items)
 
 
 def _names_in(unit: str) -> set[str]:
@@ -245,9 +251,11 @@ def _names_in(unit: str) -> set[str]:
 
 async def _datasets(db: AsyncSession, manifest_text: str) -> _Datasets:
     out = _Datasets()
+    # A size rule can say "drop", which is also the name of a benchmark.
+    manifest_text = manifest_text.replace('"over_limit":"drop"', "")
     stored = (await db.execute(select(LabDataset).order_by(LabDataset.name, LabDataset.revision))).scalars()
     named = {name for name in ENTRIES if name in manifest_text}
-    gated = {name for name, e in ENTRIES.items() if e.gated}
+    gated = {name for name, e in ENTRIES.items() if e.withheld}
     for row in stored:
         if row.name in manifest_text:
             named.add(row.name)
@@ -292,6 +300,7 @@ class _Export:
         self.canonical = text
         self.manifest = Manifest.model_validate(self.protocol.manifest)
         self.datasets = await _datasets(self.db, text)
+        self.items_used = await asyncio.to_thread(self._items_used)
         seen = (
             select(LabAttempt.worker_id)
             .join(LabTrial, LabTrial.id == LabAttempt.trial_id)
@@ -307,6 +316,17 @@ class _Export:
         total = sum(counts[s] for s in ("pending", "leased", "done", "void"))
         pending = max(self.stage.planned, total) - counts["done"] - counts["void"]
         self.blinded = results.is_blinded(self.stage, pending)
+
+    def _items_used(self) -> set[tuple[str, str]]:
+        """The benchmark items of this stage, where the pack's units name them in their parameters."""
+        stage: Any = self.stage.stage
+        try:
+            m = with_units(self.manifest, stage, self.stage.units)
+            units = load_pack(m.pack.name).units(stage, m)
+        except (DatasetError, UnknownPack):  # its message can name a folder of this machine
+            self.notes.append("The list of items may be short: a benchmark file was missing at the export.")
+            return set()
+        return {(u.params["dataset"], u.params["item"]) for u in units if "item" in u.params}
 
     # ------------------------------------------------------------ trials, attempts, scores
     async def _pages(self) -> AsyncIterator[tuple[list[Any], dict[Any, list[Any]], dict[Any, list[Any]]]]:
@@ -366,7 +386,8 @@ class _Export:
 
     def _write_page(self, out: list[_Rows], page: list[Any], attempts: Any, scores: Any) -> None:
         for trial in page:
-            gated = self.datasets.is_gated(trial["unit"])
+            scripted = trial["data_class"] == "scripted"
+            gated = self.datasets.is_gated(trial["unit"], trial["dataset"], scripted)
             row = self._trial(trial)
             out[0].add([row])
             out[1].add(self._attempt(trial, a, gated) for a in attempts[trial["id"]])
@@ -680,7 +701,7 @@ class _Export:
             for d, about in zip(self.datasets.rows, rows, strict=True):
                 items = select(LabItem).where(LabItem.dataset_id == d.id).order_by(LabItem.item_key)
                 async for item in await self.db.stream_scalars(items.execution_options(yield_per=200)):
-                    if item.item_key not in self.units:
+                    if item.item_key not in self.units and (d.name, item.item_key) not in self.items_used:
                         continue
                     write((dumps(self._item(d.name, item, bool(about["gated"]))) + "\n").encode())
 

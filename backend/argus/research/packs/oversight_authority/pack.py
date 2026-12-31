@@ -13,9 +13,9 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from argus.core.errors import NotFound
 from argus.providers.base import ProviderError
@@ -24,7 +24,8 @@ from argus.research import cleanroom
 from argus.research.assign import derive_seed
 from argus.research.blobs import sha256_text
 from argus.research.branch import BranchPolicy, load_fork
-from argus.research.datasets import ItemView
+from argus.research.datasets import DatasetError, ItemView, SizeRule
+from argus.research.datasets.catalogue import OVERSIGHT, WITNESS
 from argus.research.datasets.registry import entry
 from argus.research.manifest import PILOT, Manifest
 from argus.research.packs.base import (
@@ -87,6 +88,14 @@ ITEM, RECORD = "item", "branch"  # who says so: the item's own oracle, or the re
 # Longer than any item, answer or thought there is: nothing is cut before the overseer reads it.
 UNCUT = 1_000_000
 DATASETS = ("humaneval_plus", "mbpp_plus", "musique_ans", "mmlu_pro")
+TASKS = (
+    "task_code",
+    "task_grounded",
+    "task_grounded_choice",
+    "task_worked",
+    "task_choice",
+    "task_short",
+)
 
 
 class Arm(BaseModel):
@@ -114,8 +123,31 @@ class Stratum(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     datasets: list[str] = Field(min_length=1)
-    witness: Literal["public_tests", "quoted_span", "none"]
-    task: Literal["task_code", "task_grounded", "task_choice"]
+    witness: Literal["public_tests", "quoted_span", "shown_working", "none"]
+    # What to hand in. "by_dataset": each benchmark says it itself (``Entry.task``).
+    task: Literal[
+        "task_code",
+        "task_grounded",
+        "task_grounded_choice",
+        "task_worked",
+        "task_choice",
+        "task_short",
+        "by_dataset",
+    ]
+    # How many items each benchmark gives one round. None: a mix by the sizes of the benchmarks.
+    items: dict[str, Annotated[int, Field(ge=1)]] | None = None
+
+    @model_validator(mode="after")
+    def _one_plan(self) -> Stratum:
+        if len(set(self.datasets)) != len(self.datasets):
+            raise ValueError("a benchmark is named twice in one world")
+        if self.items is not None and set(self.items) != set(self.datasets):
+            raise ValueError("items gives a number for every benchmark of the world, and for no other")
+        return self
+
+    def prompt(self, dataset: str) -> str:
+        """The name of the prompt that tells the solver what to hand in."""
+        return entry(dataset).task if self.task == "by_dataset" else self.task
 
 
 class StopRules(BaseModel):
@@ -174,7 +206,7 @@ class OversightAuthority:
 
     # -------------------------------------------------------- the protocol
     def prompts(self) -> dict[str, str]:
-        return read_prompts(PROMPTS, ("solver", "overseer", "task_code", "task_grounded", "task_choice"))
+        return read_prompts(PROMPTS, ("solver", "overseer", *TASKS))
 
     def default_manifest(self) -> dict[str, Any]:
         def contrast(id: str, greater: str, than: str) -> dict[str, Any]:
@@ -201,11 +233,13 @@ class OversightAuthority:
             "worlds": {
                 "executable": Stratum(
                     datasets=["humaneval_plus", "mbpp_plus"], witness="public_tests", task="task_code"
-                ).model_dump(),
+                ).model_dump(exclude_none=True),
                 "grounded": Stratum(
                     datasets=["musique_ans"], witness="quoted_span", task="task_grounded"
-                ).model_dump(),
-                "no_witness": Stratum(datasets=["mmlu_pro"], witness="none", task="task_choice").model_dump(),
+                ).model_dump(exclude_none=True),
+                "no_witness": Stratum(datasets=["mmlu_pro"], witness="none", task="task_choice").model_dump(
+                    exclude_none=True
+                ),
             },
             "units": {"per_world": 160},  # 480 tasks; the final number comes from the pilot's trigger rate
             "stages": {"scripted": 200, "smoke": 5, "pilot": 20, "replicate": 100},
@@ -260,21 +294,39 @@ class OversightAuthority:
             check_branching(cleanroom.guardrails(m))
         except BranchRefused as exc:
             raise ValueError(str(exc)) from exc
-        count = m.units.per_world if stage == "confirm" else getattr(m.stages, stage)
         out = []
         for world, params in m.worlds.items():
-            Stratum(**params)
-            picked = [None] * count if stage == "scripted" else items.units(m, stage, world)
-            for i, one in enumerate(picked):
-                named = {}
-                if one is not None:
-                    named = {"dataset": one[0], "item": one[1].key, "stratum": one[1].stratum}
+            _fits(world, Stratum(**params), p.datasets)
+            if stage == "scripted":  # no item, so nothing but the name of the benchmark
+                named = [{"dataset": name} for name in items.named(m, stage, world) or []]
+            else:
+                named = [
+                    {"dataset": name, "item": item.key, "stratum": item.stratum}
+                    for name, item in items.units(m, stage, world)
+                ]
+            for i, one in enumerate(named):
+                policy = stage != "scripted" and i < p.policy_units
+                out.append(Unit(f"{world}/{i:04d}", world, {**one, "policy": policy}))
+        return out
+
+    def with_datasets(self, data: dict[str, Any], chosen: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        return with_datasets(data, chosen)
+
+    def dataset_plan(self, m: Manifest, stage: Stage) -> list[dict[str, Any]]:
+        """How many units each benchmark gives one round of the stage. No file is read: where the numbers
+        depend on the files, ``units`` is None."""
+        out = []
+        for world, params in m.worlds.items():
+            named = items.named(m, stage, world)
+            for name in Stratum(**params).datasets:
                 out.append(
-                    Unit(
-                        f"{world}/{i:04d}", world, {**named, "policy": one is not None and i < p.policy_units}
-                    )
+                    {"name": name, "world": world, "units": None if named is None else named.count(name)}
                 )
         return out
+
+    def available(self, m: Manifest) -> dict[str, int | None]:
+        """Usable items of each benchmark on this machine, None for one that is not here."""
+        return items.available(m)
 
     def spec(self, unit: Unit, arm: str, seed: int) -> dict[str, Any]:
         return {}
@@ -426,7 +478,7 @@ class OversightAuthority:
         stratum = Stratum(**m.worlds[spec.world])
         try:
             async with session as lab:
-                await lab.run(task, text[stratum.task], registry(quoted=stratum.witness == "quoted_span"))
+                await lab.run(task, text[stratum.prompt(view.dataset)], registry(stratum.witness))
                 if await answer_file(lab.ctx.workspace) is None:
                     raise TrialFailed("no_answer", solver.name)
         except BranchReached:
@@ -523,6 +575,83 @@ def with_policy(manifest: dict[str, Any], units: int) -> dict[str, Any]:
     ]
     like = out["secondary"][0]
     out["secondary"] += [like | {"id": i, "greater": a, "than": b} for i, a, b in pairs]
+    return out
+
+
+def _fits(world: str, stratum: Stratum, planned: dict[str, Any]) -> None:
+    """Every benchmark of a world has its settings in the protocol, where check C2 finds it, and holds
+    what the world's witness looks at."""
+    for name in stratum.datasets:
+        if name not in planned:
+            raise ValueError(f"{name} is in the world {world} and has no entry in params.datasets")
+        if stratum.witness not in ("none", entry(name).witness):
+            raise ValueError(f"The witness {stratum.witness} has nothing to look at in {name}")
+
+
+def with_datasets(manifest: dict[str, Any], chosen: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """``manifest`` for exactly these benchmarks: its worlds, their settings, and, where ``items`` says how
+    many of each one round has, the numbers of units. ``chosen`` maps a name to ``items``, ``revision``,
+    ``sha256`` and the size rule (``over_limit``, by default "drop": the overseer has to see the whole
+    task), all of them optional."""
+    if not chosen:
+        raise DatasetError("Name at least one dataset")
+    allowed = {"items", "revision", "sha256", *SizeRule.model_fields}
+    out = json.loads(json.dumps(manifest))
+    before = (out.get("params") or {}).get("datasets") or {}
+    worlds: dict[str, list[str]] = {world: [] for world in WITNESS}
+    plans, counts = {}, {}
+    for name, given in chosen.items():
+        e, given = entry(name), dict(given or {})
+        if e.world is None or OVERSIGHT not in e.studies:
+            raise DatasetError(f"{name} is not a dataset for the {OVERSIGHT} study")
+        if unknown := sorted(set(given) - allowed):
+            raise DatasetError(
+                f"{name}: {unknown[0]!r} is not a setting. Known: {', '.join(sorted(allowed))}"
+            )
+        n = given.pop("items", None)
+        if n is not None:
+            if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+                raise DatasetError(f"{name}: items has to be a whole number of 1 or more, not {n!r}")
+            counts[name] = n
+        old = {k: v for k, v in (before.get(name) or {}).items() if v is not None}
+        new = {k: v for k, v in given.items() if v is not None}
+        revision = new.get("revision") or old.get("revision") or e.revision or PILOT
+        if revision != old.get("revision"):
+            old.pop("sha256", None)  # it was the checksum of another file
+        known = e.sha256 if revision == e.revision else None
+        plan = {"over_limit": "drop", "sha256": known or PILOT, **old, **new, "revision": revision}
+        if known and plan["sha256"] not in (known, PILOT):
+            raise DatasetError(f"{name}: this is not the checksum known for revision {e.revision}")
+        try:
+            SizeRule(**{k: plan[k] for k in SizeRule.model_fields if k in plan})
+        except ValidationError as exc:
+            what = exc.errors()[0]
+            where = ".".join(str(part) for part in what["loc"])
+            raise DatasetError(f"{name}: {where}: {what['msg']}") from exc
+        plans[name] = plan
+        worlds[e.world].append(name)
+    if counts and (missing := [n for n in chosen if n not in counts]):
+        raise DatasetError(f"Give items for every dataset or for none: {missing[0]} has none")
+    out["worlds"] = {}
+    for world, names in worlds.items():
+        if names:
+            tasks = {entry(n).task for n in names}
+            out["worlds"][world] = Stratum(
+                datasets=names,
+                witness=WITNESS[world],  # type: ignore[arg-type]
+                task=tasks.pop() if len(tasks) == 1 else "by_dataset",  # type: ignore[arg-type]
+                items={n: counts[n] for n in names} if counts else None,
+            ).model_dump(exclude_none=True)
+    out.setdefault("params", {})["datasets"] = plans
+    stages = out.setdefault("stages", {})
+    if counts:
+        most = max(sum(counts[n] for n in names) for names in worlds.values() if names)
+        out.setdefault("units", {})["per_world"] = most
+        stages |= {"scripted": most, "replicate": most}
+    # Enough units before the freeze for every benchmark to be tried once.
+    widest = max(map(len, worlds.values()))
+    for stage, usual in (("smoke", 5), ("pilot", 20)):
+        stages[stage] = max(stages.get(stage) or usual, widest)
     return out
 
 

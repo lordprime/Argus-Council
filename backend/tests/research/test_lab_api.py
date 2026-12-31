@@ -239,12 +239,14 @@ def _requests(study: Any, trial: Any) -> dict[tuple[str, str], dict[str, Any]]:
         ("GET", "/rounds/{series_id}/results"): {},
         ("POST", "/rounds/{series_id}/results/compute"): {},
         ("GET", "/rounds/{series_id}/export"): {},
+        ("POST", s + "/datasets/fetch"): {},
     }
 
 
 # These name nothing: they answer for the caller, or alike for everybody.
 _OF_NOBODY = {("GET", "/status"), ("GET", "/packs"), ("GET", "/datasets"), ("POST", "/simulate")}
 _OF_NOBODY |= {("GET", "/studies"), ("POST", "/studies")}
+_OF_NOBODY |= {("GET", "/datasets/fetch"), ("POST", "/datasets/{name}/fetch")}
 
 
 def _routes() -> list[tuple[str, str]]:
@@ -256,7 +258,7 @@ def _routes() -> list[tuple[str, str]]:
 
 def _fill(path: str, study: Any, trial: Any) -> str:
     # The series of the fixture has the study's own id: one name less to hand around.
-    return path.format(study_id=study, trial_id=trial, stage="scripted", series_id=study)
+    return path.format(study_id=study, trial_id=trial, stage="scripted", series_id=study, name="gsm8k")
 
 
 OWNED = sorted(set(_routes()) - _OF_NOBODY)

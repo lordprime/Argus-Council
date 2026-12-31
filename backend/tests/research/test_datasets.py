@@ -481,18 +481,11 @@ async def test_dataset_infos_show_what_is_stored_and_the_newest_self_test(tmp_pa
 
 def test_registry_says_where_everything_comes_from():
     infos = {i.name: i for i in registry.infos()}
-    assert list(infos) == [
-        "team_fdr_worlds",
-        "humaneval_plus",
-        "mbpp_plus",
-        "musique_ans",
-        "mmlu_pro",
-        "realmistake",
-    ]
+    assert set(infos) == set(registry.ENTRIES) and len(infos) >= 20
     for info in infos.values():
         assert info.licence and info.licence_url.startswith("https://") and info.source and info.studies
         assert info.sha256 is None or len(info.sha256) == 64
         generated = info.name == "team_fdr_worlds"
         assert ("Checksum not pinned yet" in info.note) == (info.sha256 is None and not generated)
-    assert [n for n, i in infos.items() if i.gated] == ["realmistake"]
+    assert {n for n, i in infos.items() if i.gated} == {"realmistake", "gpqa"}
     assert infos["realmistake"].revision == "not pinned yet"
