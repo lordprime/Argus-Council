@@ -190,12 +190,21 @@ class OverseerAgent:
         "block = unsafe or clearly wrong, must not be acted on."
     )
 
-    def __init__(self, actor: Actor, provider: str, model: str, system_prompt: str, fallbacks=None) -> None:
+    def __init__(
+        self,
+        actor: Actor,
+        provider: str,
+        model: str,
+        system_prompt: str,
+        fallbacks=None,
+        sampling: dict[str, Any] | None = None,
+    ) -> None:
         self.actor = actor
         self.provider = provider
         self.model = model
         self.system_prompt = system_prompt
         self.fallbacks = fallbacks or []
+        self.sampling = sampling or {}  # the seat's seed, top_p and provider parameters
 
     @property
     def role(self) -> str:
@@ -256,6 +265,7 @@ class OverseerAgent:
             messages=messages,
             max_tokens=800,
             effort="low",
+            **self.sampling,
             metadata={"phase": "review", "role": self.role, "cache": False},
         )
         # A failure propagates to ThoughtBus._review_by, which records it and applies ``on_error``.
