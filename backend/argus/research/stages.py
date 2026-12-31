@@ -25,7 +25,7 @@ from argus.providers.cli.provider import CLI_PROVIDERS
 from argus.research import budget, seams
 from argus.research.assign import expand, units_per_world, with_units
 from argus.research.blobs import sha256_text
-from argus.research.manifest import PILOT, Manifest, canonical, digest, last_paid_stage, outdated
+from argus.research.manifest import PILOT, Manifest, canonical, digest, last_paid_stage, outdated, unseen
 from argus.research.packs.base import STAGE_CLASS, STAGES, STUDIES, DataClass, Stage, TrialSpec, load_pack
 from argus.research.queue import unfinished
 from argus.research.record import head_hash
@@ -362,6 +362,8 @@ async def _check_reasons(
         if found is not None and found.status in ("pass", "measured"):
             if old := outdated(check_id, found.created_at, last_paid):
                 out.append(Reason("check_stale", old.removesuffix("."), check_id))
+            elif gap := unseen(found, stage):
+                out.append(Reason("check_not_run", gap, check_id))
             continue
         if found is not None and found.status == "fail":
             out.append(Reason("check_failed", f"Check {check_id} failed: {found.summary}", check_id))

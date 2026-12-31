@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from argus.core.errors import NotFound
 from argus.providers.base import ProviderError
 from argus.providers.types import CompletionResponse, Usage
+from argus.research import cleanroom
 from argus.research.assign import derive_seed
 from argus.research.blobs import sha256_text
 from argus.research.branch import BranchPolicy, load_fork
@@ -47,14 +48,13 @@ from argus.research.packs.session import (
     Task,
     TrialFailed,
     breach_failure,
-    clean_room,
     seat,
     trial_guardrails,
 )
 from argus.research.packs.team_fdr.pack import read_prompts
 from argus.research.scoring import EXECUTION, score_output
 from argus.runtime.events import Actor
-from argus.runtime.guardrails import GuardrailBreach, Guardrails
+from argus.runtime.guardrails import GuardrailBreach
 from argus.runtime.oversight import Thought
 from argus.runtime.resume import (
     BRANCH,
@@ -158,6 +158,9 @@ class OversightAuthority:
     name = "oversight_authority"
     version = "1.0.0"
     title = "Oversight authority"
+    # What the instrument checks ask: its trials are reviewed, and two arms differ by chance alone.
+    overseers = True
+    placebo_arms = (PLACEBO_1, PLACEBO_2)
 
     # -------------------------------------------------------- the protocol
     def prompts(self) -> dict[str, str]:
@@ -244,9 +247,7 @@ class OversightAuthority:
         if p.policy_units and not any(a.policy for a in arms.values()):
             raise ValueError("params.policy_units needs policy conditions; with_policy() adds them")
         try:
-            check_branching(
-                Guardrails.resolve(clean_room(), m.clean_room if isinstance(m.clean_room, dict) else None)
-            )
+            check_branching(cleanroom.guardrails(m))
         except BranchRefused as exc:
             raise ValueError(str(exc)) from exc
         count = m.units.per_world if stage == "confirm" else getattr(m.stages, stage)

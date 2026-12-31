@@ -13,6 +13,7 @@ from sqlalchemy import select
 from argus.research.assign import canonical_trials, expand, with_units
 from argus.research.blobs import get_blob, sha256_text
 from argus.research.checks.base import Context, Found, plural, some
+from argus.research.datasets import DatasetError
 from argus.research.manifest import Manifest, canonical
 from argus.research.packs.base import STAGES, TrialSpec, load_pack
 from argus.research.record import altered_trials, head_hash
@@ -124,8 +125,20 @@ async def _elsewhere(m: Manifest, lists: list[tuple[str, int, int | None]]) -> l
 
 
 async def assignment(ctx: Context) -> Found:
+    """A stage whose items are not on this machine has no list yet. It is named under ``waiting``, and
+    the result does not count for it (``manifest.unseen``)."""
     m = ctx.manifest
-    lists: list[tuple[str, int, int | None]] = [(stage, 0, None) for stage in STAGES]
+    lists: list[tuple[str, int, int | None]] = []
+    waiting: dict[str, str] = {}
+    for stage in STAGES:
+        try:
+            expand(m, stage, 0, None, pack=ctx.pack)
+        except DatasetError as exc:
+            waiting[stage] = str(exc)
+        else:
+            lists.append((stage, 0, None))
+    if not lists:
+        return Found("not_run", next(iter(waiting.values())), {"waiting": waiting})
     first = [list_hash(m, *one, pack=ctx.pack) for one in lists]
     again = [list_hash(m, *one, pack=ctx.pack) for one in lists]
     other = await _elsewhere(m, lists)
@@ -162,10 +175,13 @@ async def assignment(ctx: Context) -> Found:
         "stored_stages": stored,
         "stored_trials": compared,
         "problems": some(problems),
+        "waiting": waiting,
     }
     if problems:
         return Found("fail", "; ".join(problems[:3]), evidence)
-    text = f"{len(lists)} trial lists, the same in two interpreters"
+    text = f"{plural(len(lists), 'trial list')}, the same in two interpreters"
+    if waiting:
+        text += f"; waiting for a dataset: {', '.join(waiting)}"
     if stored:
         text += f"; {plural(compared, 'stored trial')} as planned"
     return Found("pass", text, evidence)

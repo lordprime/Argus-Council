@@ -17,6 +17,7 @@ from argus.research import assign, checks, cli, golden, results, seams, stages
 from argus.research.checks import answers, bench, calibration, oversight, record, runtime
 from argus.research.checks import exposure as exposed
 from argus.research.checks.base import CHECKS, Context
+from argus.research.datasets import DatasetError
 from argus.research.manifest import Manifest, check_reasons
 from argus.research.packs import base
 from argus.research.packs.base import load_pack
@@ -518,6 +519,34 @@ async def test_c12_fails_when_a_stored_trial_is_not_the_planned_one(lab, paid):
     await lab.write(update(LabTrial).where(LabTrial.id == trial).values(seed=1))
     found = await record.assignment(ctx)
     assert found.status == "fail" and "of smoke r0 not as planned" in found.summary
+
+
+async def test_c12_does_not_count_for_a_stage_whose_dataset_is_missing(lab, monkeypatch):
+    real = record.expand
+
+    def without_data(m, stage, *rest, **options):
+        if stage != "scripted":
+            raise DatasetError("scripted_items is not on this machine yet")
+        return real(m, stage, *rest, **options)
+
+    monkeypatch.setattr(record, "expand", without_data)
+    study = await lab.study()
+    found = await lab.check("C12", study)
+    assert found.status == "pass" and "1 trial list, the same" in found.summary
+    assert "waiting for a dataset: smoke, pilot, confirm, replicate" in found.summary
+    await lab.pretend(study, "C2", "C1", "C3", "C4", "C7", "C9")
+    assert await lab.reasons(study, "scripted") == {}
+    assert await lab.reasons(study, "smoke") == {"C12": "check_not_run"}
+    async with lab.sessionmaker() as s:
+        settings = seams.settings_hash(manifest())
+        (reason,) = await check_reasons(s, ["C12"], COMMIT, settings, study.id)
+    assert reason.code == "check_missing" and "scripted_items is not on this machine" in reason.text
+
+    def nothing(*args, **options):
+        raise DatasetError("scripted_items is not on this machine yet")
+
+    monkeypatch.setattr(record, "expand", nothing)
+    assert (await lab.check("C12", study)).status == "not_run"
 
 
 # ---------------------------------------------------------------- C13

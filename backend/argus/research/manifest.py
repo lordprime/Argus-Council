@@ -295,6 +295,12 @@ def outdated(check_id: str, ran_at: datetime, last: tuple[str, datetime] | None)
     return f"Check {check_id} ran before the {last[0]} stage ended. Run it again."
 
 
+def unseen(check: LabCheck, stage: str) -> str | None:
+    """Why a passing result does not cover ``stage``: what it had to look at was not here yet."""
+    why = (check.evidence or {}).get("waiting", {}).get(stage)
+    return f"Check {check.check_id} has not covered the {stage} stage. {why}" if why else None
+
+
 def _utc(value: datetime) -> datetime:
     """SQLite gives naive times back; every time in the database is UTC."""
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
@@ -320,6 +326,8 @@ async def check_reasons(
         if last is not None and last.status in _SATISFIED:
             if old := outdated(check_id, last.created_at, last_paid):
                 out.append(Reason(code="check_stale", text=old, check_id=check_id))
+            elif gap := unseen(last, "confirm"):
+                out.append(Reason(code="check_missing", text=gap, check_id=check_id))
             continue
         if last is not None and last.status == "fail":
             code, text = "check_failed", f"Check {check_id} failed. {last.summary}".strip()

@@ -18,8 +18,9 @@ from argus.core.errors import ArgusError
 from argus.db.models import User
 from argus.providers.types import CompletionRequest, Message
 from argus.research import cli, seams, stages
+from argus.research.datasets import registry
 from argus.research.runtime_env import LOCAL_USER, MeteredRouter, lab_runtime, pick_owner
-from tests.research import scripted_pack
+from tests.research import scripted_datasets, scripted_pack
 from tests.research.lab_env import sqlite_url
 
 BACKEND = Path(__file__).parents[2]
@@ -181,7 +182,9 @@ def test_commands_call_the_parts_that_are_installed(lab, monkeypatch, tmp_path):
     assert (code, called["results"]) == (0, (scripted_pack.STUDY, "scripted", 0))
     assert "H1  scripted/team  - [-, -]  p -  n 3  scripted" in out
     code, out = lab("check", scripted_pack.STUDY, "--ids", "C12")
-    assert (code, called["checks"]) == (1, (["C12"], scripted_pack.STUDY)) and "C12  fail  scripted" in out
+    assert (code, called["checks"]) == (1, (["C12"], scripted_pack.STUDY)) and re.search(
+        r"C12 +fail +scripted", out
+    )
     code, out = lab("score", scripted_pack.STUDY)
     assert code == 0 and "18 scores worked out again from the stored outputs, 0 differ" in out
     code, out = lab("export", scripted_pack.STUDY, "--out", str(tmp_path / "x.zip"))
@@ -246,3 +249,32 @@ def test_a_fresh_study_gets_the_pack_protocol(lab):
     [(version, sha, text)] = query(lab, "select version, sha256, canonical from lab_protocols")
     m = scripted_pack.manifest()
     assert (version, sha, text) == (1, stages.digest(m), stages.canonical(m).decode())
+
+
+def test_a_dataset_is_pinned_and_found_by_the_studies(lab, tmp_path, monkeypatch):
+    lab.settings.data_dir = str(tmp_path / "data")
+    code, out = lab("datasets", "list")
+    assert code == 0 and re.search(r"musique_ans +v1.0 .* not on this machine", out)
+    assert re.search(r"team_fdr_worlds .* made for every trial", out)
+    given = tmp_path / "scripted.zip"
+    given.write_bytes(scripted_datasets.musique_file())
+    code, out = lab("datasets", "pin", "musique_ans", "--file", str(given))
+    assert code == 0 and scripted_datasets.sha(given.read_bytes()) in out
+    kept = registry.cached_path("musique_ans", "v1.0", lab.settings.data_dir)
+    assert kept.read_bytes() == given.read_bytes() and str(kept) in out
+    assert re.search(r"musique_ans .* on this machine", lab("datasets", "list")[1])
+    assert lab("datasets", "pin", "musique_ans", "--file", str(given))[0] == 0  # the same file again
+    given.write_bytes(b"scripted: something else")
+    code, out = lab("datasets", "pin", "musique_ans", "--file", str(given))
+    assert code == 1 and "another file is already" in out
+
+
+def test_a_wrong_or_unnamed_dataset_is_refused_in_words(lab, tmp_path):
+    lab.settings.data_dir = str(tmp_path / "data")
+    given = tmp_path / "scripted.gz"
+    given.write_bytes(b"scripted")
+    code, out = lab("datasets", "pin", "humaneval_plus", "--file", str(given))
+    assert code == 1 and "DOES NOT match" in out and not (tmp_path / "data").exists()
+    assert lab("datasets", "pin")[0] == 1
+    code, out = lab("datasets", "pin", "scripted_unknown")
+    assert code == 1 and "No dataset named" in out
