@@ -8,7 +8,9 @@ import uuid
 
 import numpy as np
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.attributes import set_committed_value
 
 from argus.db.base import Base
 from argus.db.models import User
@@ -539,11 +541,13 @@ async def test_another_repeat_is_never_pooled(lab):
 
 
 async def test_scripted_trials_cannot_enter_a_confirmatory_result(lab):
-    # The database refuses the row; the computation would refuse it as well.
+    # The database refuses the row, and the computation refuses it as well.
     stage = await lab.stage("scripted", "scripted")
     await lab.pairs(stage, "B", "A", (0, 5, 1, 4), model="scripted/team")
     assert (await lab.compute("scripted"))["H1", "scripted/team"].data_class == "scripted"
-    stage.data_class = "confirmatory"
-    await lab.s.flush()
+    with pytest.raises(IntegrityError):
+        async with lab.s.begin_nested():
+            await lab.s.execute(update(LabStage).values(data_class="confirmatory"))
+    set_committed_value(stage, "data_class", "confirmatory")  # as if the constraint were not there
     with pytest.raises(ValueError, match="holds scripted trials"):
         await lab.compute("scripted")
