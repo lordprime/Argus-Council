@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from argus.db.models import Run, RunEvent, User
+from argus.providers import pricing
 from argus.providers.base import ProviderError
 from argus.research.manifest import Manifest
 from argus.research.packs import session
@@ -280,9 +281,7 @@ async def test_the_turn_limit_is_a_failure(lab):
     assert raw.failure == "iteration_limit"
 
 
-async def test_the_budget_is_a_failure_and_its_cost_is_reported(lab, app):
-    from argus.providers.pricing import register_pricing
-
+async def test_the_budget_is_a_failure_and_its_cost_is_reported(lab, monkeypatch):
     def costly(req):
         return None
 
@@ -295,7 +294,7 @@ async def test_the_budget_is_a_failure_and_its_cost_is_reported(lab, app):
         return out
 
     provider._build = priced
-    register_pricing("mock-1", 0.0, 0.0)
+    monkeypatch.setitem(pricing._PRICES, "mock-1", pricing.Price(0.0, 0.0))  # for this test only
     raw = await lab(mock_trial("B"), provider, trial_cap_usd=0.05)
     assert raw.failure == "budget"
     assert raw.usage.cost_usd > 0.05
