@@ -19,6 +19,7 @@ from argus.evaluation.stats import holm, wilson_interval
 
 __all__ = [
     "Agreement",
+    "Between",
     "Destruction",
     "Interval",
     "Intraclass",
@@ -26,6 +27,7 @@ __all__ = [
     "Permutation",
     "Tost",
     "benjamini_hochberg",
+    "between_groups",
     "effective_units",
     "holm",
     "icc_absolute",
@@ -138,6 +140,51 @@ def paired_permutation(
             hits += int((np.abs(sums) >= abs(observed) - eps).sum())
     p = hits / total if exact else (hits + 1) / (total + 1)
     return Permutation(observed, float(p), exact, by)
+
+
+@dataclass(frozen=True)
+class Between:
+    statistic: float  # sum over groups of n * (mean - overall mean) ** 2
+    sd: float  # the same as a standard deviation of the group means, weighted by their units
+    p: float | None  # None: no block holds two groups, so there is nothing to shuffle
+
+
+def between_groups(
+    values: ArrayLike,
+    groups: Sequence[Hashable],
+    blocks: Sequence[Hashable],
+    n: int = 10_000,
+    seed: int = 0,
+) -> Between:
+    """Permutation test of the between-group sum of squares, group labels shuffled within each block
+    (M. J. Anderson, Austral Ecology 26 (2001); the +1 of B. Phipson and G. K. Smyth (2010))."""
+    x = _finite(values)
+    _, group, sizes = np.unique([str(g) for g in groups], return_inverse=True, return_counts=True)
+    names, block = np.unique([str(b) for b in blocks], return_inverse=True)
+    if not len(x) == len(group) == len(block):
+        raise ValueError("every unit needs a group and a block")
+    centred = x - x.mean()
+
+    def statistic(sums: NDArray[Any]) -> NDArray[Any]:
+        return (sums**2 / sizes).sum(axis=-1)
+
+    observed = float(statistic(np.bincount(group, centred, len(sizes))))
+    sd = math.sqrt(observed / len(x))
+    parts = [np.flatnonzero(block == i) for i in range(len(names))]
+    if all(len(np.unique(group[part])) < 2 for part in parts):
+        return Between(observed, sd, None)
+    rng = np.random.default_rng(seed)
+    sums = np.zeros((n, len(sizes)))
+    for part in parts:
+        member = np.eye(len(sizes))[group[part]]  # which group each place of the block belongs to
+        size = max(1, BLOCK // len(part))
+        for start in range(0, n, size):
+            rows = min(size, n - start)
+            order = rng.permuted(np.tile(np.arange(len(part)), (rows, 1)), axis=1)
+            sums[start : start + rows] += centred[part][order] @ member
+    eps = 1e-9 * float((centred**2).sum())
+    hits = int((statistic(sums) >= observed - eps).sum())
+    return Between(observed, sd, (hits + 1) / (n + 1))
 
 
 @dataclass(frozen=True)

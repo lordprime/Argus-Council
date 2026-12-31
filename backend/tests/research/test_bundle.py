@@ -283,7 +283,7 @@ KINDS = (
     "README.md SHA256SUMS stage.json checks.json results.json verify.py recompute.py "
     "protocol/manifest.canonical.json protocol/manifest.json protocol/protocol.json protocol/deviations.json "
     "protocol/anchors.json data/trials.csv data/trials.parquet data/trials.caption.txt data/attempts.csv "
-    "data/scores.csv data/scores.parquet data/outcomes.csv data/outputs.jsonl data/datasets.json "
+    "data/scores.csv data/scores.parquet data/outcomes.csv data/measures.csv data/outputs.jsonl data/datasets.json "
     "tables/results.csv tables/primary-1-scripted-team.tex analysis/mixed_model.R"
 ).split()
 
@@ -292,7 +292,9 @@ KINDS = (
 def test_one_changed_byte_fails(folder, name):
     path = folder / name
     data = bytearray(path.read_bytes())
-    at = data.index(b"Check an evidence") if name == "verify.py" else len(data) // 2
+    # In the sums a space between hash and name: a byte of either says "changed" or "missing" instead.
+    known = {"verify.py": b"Check an evidence", "SHA256SUMS": b"  "}
+    at = data.index(known[name]) if name in known else len(data) // 2
     data[at] ^= 1
     path.write_bytes(bytes(data))
     code, out = verify(folder)
@@ -720,7 +722,7 @@ def test_void_counts_and_data_class_are_in_every_caption(made):
         assert r"More than 2\% are void in -D." in said
         assert "=C" in text and "[" in text
     tables = sorted(made.folder.rglob("*.csv"))
-    assert len(tables) == 5
+    assert len(tables) == 6
     for p in tables:
         assert CAPTIONED.search(p.with_name(f"{p.stem}.caption.txt").read_text())
     for p in (made.folder / "data").glob("*.parquet"):

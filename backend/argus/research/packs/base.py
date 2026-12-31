@@ -202,6 +202,9 @@ class PackHooks(Protocol):
     # (default: False, every repeat makes data of its own). Ask :func:`same_items`.
     same_items_across_repeats: bool
 
+    # A measure and others that it is worked out from: their correlation is arithmetic and is refused.
+    computed_from: Mapping[str, tuple[str, ...]]
+
     def applies(self, unit: Unit, arm: str) -> bool:
         """Whether the design has this condition for this unit (default: always)."""
 

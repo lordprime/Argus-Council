@@ -6,10 +6,10 @@ Run it from any folder; it reads the folder it lies in, changes nothing and open
 Exit code 0: everything that can be checked holds. 1: something does not, and the text says what.
 
 It checks the sum of every file, that no file was added or removed, the hash of every trial and the
-chain over them, the hash of the protocol and of every prompt and output, and it works the rates and
-exact tests out again from data/trials.csv and data/scores.csv. Texts that were changed before the
-export (a key, a host name, an item of a gated dataset) are counted and named: their hashes are of
-the original and cannot be recomputed here.
+chain over them, the hash of the protocol and of every prompt and output, and it works the rates, the
+exact tests and the correlations out again from the trials, attempts and scores in data/. Texts that
+were changed before the export (a key, a host name, an item of a gated dataset) are counted and named:
+their hashes are of the original and cannot be recomputed here.
 
 A file that checks itself proves only that nothing broke on the way. Compare the head hash and the
 protocol hash it prints with the ones posted outside, and this file with the one in the repository.
@@ -26,6 +26,7 @@ import re
 import stat
 import sys
 from collections.abc import Iterable, Iterator
+from datetime import datetime
 from typing import Any
 
 Row = dict  # one row of a CSV file, or one object of a JSON file
@@ -47,6 +48,17 @@ INT = set("order_index replicate seed data_seed attempts number attempt".split()
 FLOAT = {"cost_usd", "value"}
 JSON = {"usage", "served_models", "detail"}
 NULL = {"failure", "output_sha256", "category", "error", "started_at", "finished_at", "row_hash", "value"}
+
+# What the Lab records about any trial, and the design's factors with the column that has their level.
+BUILT_IN = "cost tokens tokens_in tokens_out seconds attempts failed".split()
+FACTORS = {
+    "dataset": "dataset",
+    "world": "world",
+    "stratum": "stratum",
+    "model": "model_key",
+    "condition": "arm",
+}
+RESERVED = "round order_index unit arm model_key replicate data_class disagreement".split()
 
 csv.field_size_limit(2**31 - 1)
 
@@ -135,6 +147,35 @@ def light(t: Row) -> Row:
         for s in t["_scores"]
         if s["attempt"] == last
     ]
+    out["built_in"] = built_in(t)
+    said = next((a["detail"].get("measures") for a in t["_attempts"] if a["number"] == last), None)
+    out["recorded"] = {k: number(v) for k, v in (said if isinstance(said, dict) else {}).items()}
+    return out
+
+
+def number(value: Any) -> float | None:
+    """A recorded number, or None: a text or a list is no number."""
+    if not isinstance(value, (bool, int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def built_in(t: Row) -> Row:
+    """What the Lab itself recorded about a trial. Its last attempt gives the seconds."""
+    read, written = number(t["usage"].get("input_tokens")), number(t["usage"].get("output_tokens"))
+    out = {
+        "cost": number(t["cost_usd"]),
+        "tokens": None if read is None or written is None else read + written,
+        "tokens_in": read,
+        "tokens_out": written,
+        "seconds": None,
+        "attempts": number(t["attempts"]),
+        "failed": float(bool(t["failure"])),
+    }
+    last = max(t["_attempts"], key=lambda a: a["number"], default=None)
+    if last is not None and last["started_at"] and last["finished_at"]:
+        took = datetime.fromisoformat(last["finished_at"]) - datetime.fromisoformat(last["started_at"])
+        out["seconds"] = took.total_seconds()
     return out
 
 
@@ -195,14 +236,14 @@ def selected(all_trials: Iterable[Row], query: Row) -> list[Row]:
         for t in all_trials
         if t["arm"] in query["arms"]
         and query["model_key"] in ("all", t["model_key"])
-        and query["world"] in (None, t["world"])
+        and query.get("world") in (None, t["world"])
         and query.get("dataset") in (None, t["dataset"])
     ]
 
 
 def set_hash(all_trials: Iterable[Row], query: Row) -> str:
     """The hash of the trials behind one result (argus.research.results.trial_set_hash)."""
-    out, metrics = [], {query["metric"], *query.get("decided_by", ())}
+    out, metrics = [], {query.get("metric"), *query.get("decided_by", ()), *query.get("metrics", ())}
     for t in selected(all_trials, query):
         wanted = [list(s) for s in t["scores"] if s[0] in metrics]
         out.append(
@@ -346,10 +387,56 @@ def differences(all_trials: list[Row], row: Row, failure_scores: Row) -> tuple[l
     return [first[u] - second[u] for u in both], binary
 
 
+def by_dataset(all_trials: list[Row], row: Row, failure_scores: Row) -> list[tuple[str, str, str, float]]:
+    """World, dataset, unit and paired difference of every unit with both conditions, in that order."""
+    first, second = (unit_values(all_trials, row, arm, failure_scores) for arm in row["detail"]["arms"])
+    place = {t["unit"]: (t["world"], t["dataset"], t["unit"]) for t in all_trials if t["dataset"]}
+    units = sorted(place[u] for u in first.keys() & second.keys() if u in place)
+    return [(world, dataset, u, first[u] - second[u]) for world, dataset, u in units]
+
+
+def heterogeneity(all_trials: list[Row], row: Row, failure_scores: Row) -> Row:
+    """How much the effect differs between datasets: the standard deviation of their mean differences,
+    weighted by units. Its permutation test is in recompute.py."""
+    diffs = by_dataset(all_trials, row, failure_scores)
+    parts: dict[str, list[float]] = {}
+    worlds: dict[str, set[str]] = {}
+    for world, dataset, _, d in diffs:
+        parts.setdefault(dataset, []).append(d)
+        worlds.setdefault(world, set()).add(dataset)
+    out: Row = {"n": len(diffs), "estimate": None, "ci_low": None, "ci_high": None}
+    if len(parts) < 2:
+        return dict(out, p_value=None)
+    whole = mean([d for *_, d in diffs])
+    out["estimate"] = math.sqrt(sum(len(v) * (mean(v) - whole) ** 2 for v in parts.values()) / len(diffs))
+    if all(len(names) < 2 for names in worlds.values()):
+        out["p_value"] = None  # nothing can be shuffled within a world
+    return out
+
+
+def same_parts(all_trials: list[Row], row: Row, failure_scores: Row) -> bool:
+    """Do the effects listed for each dataset come out of the scores again?"""
+    parts: dict[str, list[float]] = {}
+    for _, dataset, _, d in by_dataset(all_trials, row, failure_scores):
+        parts.setdefault(dataset, []).append(d)
+    given = {d["dataset"]: d for d in row["detail"]["datasets"]}
+    if len(parts) < 2:
+        return not given
+    return given.keys() == parts.keys() and all(
+        given[k]["n"] == len(v) and same(given[k]["estimate"], mean(v)) for k, v in parts.items()
+    )
+
+
+def is_rate(row: Row) -> bool:
+    return row["kind"] == "descriptive" or (row["kind"] == "by_dataset" and "test" not in row["detail"])
+
+
 def recompute(all_trials: list[Row], row: Row, failure_scores: Row) -> Row:
     """The numbers of one result that whole numbers and square roots give. What is missing here
     (bootstrap intervals, sampled permutations, t tests) is in recompute.py."""
-    if row["kind"] == "descriptive":
+    if row["kind"] == "heterogeneity":
+        return heterogeneity(all_trials, row, failure_scores)
+    if is_rate(row):
         by_unit = unit_values(all_trials, row, row["detail"]["arms"][0], failure_scores)
         values = [by_unit[u] for u in sorted(by_unit)]
         out = {"n": len(values), "estimate": mean(values) if values else None, "p_value": None}
@@ -370,6 +457,160 @@ def recompute(all_trials: list[Row], row: Row, failure_scores: Row) -> Row:
         if p is not None:
             out["p_value"] = p
     return out
+
+
+# ---------------------------------------------------------------- correlations, from the trials
+def tidy(value: float) -> float:
+    """An average to twelve digits: added up in another order it is the same number, and ties with it."""
+    return float(f"{value:.12g}")
+
+
+def ranks(xs: list[float]) -> list[float]:
+    """Average ranks; ties share theirs."""
+    order, out, at = sorted(range(len(xs)), key=lambda i: xs[i]), [0.0] * len(xs), 0
+    while at < len(order):
+        end = at
+        while end + 1 < len(order) and xs[order[end + 1]] == xs[order[at]]:
+            end += 1
+        for i in order[at : end + 1]:
+            out[i] = (at + end) / 2 + 1
+        at = end + 1
+    return out
+
+
+def pearson(xs: list[float], ys: list[float]) -> float:
+    mx, my = math.fsum(xs) / len(xs), math.fsum(ys) / len(ys)
+    sxy = math.fsum((x - mx) * (y - my) for x, y in zip(xs, ys))  # noqa: B905 (Python 3.9)
+    sxx, syy = math.fsum((x - mx) ** 2 for x in xs), math.fsum((y - my) ** 2 for y in ys)
+    return min(1.0, max(-1.0, sxy / math.sqrt(sxx * syy)))
+
+
+class Measured:
+    """Every number there is about the finished trials (data/measures.csv has the same), and the points
+    of a correlation made from them."""
+
+    def __init__(self, all_trials: list[Row], manifest: Row):
+        outcomes, declared = manifest["outcomes"], manifest["params"].get("failure_scores") or {}
+        self.done = [t for t in all_trials if t["state"] == "done"]
+        other = sorted({s[0] for t in self.done for s in t["scores"]} - set(outcomes))
+        taken = {*outcomes, *other, *BUILT_IN, *FACTORS, *RESERVED}
+        self.values: list[dict[str, float | None]] = []
+        recorded = set()
+        for t in self.done:
+            row = {k: v for k, v in t["built_in"].items() if k not in outcomes and k not in other}
+            for name, o in outcomes.items():
+                here = o.get("world") in (None, t["world"])
+                row[name] = outcome_value(t, name, o["oracle"], declared) if here else None
+            for name in other:
+                row[name] = outcome_value(t, name, None, declared)
+            for name, value in t["recorded"].items():
+                if value is not None:
+                    name = "recorded:" + name if name in taken or "=" in name else name
+                    recorded.add(name)
+                    row[name] = value
+            self.values.append(row)
+        self.names = [*outcomes, *other]
+        self.names += [n for n in BUILT_IN if n not in self.names]
+        self.names += sorted(recorded)
+        self._rows: dict[str, list[int]] = {}
+        self._points: dict[tuple, dict[str, float]] = {}
+
+    def rows(self, query: Row) -> list[int]:
+        key = json.dumps(query, sort_keys=True)
+        if key not in self._rows:
+            wanted = {t["order_index"] for t in selected(self.done, query)}
+            self._rows[key] = [i for i, t in enumerate(self.done) if t["order_index"] in wanted]
+        return self._rows[key]
+
+    def level(self, i: int, factor: str) -> str:
+        t = self.done[i]
+        return t["dataset"] or t["world"] if factor == "dataset" else t[FACTORS[factor]]
+
+    def value(self, i: int, name: str) -> float | None:
+        """A trial's number, or 1 and 0 for whether it has a level ("dataset=gsm8k")."""
+        if name in self.names:
+            return self.values[i].get(name)
+        factor, _, level = name.partition("=")
+        own = self.level(i, factor)
+        return float(own == level) if own else None
+
+    def points(self, query: Row, name: str, points: str, of: str | None) -> dict[str, float]:
+        """One value per item, dataset, model or condition. An item's is the mean of its trials,
+        replicates first, then models, then conditions; the others are the mean of their items."""
+        key = (json.dumps(query, sort_keys=True), name, points, of)
+        if key in self._points:
+            return self._points[key]
+        spread = name == "disagreement" and name not in self.names
+        runs: dict[tuple[str, str], dict[str, dict[str, list[float]]]] = {}
+        for i in self.rows(query):
+            value = self.value(i, of if spread and of else name)
+            if value is not None:
+                t = self.done[i]
+                item = ("" if points == "item" else self.level(i, points), t["unit"])
+                runs.setdefault(item, {}).setdefault(t["arm"], {}).setdefault(t["model_key"], []).append(
+                    value
+                )
+        items: dict[tuple[str, str], float] = {}
+        for item, arms in runs.items():
+            flat = [v for models in arms.values() for reps in models.values() for v in reps]
+            if not spread:
+                items[item] = mean(
+                    [mean([mean(reps) for reps in models.values()]) for models in arms.values()]
+                )
+            elif len(flat) > 1:
+                items[item] = 1 - abs(2 * mean(flat) - 1)
+        if points == "item":
+            out = {unit: tidy(v) for (_, unit), v in items.items()}
+        else:
+            levels: dict[str, list[float]] = {}
+            for (level, _), v in items.items():
+                levels.setdefault(level, []).append(v)
+            out = {level: tidy(mean(vs)) for level, vs in levels.items()}
+        self._points[key] = out
+        return out
+
+    def pairs(self, row: Row) -> tuple[list[float], list[float]]:
+        """The two columns of a correlation with one value per point, in the order of the points."""
+        d = row["detail"]
+        x, y = (self.points(row["query"], d[k], d["points"], d["disagreement_of"]) for k in ("x", "y"))
+        both = sorted(x.keys() & y.keys())
+        return [x[k] for k in both], [y[k] for k in both]
+
+    def among(self, row: Row) -> list[list[tuple[float, float]]]:
+        """The two values of every trial, less their item's mean, item by item. An item with one trial
+        that has both says nothing here."""
+        d = row["detail"]
+        items: dict[str, list[tuple[float, float]]] = {}
+        for i in self.rows(row["query"]):
+            x, y = self.value(i, d["x"]), self.value(i, d["y"])
+            if x is not None and y is not None:
+                items.setdefault(self.done[i]["unit"], []).append((x, y))
+        return [
+            list(zip(*(centred([t[side] for t in items[u]]) for side in (0, 1))))  # noqa: B905
+            for u in sorted(items)
+            if len(items[u]) > 1
+        ]
+
+    def recompute(self, row: Row) -> Row:
+        """The coefficient and its number of points. Interval and p value are in recompute.py."""
+        d = row["detail"]
+        if d["refused"]:
+            return dict.fromkeys(("estimate", "ci_low", "ci_high", "p_value", "p_adjusted"))
+        if d["within"]:
+            items = self.among(row)
+            xs, ys = ([t[side] for item in items for t in item] for side in (0, 1))
+            return {"n": len(items), "estimate": pearson(xs, ys)}
+        xs, ys = self.pairs(row)
+        if d["method"] == "spearman":
+            return {"n": len(xs), "estimate": pearson(ranks(xs), ranks(ys))}
+        return {"n": len(xs), "estimate": pearson(xs, ys)}
+
+
+def centred(xs: list[float]) -> list[float]:
+    if min(xs) == max(xs):
+        return [0.0] * len(xs)
+    middle = mean(xs)
+    return [x - middle for x in xs]
 
 
 def adjusted(ps: list[float], name: str) -> list[float]:
@@ -596,22 +837,34 @@ def check_anchors(root: str, stage: Row, protocol: Row, report: Report) -> None:
 
 def check_results(root: str, all_trials: list[Row], stage: Row, report: Report) -> None:
     found = read_json(root, "results.json")["results"]
-    failure_scores = read_json(root, "protocol", "manifest.json")["params"].get("failure_scores") or {}
-    problems, exact, tests, left = [], 0, 0, 0
+    manifest = read_json(root, "protocol", "manifest.json")
+    failure_scores = manifest["params"].get("failure_scores") or {}
+    measured = Measured(all_trials, manifest)
+    hashes: dict[str, str] = {}  # thousands of correlations rest on a few sets of trials
+    problems, exact, tests, left, related = [], 0, 0, 0, 0
     for r in found:
         name = "result {} ({})".format(r["contrast"], r["model_key"])
         if r["data_class"] != stage["data_class"]:
             problems.append("{}: data class {}".format(name, r["data_class"]))
-        if set_hash(all_trials, r["query"]) != r["trial_set_hash"]:
+        key = json.dumps(r["query"], sort_keys=True)
+        if key not in hashes:
+            hashes[key] = set_hash(all_trials, r["query"])
+        if hashes[key] != r["trial_set_hash"]:
             problems.append(f"{name}: rests on other trials than the ones here")
-        again = recompute(all_trials, r, failure_scores)
+        if r["kind"] == "correlation":
+            again = measured.recompute(r)
+            related += not r["detail"]["refused"]
+        else:
+            again = recompute(all_trials, r, failure_scores)
+            if r["kind"] == "heterogeneity" and not same_parts(all_trials, r, failure_scores):
+                problems.append(f"{name}: the effects of the datasets are not what the scores give")
+            exact += 1
+            tests += again.get("p_value") is not None
         for field, value in again.items():
             if not same(value, r[field]):
                 problems.append(f"{name}: {field} is {r[field]}, recomputed {value}")
-        exact += 1
-        tests += again.get("p_value") is not None
         left += "ci_low" not in again or "p_value" not in again
-        for v in r["detail"]["void"]:
+        for v in r["detail"].get("void", ()):
             cell_trials = selected(
                 all_trials, dict(r["query"], arms=[v["condition"]], model_key=v["model_key"])
             )
@@ -621,6 +874,8 @@ def check_results(root: str, all_trials: list[Row], stage: Row, report: Report) 
     for r in found:
         if r["kind"] in ("primary", "secondary"):
             families.setdefault((r["kind"], r["model_key"]), []).append(r)
+        elif r["kind"] == "correlation":
+            families.setdefault((r["kind"], r["detail"]["family_id"]), []).append(r)
     for group in families.values():
         ps = [1.0 if r["p_value"] is None else r["p_value"] for r in group]
         if len(group) != group[0]["detail"]["family_size"]:
@@ -629,12 +884,14 @@ def check_results(root: str, all_trials: list[Row], stage: Row, report: Report) 
             if not same(None if r["p_value"] is None else p, r["p_adjusted"]):
                 problems.append("result {}: p_adjusted recomputes to {}".format(r["contrast"], p))
     check_outcomes(root, all_trials, failure_scores, problems)
+    check_measures(root, measured, problems)
     if not found:
         report.say(problems, "Results: none in this bundle")
         return
     report.say(
         problems,
-        f"Results: {exact} estimates and {tests} exact p values recomputed from the scores, all equal",
+        f"Results: {exact} estimates and {tests} exact p values recomputed from the scores, all equal"
+        + (f"; {related} correlations recomputed from the trials, all equal" if related else ""),
     )
     if left:
         report.notes.append(
@@ -652,6 +909,22 @@ def check_outcomes(root: str, all_trials: list[Row], failure_scores: Row, proble
             problems.append(
                 "outcomes: trial {}, {} is not what the scores give".format(r["order_index"], metric)
             )
+
+
+def check_measures(root: str, measured: Measured, problems: list[str]) -> None:
+    """data/measures.csv against the trials, attempts and scores it was made from."""
+    with open(os.path.join(root, "data", "measures.csv"), encoding="utf-8", newline="") as f:
+        given = list(csv.DictReader(f, strict=True))
+    if len(given) != len(measured.done):
+        problems.append("measures: not one row for every finished trial")
+        return
+    for t, values, r in zip(measured.done, measured.values, given):  # noqa: B905 (Python 3.9)
+        for name in measured.names:
+            value = float(r[name]) if r.get(name) else None
+            if int(r["order_index"]) != t["order_index"] or not same(values.get(name), value):
+                problems.append(
+                    "measures: trial {}, {} is not what was recorded".format(t["order_index"], name)
+                )
 
 
 def verify(root: str) -> tuple[Report, Row | None]:
