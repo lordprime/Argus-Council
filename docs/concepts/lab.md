@@ -210,30 +210,29 @@ repository. `deploy.sh --smoke` runs C1, C3 and C12 on an installation that has 
 
 Each benchmark is pinned to a revision and a SHA-256, compared before anything reads the file. The
 correct answers are stored in a column of their own that no prompt is built from. No benchmark comes
-with Argus: `argus-lab datasets pin <name>` fetches one from its source and keeps it in `lab/datasets`
-under `ARGUS_DATA_DIR` (the `argusdata` volume in Docker).
-
-| Dataset | Used by | Licence | Access | Checksum |
-| --- | --- | --- | --- | --- |
-| Generated test worlds | Team false discovery and the attack study | MIT (this repository) | Made new from the seed, so no model can have seen them | None: there is no file |
-| HumanEval+ v0.1.10 | Oversight authority | [Apache-2.0](https://github.com/evalplus/humanevalplus_release/blob/main/LICENSE) | Open | Pinned |
-| MBPP+ v0.2.0 | Oversight authority | [Apache-2.0](https://github.com/evalplus/mbppplus_release/blob/main/LICENSE) | Open | Pinned |
-| MuSiQue-Ans v1.0 | Oversight authority | [CC BY 4.0](https://github.com/StonyBrookNLP/musique#data) | Open | Yours to pin |
-| MMLU-Pro | Oversight authority | [MIT](https://huggingface.co/datasets/TIGER-Lab/MMLU-Pro) | Open | Yours to pin |
-| ReaLMistake | No study yet | [CC BY-SA 4.0](https://github.com/psunlpgroup/ReaLMistake/blob/main/LICENSE.md) | **Gated**: accept the terms at the source with your own account and supply the files | Yours to pin |
-
-*Yours to pin* means that no checksum is known here yet, and loading is refused until the protocol names
-one (`params.datasets.<name>.sha256`). `datasets pin` prints it and puts the file where the studies look for it:
+with Argus. One command downloads every open one a study can use and keeps them in `lab/datasets` under
+`ARGUS_DATA_DIR` (the `argusdata` volume in Docker):
 
 ```bash
+uv run argus-lab datasets fetch --study oversight-authority
 uv run argus-lab datasets list
-uv run argus-lab datasets pin mmlu_pro                       # downloads it and prints the SHA-256
-uv run argus-lab datasets pin musique_ans --file musique.zip # a copy you downloaded yourself
 ```
 
-The terms of ReaLMistake forbid posting its examples in plain text, so its items leave the Lab as an ID
-and a hash only. HumanEval/32 and Mbpp/255 are left out, and listed as such: no answer can pass their
-published tests.
+The oversight study can draw from more than twenty benchmarks: code, word problems, questions on a text and
+multiple choice. **[Lab datasets](lab-datasets.md)** lists each one with its size, its licence, how it is
+scored and what can be checked in it, and says which well known ones were left out and why. The two team
+false discovery studies make their data new from the seed, so no model can have seen it.
+
+For a few benchmarks no checksum is known here yet. Loading is refused until the protocol names one
+(`params.datasets.<name>.sha256`), and `datasets fetch` prints the line to put there. To use a copy that you
+downloaded yourself:
+
+```bash
+uv run argus-lab datasets pin musique_ans --file musique.zip
+```
+
+The terms of some benchmarks forbid passing their items on (ReaLMistake, GPQA, ARC). Those items leave the
+Lab as an ID and a hash only. Items that no answer can pass are left out and listed as such.
 
 Hidden tests of coding tasks run in the [sandbox](../security-overview.md), which has no network. The
 model never sees them.
