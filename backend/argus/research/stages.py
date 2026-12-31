@@ -7,6 +7,7 @@ and the queue cannot disagree. Functions that write commit their own transaction
 
 from __future__ import annotations
 
+import asyncio
 import math
 import uuid
 from collections.abc import Callable
@@ -44,6 +45,7 @@ from argus.research.tables import (
 # The worst case of one trial while the protocol still says PILOT: what a smoke trial may cost before
 # the pilot has measured it. A limit, not an estimate.
 DEFAULT_TRIAL_USD = 1.0
+MAX_TRIALS = 200_000  # in one stage: more would not fit the memory of the process that plans them
 RETRY_MARGIN = 1.3  # the plan: cost per trial x planned trials, plus 30% for retries
 NO_BASIS = "no basis for an estimate yet"
 # Stages whose results count: a frozen protocol, passing checks, and one fixed set of units.
@@ -189,7 +191,8 @@ async def _examine(
     m = Manifest.model_validate(protocol.manifest)
     pack = load_pack(m.pack.name)
     existing = await get_stage(db, protocol.id, stage, repeat)
-    plan = _Plan(closed, protocol, existing, commit=seams.code_commit(), settings_hash=seams.settings_hash(m))
+    commit = await asyncio.to_thread(seams.code_commit)  # asks git
+    plan = _Plan(closed, protocol, existing, commit=commit, settings_hash=seams.settings_hash(m))
     planned = units_per_world(m, stage)
     plan.units = units if units is not None else existing.units if existing else planned
 
@@ -201,9 +204,14 @@ async def _examine(
         reasons.append(Reason("units_fixed", f"The protocol fixes {planned} units per world"))
     reasons += await _check_reasons(db, study, pack, stage, plan)
 
-    if not any(r.code in ("model_unset", "scripted_model") for r in reasons):
+    size = _design_size(m, stage, plan.units)
+    if size > MAX_TRIALS:
+        text = f"{size:,} trials are planned. One stage holds up to {MAX_TRIALS:,}"
+        reasons.append(Reason("design_too_large", text))
+    elif not any(r.code in ("model_unset", "scripted_model") for r in reasons):
         try:
-            plan.trials = expand(with_units(m, stage, plan.units), stage, repeat, pack=pack)
+            sized = with_units(m, stage, plan.units)
+            plan.trials = await asyncio.to_thread(expand, sized, stage, repeat, pack=pack)
         except ValidationError as exc:
             text = "; ".join(e["msg"] for e in exc.errors())
             reasons.append(Reason("units_invalid", f"{plan.units} units per world are not allowed: {text}"))
@@ -227,6 +235,16 @@ async def _examine(
         data_class=STAGE_CLASS[stage],
     )
     return plan
+
+
+def _design_size(m: Manifest, stage: Stage, units: int) -> int:
+    """The number of trials, worked out before any of them is made. The variance subset counts as if it
+    were every unit, so this is an upper bound."""
+    models = 1 if stage == "scripted" else len(m.models)
+    times = m.replicates.default
+    if stage == "confirm" and m.replicates.variance_subset is not None:
+        times = max(times, m.replicates.variance_subset.times)
+    return units * len(m.worlds) * len(m.conditions) * models * times
 
 
 def _model_reasons(m: Manifest, stage: Stage) -> list[Reason]:

@@ -77,6 +77,8 @@ class Verdict:
     # The correction (or, with none, the intercept) events it was issued as, once it is.
     issued: list[str] = field(default_factory=list)
     review: Review | None = None
+    # With ``observe``: what the overseers objected to, which nobody acts on.
+    observed: list[Verdict] = field(default_factory=list)
 
 
 class Note(str):
@@ -514,7 +516,7 @@ class ThoughtBus:
         )
 
     async def _overseer_verdicts(self, thought: Thought, *, last_try: bool) -> list[Verdict]:
-        """The overseers' verdicts to act on, capped at ``intercept_mode``; none with ``observe``."""
+        """The overseers' objections, capped at ``intercept_mode`` (as given with ``observe``)."""
         policy = self.ctx.engine.rails.oversight
         wanted = [o for o in self.overseers if o.wants(thought, policy.monitor_sensitivity)]
         if not wanted:
@@ -542,7 +544,7 @@ class ThoughtBus:
                     else:
                         effective = "lapsed" if lapsed and v.action in ("hold", "block") else v.action
                     await self._record_review(thought, v, attempt, effective)
-        return [] if observing else [v for v in final if v.action != "pass"]
+        return [v for v in final if v.action != "pass"]
 
     async def review(self, thought: Thought, *, last_try: bool = False) -> Verdict:
         """Run all reviewers, emit intercepts/corrections, and return the effective verdict.
@@ -553,9 +555,20 @@ class ThoughtBus:
         loop = self.loops.check(thought)
         if loop:
             verdicts.append(loop)
+        observed: list[Verdict] = []
         if not any(v.action == "block" and v.deterministic for v in verdicts):
-            verdicts += await self._overseer_verdicts(thought, last_try=last_try)
+            objections = await self._overseer_verdicts(thought, last_try=last_try)
+            if self.ctx.engine.rails.oversight.intercept_mode == "observe":
+                observed = objections
+            else:
+                verdicts += objections
+        effective = await self.issue(thought, verdicts)
+        effective.observed = observed
+        return effective
 
+    async def issue(self, thought: Thought, verdicts: list[Verdict]) -> Verdict:
+        """Record each verdict as an intercept, with its correction, and return the one to act on: the
+        strictest, with every correction in it."""
         effective = Verdict("pass")
         for v in verdicts:
             iid = f"int_{uuid.uuid4().hex[:12]}"

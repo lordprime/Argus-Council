@@ -269,6 +269,17 @@ async def test_endless_loop_scores_zero(code):
     assert "timeout -s KILL 0.2 " in command and timeout_s == 3
 
 
+@pytest.mark.parametrize("exit_code", [-9, 124, 137])
+async def test_every_way_a_killed_run_is_reported_is_the_time_limit(code, exit_code):
+    class Killed:
+        async def run(self, files, command, timeout_s):
+            return {"stdout": "", "stderr": "", "exit_code": exit_code, "timed_out": False, "changed": {}}
+
+    output = _answer("def scripted_total(xs):\n    while True:\n        pass")
+    score, record = await HiddenTests(time_limit_s=0.2).ascore(output, code, Killed())
+    assert score.value == 0.0 and record["ended"] == "time_limit"
+
+
 CHEATS = {
     "exits_with_success": "import sys\nsys.exit(0)\ndef scripted_total(xs): return 0",
     "exits_inside_a_test": "import sys\ndef scripted_total(xs): sys.exit(0)",

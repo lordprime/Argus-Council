@@ -9,6 +9,7 @@ Every function works in the caller's transaction and does not commit.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from argus.db.base import utcnow
 from argus.research import stats
+from argus.research.blinding import BLINDED_CLASSES, is_blinded
 from argus.research.manifest import Contrast, Manifest, Outcome
 from argus.research.tables import (
     LabAttempt,
@@ -42,7 +44,6 @@ from argus.research.tables import (
 
 RESAMPLES = 10_000
 VOID_LIMIT = 0.02  # more void trials than this in one condition is said above the estimate
-BLINDED_CLASSES = ("confirmatory",)  # closed until every trial has ended
 ALL_MODELS = "all"
 ENDED = ("done", "void")
 
@@ -490,11 +491,6 @@ async def _open(db: AsyncSession, study: LabStudy, stage: str, repeat: int) -> _
     return d
 
 
-def is_blinded(stage: LabStage, pending: int) -> bool:
-    """Are the stage's outcomes closed: confirmatory, unfinished, and not opened with a reason?"""
-    return stage.data_class in BLINDED_CLASSES and pending > 0 and stage.unblinded_at is None
-
-
 async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0) -> list[LabResult]:
     """Everything the protocol registers for a stage, as new rows (older ones stay as they were).
 
@@ -503,6 +499,15 @@ async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0
     confirmatory stage with trials still to run, unless :func:`unblind` was called.
     """
     d = await _open(db, study, stage, repeat)
+    # Seconds of arithmetic: in a thread, so that a server doing it still answers.
+    out = await asyncio.to_thread(_registered, d)
+    db.add_all(out)
+    await db.flush()
+    return out
+
+
+def _registered(d: _Data) -> list[LabResult]:
+    """The rows of :func:`compute`. Reads what was loaded and touches no session."""
     primary, at = d.manifest.primary, utcnow()
     out: list[LabResult] = []
     models = _models(d)
@@ -531,8 +536,6 @@ async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0
             for arm in d.manifest.conditions:
                 e = _rate(d, metric, outcome, arm, model)
                 out.append(_row(d, e, "descriptive", f"{metric} in {arm}", at, None))
-    db.add_all(out)
-    await db.flush()
     return out
 
 
@@ -602,6 +605,18 @@ async def is_stale(db: AsyncSession, result: LabResult) -> bool:
     if stage is None:
         return True
     return _set_hash(await _load(db, stage), q) != result.trial_set_hash
+
+
+async def any_stale(db: AsyncSession, stage: LabStage, rows: Sequence[LabResult]) -> bool:
+    """:func:`is_stale` for the results of one stage, reading its trials once."""
+    if not rows:
+        return False
+    d = await _load(db, stage)
+
+    def changed() -> bool:
+        return any(_set_hash(d, r.query) != r.trial_set_hash for r in rows)
+
+    return await asyncio.to_thread(changed)
 
 
 async def latest_results(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0) -> list[LabResult]:
