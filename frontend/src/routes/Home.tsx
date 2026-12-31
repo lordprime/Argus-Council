@@ -418,6 +418,7 @@ function Composer() {
                   <TextField label="Budget (USD)" type="number" min="0" step="0.5" value={budget} onChange={(e) => setBudget(e.target.value)} />
                   <TextField label="Max steps" type="number" min="1" value={maxSteps} onChange={(e) => setMaxSteps(e.target.value)} />
                   <SelectField label="Overseer intercepts" value={interceptMode} onChange={(e) => setInterceptMode(e.target.value)}>
+                    <option value="observe">Observe (log only)</option>
                     <option value="annotate">Annotate (comment only)</option>
                     <option value="hold">Hold (agent waits for correction)</option>
                     <option value="block">Block (discard step)</option>

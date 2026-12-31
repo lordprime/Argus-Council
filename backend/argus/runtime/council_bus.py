@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 from argus.core.logging import get_logger
 from argus.runtime.context import RunCancelled
 from argus.runtime.events import Actor
+from argus.runtime.exposure import collecting, include
 from argus.runtime.guardrails import GuardrailBreach
 from argus.services import ledger
 
@@ -471,6 +472,9 @@ class CouncilBus:
         if task:
             await self._task_state(task, "working", recipient.actor, step_id)
         prompt = self._prompt(sender, text, form, expected, criteria)
+        with collecting(self.ctx) as sources:
+            include("messages", msg["messageId"])
+            context = self._own_work(recipient)
         # The question's digest is part of the task's name, so a resumed run replays an answer only
         # to the very same question (argus.runtime.resume keys tasks by phase, step, title, member).
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:10]
@@ -482,7 +486,8 @@ class CouncilBus:
                 prompt,
                 step_title=f"{_TITLES.get(form, 'Message')} from {sender.name} ({digest})",
                 phase=f"a2a_{form}",
-                context=self._own_work(recipient),
+                context=context,
+                sources=sources,
             )
             ok, answer = outcome.ok, conceal(recipient, outcome.text or "")
         except (RunCancelled, GuardrailBreach):
@@ -527,6 +532,7 @@ class CouncilBus:
                 await self.open_challenge(
                     recipient, sender.id, f"Review: {answer[:3_000]}", "clarification", step_id=step_id
                 )
+        include("messages", reply["messageId"])  # the asker reads it as its tool's result
         return ok, answer
 
     def _prompt(self, sender: MemberSpec, text: str, form: str, expected: str, criteria: str) -> str:
@@ -553,6 +559,7 @@ class CouncilBus:
 
     def _own_work(self, member: MemberSpec) -> str:
         done = [s for s in getattr(self.o, "steps", []) if s.assignee.id == member.id and s.output]
+        include("messages", *(getattr(s, "thought_event_id", None) for s in done))
         text = "\n\n".join(f"## Your step: {s.title}\n{s.output}" for s in done)
         return text[-OWN_WORK_CHARS:]
 
@@ -686,17 +693,26 @@ class CouncilBus:
                 lines.append(f"(+{len(self.ctx.notes) - len(lines)} older notes: notes_read shows them)")
                 break
             lines.append(line)
+            include("notes", n["id"])
             used += len(line)
         return "\n".join(reversed(lines))
 
     # ------------------------------------------------------------ live view
-    async def set_live(self, member: MemberSpec, task: str, tail: str) -> None:
-        """Record the tail of ``member``'s latest thought on ``task`` (from AgentRunner._think)."""
+    async def set_live(
+        self, member: MemberSpec, task: str, tail: str, *, event_id: str | None = None
+    ) -> None:
+        """Record the tail of ``member``'s latest thought (its ``thought.completed`` is ``event_id``)
+        on ``task`` (from AgentRunner._think)."""
         # Teammates read this tail, so a secret stance is concealed here too.
         text = " ".join(conceal(member, tail or "").split())
         if len(text) > LIVE_TAIL_CHARS:
             text = "…" + text[-LIVE_TAIL_CHARS:]
-        self.live[member.id] = {"task": task[:160], "tail": text, "ts": datetime.now(UTC).isoformat()}
+        self.live[member.id] = {
+            "task": task[:160],
+            "tail": text,
+            "ts": datetime.now(UTC).isoformat(),
+            "event_id": event_id,
+        }
         await self._emit_live(member, task[:160], text)
 
     async def clear_live(self, member: MemberSpec, task: str) -> None:
@@ -727,6 +743,7 @@ class CouncilBus:
             line = f"- {other.name} ({other.role}) on '{entry['task']}': {entry['tail'] or '(starting)'}"
             if used + len(line) > LIVE_CHARS:
                 break
+            include("messages", entry.get("event_id"))
             lines.append(line)
             used += len(line)
         return "\n".join(lines)
@@ -737,6 +754,7 @@ class CouncilBus:
             for g in self.guidance
             if any(r.get("kind") == "council" or r.get("member_id") == member.id for r in g["metadata"]["to"])
         ]
+        include("messages", *(g["messageId"] for g in mine))
         text = "\n".join(f"- [{g['messageId']}] {text_of(g)}" for g in mine)
         return text[-GUIDANCE_CHARS:]
 
@@ -1086,6 +1104,7 @@ class CouncilBus:
 
     @staticmethod
     def claim_line(claim: dict[str, Any]) -> str:
+        include("claims", claim["claim_id"])
         ev = "; ".join(_ev_text(e) for e in claim.get("evidence", [])[:3])
         line = f"- {claim['claim_id']} [{claim['status']}] by {claim['author']}: {claim['statement'][:300]}"
         if claim.get("revision"):
@@ -1094,6 +1113,7 @@ class CouncilBus:
 
     @staticmethod
     def challenge_line(ch: dict[str, Any]) -> str:
+        include("claims", ch["challenge_id"])
         about = f"on {ch['claim_id']}" if ch.get("claim_id") else "on their work"
         line = (
             f"- {ch['challenge_id']} [{ch['status']}] {ch['challenger']} to {ch['target']} {about}, "

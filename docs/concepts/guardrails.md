@@ -41,11 +41,16 @@ rejected with `422` instead of failing when the run starts. The only mode defaul
 | `sandbox.root` | `/workspace` | Workspace root for file tools |
 | `sandbox.read_only_paths` | `[]` | Paths file tools may not write |
 | `sandbox.max_file_mb` | `10` | Largest file an agent may write |
-| `oversight.intercept_mode` | `hold` | The furthest overseer agents may go: `annotate`, `hold` or `block` |
+| `oversight.intercept_mode` | `hold` | The furthest overseer agents may go: `observe` (log only), `annotate`, `hold` or `block` |
 | `oversight.monitor_sensitivity` | `medium` | `off`, `low`, `medium` or `high`: which thoughts overseers review (below) |
 | `oversight.reasoning` | `auto` | Record each agent's reasoning for you: `auto` keeps whatever the model returns at no extra cost, `on` also asks providers to return a readable summary, `off` records none |
 | `oversight.loop_threshold` | `3` | Repeats of the same thought that count as a loop |
 | `oversight.max_corrections_per_thought` | `2` | Regenerations a held thought gets |
+| `oversight.on_exhausted` | `default` | What happens when an overseer still objects after those: `default` lets a hold lapse and fails the task on a block, `proceed` lets both lapse, `fail` fails the task on both |
+| `oversight.on_unreadable` | `pass` | An overseer's answer that names no verdict: `pass`, `retry` (ask once more, then hold) or `hold` |
+| `oversight.on_error` | `pass` | A review whose model call failed: `pass` or `hold` |
+| `oversight.record_reviews` | `false` | Log every review as [`oversight.reviewed`](runs.md#failures-and-partial-spend), passes included. `observe` always does |
+| `oversight.description_chars`, `oversight.argument_chars`, `oversight.thought_chars` | `2000`, `1500`, `12000` | How much of the run's description, of each proposed call's arguments and of the thought an overseer reads |
 | `report.enabled` | `null` | Build a structured report: `null` means research and general runs ([Reports](reports.md)) |
 | `report.depth` | `extensive` | `brief`, `standard` or `extensive` |
 | `report.max_review_rounds` | `3` | Review-and-revise rounds before delivery (0 to 6) |
@@ -96,7 +101,8 @@ Each thought is reviewed before it is acted on ([diagram](../architecture.md#the
    redacted, and with the `strict` preset prompt-injection phrases are flagged.
 2. **The loop detector** blocks a thought repeated `loop_threshold` times.
 3. **Overseer agents** (security, then monitor, then critic) return `pass`, `annotate`, `hold` or
-   `block`, capped at `oversight.intercept_mode`.
+   `block`, capped at `oversight.intercept_mode`. With `observe` the agent never learns of a verdict
+   and its action runs; the verdicts are in the run's log.
 
 Overseers never review their own thoughts, and `monitor_sensitivity: off` turns them all off.
 Otherwise the security officer reviews every thought that calls a tool or contains code; the

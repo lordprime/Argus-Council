@@ -232,9 +232,15 @@ Problems that do not stop the run are still on its timeline:
 
 | Event | When |
 | --- | --- |
-| `oversight.failed` | An overseer could not review a thought (its provider failed). The thought goes on; the event names the overseer, the thought and the error category. |
+| `oversight.failed` | An overseer could not review a thought (its provider failed). The thought goes on (or is held, with `oversight.on_error: hold`); the event names the overseer, the thought and the error category. |
 | `export.failed` | An output format (for example PDF) could not be exported when the run finished. The deliverable is still in the workspace. |
 | `thought.partial_usage` | A model's answer stopped part-way (its stream broke, or the run was stopped). What it had already used is charged to the run's budget once, as an estimate (`estimated: true`). |
+
+With `oversight.record_reviews` on, or `oversight.intercept_mode` set to `observe`, every review is
+logged as `oversight.reviewed`: the overseer's verdict, what came of it (`effective`: the action
+applied, `retry` for an answer it was asked to repeat, `observe`, or `lapsed` when the action ran
+after all), whether the answer was readable (`parse`), its raw text, the characters cut from its
+input, the model and the latency.
 
 A step the run stops part-way (cancel, a halt, another step's failure) ends with `step.status`
 `cancelled`. A step that fails with an unexpected error ends with `step.status` `failed`, naming the
