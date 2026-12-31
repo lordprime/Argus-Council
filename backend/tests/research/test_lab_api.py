@@ -204,6 +204,10 @@ def _requests(study: Any, trial: Any) -> dict[tuple[str, str], dict[str, Any]]:
         ("POST", s + "/freeze"): {"json": {"confirm_key": scripted_pack.STUDY}},
         ("POST", s + "/deviations"): {"json": {"reason": "scripted", "change": {}}},
         ("POST", s + "/anchors"): {"json": {"stage": "freeze", "location": "scripted-tag"}},
+        ("GET", s + "/plan"): {},
+        ("GET", s + "/plan.yaml"): {},
+        ("PUT", s + "/plan"): {"json": {"text": f"study: {scripted_pack.STUDY}\n"}},
+        ("POST", s + "/plan/validate"): {"json": {"text": f"study: {scripted_pack.STUDY}\n"}},
         ("GET", s + "/stages/{stage}/gate"): {},
         ("POST", s + "/stages/{stage}/start"): {"json": {}, "headers": {"Idempotency-Key": "k"}},
         ("POST", s + "/stop"): {},
@@ -223,7 +227,7 @@ def _requests(study: Any, trial: Any) -> dict[tuple[str, str], dict[str, Any]]:
 
 # These name nothing: they answer for the caller, or alike for everybody.
 _OF_NOBODY = {("GET", "/status"), ("GET", "/packs"), ("GET", "/datasets"), ("POST", "/simulate")}
-_OF_NOBODY |= {("GET", "/studies"), ("POST", "/studies")}
+_OF_NOBODY |= {("GET", "/studies"), ("POST", "/studies"), ("GET", "/plan-examples")}
 
 
 def _routes() -> list[tuple[str, str]]:

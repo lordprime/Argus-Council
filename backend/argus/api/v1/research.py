@@ -80,14 +80,14 @@ def require_lab(request: Request) -> None:
         raise NotFound("Not found")
 
 
-# The two exempt POSTs change nothing: one opens the caller's own stream, the other is arithmetic.
+# The exempt POSTs change nothing: one opens the caller's own stream, the others are arithmetic.
 router = APIRouter(
     prefix="/research",
     tags=["research"],
     route_class=LabRoute,
     dependencies=[
         Depends(require_lab),
-        write_scope("lab:write", exempt=("/stream-ticket", "/simulate")),
+        write_scope("lab:write", exempt=("/stream-ticket", "/simulate", "/plan/validate")),
     ],
 )
 

@@ -99,6 +99,7 @@ class TeamFdr:
     name = "team_fdr"
     version = "1.0.0"
     title = "Team false discovery"
+    shapes = {"worlds": WorldParams, "conditions": Condition, "params": PackSettings}
 
     # -------------------------------------------------------- the protocol
     def prompts(self) -> dict[str, str]:

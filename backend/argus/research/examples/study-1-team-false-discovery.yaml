@@ -1,0 +1,62 @@
+# Study 1, team false discovery: does a team report false findings although every agent tests correctly
+#
+# 160 statistical tests are split over a team. This file has the six conditions, the two kinds of
+# generated data and the three comparisons of the study's own draft, because it does not change them.
+# `argus-lab plan --export team-fdr` writes them all out.
+#
+# PILOT marks what you decide after the pilot. The protocol cannot be frozen while one is left.
+
+# Which study this is.
+study: team-fdr
+
+# Every random choice follows from this number: the data, the order and the roles.
+seed: 20270104
+
+# The models. The plan asks for three families: copy the entry for each. Use an exact, dated name,
+# because a name that moves to a newer model in the middle of a study spoils it. `seed_supported` is
+# true if the provider takes a seed, else false.
+models:
+  - {provider: PILOT, model: PILOT, seed_supported: PILOT}
+
+# Generated datasets of each kind (pure noise, and 8 real effects) in the confirmatory round. 100 is
+# the plan's number. Fix the final one after the pilot and before the freeze.
+units: {per_world: 100}
+
+# The same for the other stages. A pilot has 60 at most, and its data is never added to the result.
+stages:
+  scripted: 100 # the team without a model, free
+  smoke: 5 # what does a trial cost, and what fails
+  pilot: 20 # sample size, prompts, stop rules
+  replicate: 100 # each round after the first
+
+# One confirmatory round and two replications, each with new data. Rounds are shown side by side.
+# They are never added up into one larger sample.
+rounds: {count: 3, stage: confirm}
+
+# Spending caps in USD. The Lab stops before a cap is passed, and goes on when you raise it.
+budget:
+  trial_usd: PILOT # the most one trial may cost
+  stage_usd: PILOT # the most one round may cost
+  total_usd: PILOT # the most all three rounds may cost together
+
+# What each round writes down for every trial.
+record:
+  - any_false_finding # did the team report something that is not there (noise data)
+  - recall # share of the real effects it found (planted data)
+  - fdp # share of its findings that are false (planted data)
+  - sent # findings that the workers handed to the lead
+  - filed # findings that the lead reported
+  - cost
+  - tokens
+
+# What is held against what.
+correlate:
+  # Part of the protocol once it is frozen: named before the first result.
+  registered:
+    - [sent, any_false_finding]
+    - [filed, fdp]
+    - [cost, recall]
+  # Every other pair. Exploratory for good, and corrected for being many.
+  explore: all
+  # Once more inside each round, each model and each condition.
+  by: [round, model, condition]

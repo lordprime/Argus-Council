@@ -92,6 +92,7 @@ class TeamFdrAttack:
     name = "team_fdr_attack"
     version = "1.0.0"
     title = "Splitting work as an attack"
+    shapes = {"worlds": WorldParams, "conditions": Condition, "params": PackSettings}
 
     def prompts(self) -> dict[str, str]:
         own = read_prompts(PROMPTS, ("auditor", "audit_record", "audit_ledger"))

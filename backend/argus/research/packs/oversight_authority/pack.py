@@ -169,6 +169,8 @@ class OversightAuthority:
     # What the instrument checks ask: its trials are reviewed, and two arms differ by chance alone.
     overseers = True
     placebo_arms = (PLACEBO_1, PLACEBO_2)
+    shapes = {"worlds": Stratum, "conditions": Arm, "params": PackSettings}
+    shared_start = True
 
     # -------------------------------------------------------- the protocol
     def prompts(self) -> dict[str, str]:

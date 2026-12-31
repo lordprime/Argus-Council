@@ -196,7 +196,13 @@ class Finding:
 
 
 class PackHooks(Protocol):
-    """Methods a pack may have beside :class:`StudyPack`. Each is looked up by name."""
+    """What a pack may have beside :class:`StudyPack`. Each is looked up by name."""
+
+    # The models of one entry of ``worlds`` and ``conditions`` and of the whole of ``params``, by section.
+    # A plan file is checked against them, so that a mistake gets its line.
+    shapes: Mapping[str, Any]
+    # The conditions of a unit go on from one run they share, and are one run where nothing happens in it.
+    shared_start: bool
 
     def applies(self, unit: Unit, arm: str) -> bool:
         """Whether the design has this condition for this unit (default: always)."""

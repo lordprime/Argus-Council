@@ -316,17 +316,10 @@ def power_mcnemar(
         rest = discordant - size * size
         shift = math.sqrt(pairs) * size - z * math.sqrt(discordant)
         return float(sp.norm.cdf(shift / math.sqrt(rest))) if rest > 0 else float(shift > 0)
-    total = int(pairs)
     favour = (discordant + size) / (2 * discordant)
-    power = 0.0
-    for m in range(1, total + 1):
-        weight = float(sp.binom.pmf(m, total, discordant))
-        if weight < 1e-15:
-            continue
-        # The fewest favourable pairs out of m that reject.
-        k = int(sp.binom.isf(tail, m, 0.5)) + 1
-        power += weight * float(sp.binom.sf(k - 1, m, favour))
-    return power
+    m = np.arange(1, int(pairs) + 1)  # how many pairs disagree
+    k = sp.binom.isf(tail, m, 0.5) + 1  # the fewest favourable ones among them that reject
+    return float((sp.binom.pmf(m, int(pairs), discordant) * sp.binom.sf(k - 1, m, favour)).sum())
 
 
 def power_paired_t(units: int, d: float, alpha: float = 0.05, sided: Sided = "two") -> float:

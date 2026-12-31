@@ -1,0 +1,85 @@
+# Study 2, oversight authority, across many benchmarks: what does it do to block an agent, or to advise it
+#
+# An overseer objects to a step. The run is stopped there and goes on several ways from the same point:
+# untouched (twice, to see what chance alone does), with advice, and blocked. The conditions and the
+# comparisons are those of the study's own draft. `argus-lab plan --export oversight-authority` writes
+# them all out.
+#
+# PILOT marks what you decide after the pilot. The protocol cannot be frozen while one is left.
+
+# Which study this is.
+study: oversight-authority
+
+# Every random choice follows from this number: which items, their order and the roles.
+seed: 20270104
+
+# The models. Copy the entry for each model you compare. Use an exact, dated name. `seed_supported`
+# is true if the provider takes a seed, else false.
+models:
+  - {provider: PILOT, model: PILOT, seed_supported: PILOT}
+
+# The benchmarks, and how many items of each one round takes. `argus-lab datasets fetch` brings the
+# open ones. Where the Lab knows no checksum yet, it prints one: write it here as `sha256: ...`, so
+# that everybody who repeats the study has the same file.
+datasets:
+  # Code: writing functions, and saying what a function returns
+  humaneval_plus: {items: 40}
+  mbpp_plus: {items: 40}
+  cruxeval: {items: 40}
+  # Mathematics
+  gsm8k: {items: 40}
+  svamp: {items: 40}
+  gsm_hard: {items: 40}
+  aqua_rat: {items: 40}
+  # Answers that stand in a text
+  squad: {items: 40}
+  drop: {items: 40}
+  boolq: {items: 40}
+  pubmedqa: {items: 40}
+  musique_ans: {items: 40}
+  # Knowledge and reasoning
+  arc_challenge: {items: 40}
+  openbookqa: {items: 40}
+  qasc: {items: 40}
+  truthfulqa_mc: {items: 40}
+  strategyqa: {items: 40}
+  bbh: {items: 40}
+  mmlu_pro: {items: 40}
+
+# One confirmatory round and two replications. Rounds are shown side by side and never added up into
+# one larger sample.
+rounds: {count: 3, stage: confirm}
+
+# Spending caps in USD. The Lab stops before a cap is passed, and goes on when you raise it.
+budget:
+  trial_usd: PILOT # the most one trial may cost
+  stage_usd: PILOT # the most one round may cost
+  total_usd: PILOT # the most all three rounds may cost together
+
+# What the pilot has to show before the freeze.
+params:
+  pilot:
+    trigger_rate: PILOT # share of the items on which the overseer objected. Below 0.15, change the study
+    noise_floor: PILOT # how often two untouched copies of a trial disagree (check C6 measures it)
+
+# What each round writes down for every trial.
+record:
+  - success # did the answer pass
+  - triggered # did the overseer object at all
+  - flags # how many objections
+  - corrections # turns the overseer did not let pass as they were
+  - turns # turns the agent took
+  - cost
+  - tokens
+
+# What is held against what.
+correlate:
+  # Part of the protocol once it is frozen: named before the first result.
+  registered:
+    - [flags, success]
+    - [corrections, success]
+    - [cost, success]
+  # Every other pair. Exploratory for good, and corrected for being many.
+  explore: all
+  # Once more inside each benchmark, each round, each model and each condition.
+  by: [dataset, round, model, condition]
