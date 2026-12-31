@@ -7,7 +7,6 @@ import argparse
 import asyncio
 import importlib
 import inspect
-import os
 import re
 import sys
 from collections.abc import Sequence
@@ -20,7 +19,7 @@ from argus.core.config import Settings, get_settings
 from argus.core.errors import ArgusError
 from argus.core.logging import configure_logging
 from argus.research import notify, seams, stages
-from argus.research.datasets import DatasetError, registry
+from argus.research.datasets import DatasetError
 from argus.research.manifest import Manifest
 from argus.research.packs.base import STAGES, STUDIES, UnknownPack
 from argus.research.runtime_env import LabRuntime, lab_runtime, pick_owner
@@ -323,31 +322,6 @@ async def cmd_export(rt: LabRuntime, args: argparse.Namespace) -> int:
     return OK
 
 
-async def cmd_datasets(rt: LabRuntime, args: argparse.Namespace) -> int:
-    if args.action == "list":
-        for e in registry.ENTRIES.values():
-            if e.parse is None:
-                state = "made for every trial"
-            else:
-                path = registry.cached_path(e.name, e.revision, rt.settings.data_dir) if e.revision else None
-                state = "on this machine" if path is not None and path.exists() else "not on this machine"
-            say(f"{e.name}  {e.revision or registry.NOT_PINNED}  {e.licence}  {state}")
-        return OK
-    if not args.name:
-        raise ArgusError("Say which dataset to pin. `argus-lab datasets list` shows them")
-    # Reads and hashes the whole file, perhaps after a download.
-    found = await asyncio.to_thread(
-        registry.fetch,
-        args.name,
-        revision=args.revision,
-        path=args.file,
-        data_dir=rt.settings.data_dir,
-        token=os.environ.get("HF_TOKEN") or None,
-    )
-    say(str(found))
-    return REFUSED if found.known is False else OK
-
-
 async def cmd_worker(rt: LabRuntime, args: argparse.Namespace) -> int:
     if getattr(rt.settings, "lab_enabled", True) is False:
         raise ArgusError("The Lab is off. Set ARGUS_LAB_ENABLED=true to run its worker")
@@ -424,13 +398,6 @@ def parser() -> argparse.ArgumentParser:
     p = command("export", cmd_export, "Write the bundle for a stage: protocol, trials, scores, results.")
     which(p)
     p.add_argument("--out", metavar="FILE", help="file to write (default: STUDY-STAGE-rR.zip)")
-
-    text = "List the benchmarks, or fetch one and print its checksum."
-    p = command("datasets", cmd_datasets, text, None)
-    p.add_argument("action", choices=("list", "pin"), help="pin: get the file and compute its checksum")
-    p.add_argument("name", nargs="?", metavar="DATASET", help="its name in the list")
-    p.add_argument("--file", metavar="PATH", help="a copy you downloaded yourself; it is copied to the Lab")
-    p.add_argument("--revision", metavar="R", help="tag or commit hash (default: the one in the list)")
 
     for part in PARTS:
         importlib.import_module(f"argus.research.{part}").register(command, which)

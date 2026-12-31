@@ -104,10 +104,10 @@ async def list_packs(_: CurrentPrincipal) -> PacksOut:
 
 
 @router.get("/datasets", response_model=DatasetsOut)
-async def list_datasets(_: CurrentPrincipal, db: DbDep) -> DatasetsOut:
+async def list_datasets(_: CurrentPrincipal, db: DbDep, settings: SettingsDep) -> DatasetsOut:
     from argus.research.datasets.registry import dataset_infos
 
-    return DatasetsOut(datasets=await dataset_infos(db))
+    return DatasetsOut(datasets=await dataset_infos(db, settings.data_dir))
 
 
 @router.post("/simulate", response_model=SimulationOut, response_model_exclude_unset=True)

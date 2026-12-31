@@ -218,12 +218,14 @@ def _requests(study: Any, trial: Any) -> dict[tuple[str, str], dict[str, Any]]:
         ("GET", s + "/stream"): {},
         ("GET", "/checks"): {"params": {"study_id": str(study)}},
         ("POST", "/checks/run"): {"json": {"study_id": str(study)}},
+        ("POST", s + "/datasets/fetch"): {},
     }
 
 
 # These name nothing: they answer for the caller, or alike for everybody.
 _OF_NOBODY = {("GET", "/status"), ("GET", "/packs"), ("GET", "/datasets"), ("POST", "/simulate")}
 _OF_NOBODY |= {("GET", "/studies"), ("POST", "/studies")}
+_OF_NOBODY |= {("GET", "/datasets/fetch"), ("POST", "/datasets/{name}/fetch")}
 
 
 def _routes() -> list[tuple[str, str]]:
@@ -234,7 +236,7 @@ def _routes() -> list[tuple[str, str]]:
 
 
 def _fill(path: str, study: Any, trial: Any) -> str:
-    return path.format(study_id=study, trial_id=trial, stage="scripted")
+    return path.format(study_id=study, trial_id=trial, stage="scripted", name="gsm8k")
 
 
 OWNED = sorted(set(_routes()) - _OF_NOBODY)
