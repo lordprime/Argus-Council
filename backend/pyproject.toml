@@ -1,6 +1,6 @@
 [project]
 name = "argus-council"
-version = "1.0.0"
+version = "1.1.0"
 description = "Autonomous multi-agent council platform: research, coding and chat with guarded, self-correcting agent councils."
 requires-python = ">=3.12"
 license = { text = "MIT" }

@@ -8,12 +8,26 @@ All notable changes to this project are documented here. The format follows
 (`overrides/main.html`), the tip on the docs home page (`docs/index.md`) and the `copyright` line in
 `mkdocs.yml`, and runs `scripts/gen-openapi.sh`.
 
-## [Unreleased]
+## [1.1.0] - 2027-01-01
 
-The Lab: registered experiments on councils, with results that can be traced to stored trials. It is
-optional and off by default. With its settings left alone Argus behaves as 1.0.0 does, which its first
-instrument check (C1) compares event by event. Migrations 0029 and 0030 apply on start; they only add
-columns and tables. No model result ships with it: a number exists only after somebody has run a stage.
+A research release. It adds the Lab: registered experiments on councils, with results that can be traced
+to stored trials. The Lab is optional and off by default. With its settings left alone Argus behaves as
+1.0.0 does, which the Lab's first instrument check (C1) compares event by event. Migrations 0029 and 0030
+apply on start; they only add columns and tables.
+
+**The Lab ships without results from real models.** The repository has the instrument, the protocols as
+drafts, and scripted teams with known behaviour. A number about a model exists only after you have run a
+stage with your own models and keys, and every number says which kind of data it came from.
+
+To switch it on, run `./scripts/deploy.sh --with lab`, or use `argus-lab` in `backend/` with nothing but a
+database. Start with `docs/concepts/lab.md`.
+
+Not in this release:
+
+- Results from language models, as said above, and frozen protocols: models and budgets are yours to name.
+- The plan's third study, on open and sealed critique. It waits for the results of the first two.
+- Checksums for MuSiQue-Ans, MMLU-Pro and ReaLMistake. Until your protocol names one, loading them is
+  refused, and Study 2 needs the first two of them for its stages with models.
 
 ### Added
 
@@ -970,6 +984,7 @@ brought up to date. Nothing changes in how Argus looks or behaves.
 - `notes_write` (and other list arguments) accept a comma-separated or JSON-encoded string, which
   models often send, instead of failing with "Input should be a valid list".
 
+[1.1.0]: https://github.com/lordprime/Argus-Council/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/lordprime/Argus-Council/compare/v0.1.6...v1.0.0
 [0.1.6]: https://github.com/lordprime/Argus-Council/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/lordprime/Argus-Council/compare/v0.1.4...v0.1.5
