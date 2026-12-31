@@ -217,7 +217,7 @@ async def _book(db: AsyncSession, d: results._Data) -> _Book:
 
 
 async def _open(db: AsyncSession, study: LabStudy, stage: str, repeat: int) -> _Book:
-    return await _book(db, await results._open(db, study, stage, repeat))
+    return await _book(db, await results._open(db, await results._stage_row(db, study, stage, repeat)))
 
 
 # ---------------------------------------------------------------- one value per point

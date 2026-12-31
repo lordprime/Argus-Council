@@ -27,7 +27,7 @@ from argus.research.tables import LabStage, LabStudy
 from argus.research.worker import Worker
 
 # Commands with files of their own. They use the helpers of this one.
-PARTS = ("cli_datasets", "cli_rounds", "cli_correlate", "cli_plan")
+PARTS = ("cli_datasets", "cli_plan", "cli_go", "cli_rounds", "cli_correlate")
 OK, REFUSED, USAGE, UNFINISHED, INTERRUPTED = 0, 1, 2, 3, 130
 
 

@@ -37,8 +37,8 @@ from argus.research import bundle_verify as verify
 from argus.research.assign import with_units
 from argus.research.blobs import sha256_text
 from argus.research.bundle_clean import WITHHELD, Cleaner, GatedText, dumps
-from argus.research.datasets import DatasetError
 from argus.research.bundle_text import csv_cell
+from argus.research.datasets import DatasetError
 from argus.research.datasets.registry import ENTRIES
 from argus.research.manifest import Manifest, canonical
 from argus.research.packs.base import UnknownPack, load_pack

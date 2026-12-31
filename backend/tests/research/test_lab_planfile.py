@@ -489,28 +489,10 @@ def test_the_examples_are_listed_with_a_title_and_a_study():
         assert e.text.startswith(f"# {e.title}\n") and e.study_key in STUDIES
 
 
-# The benchmarks that the examples may use before the registry has them. Once all are there, an example
-# that does not read is a mistake in the example.
-PLANNED = frozenset(
-    "gsm8k svamp gsm_hard aqua_rat squad drop boolq pubmedqa arc_challenge openbookqa qasc truthfulqa_mc "
-    "bbh strategyqa cruxeval".split()
-)
-
-
 @pytest.mark.parametrize("name", ["scripted-tour", "study-1-team-false-discovery", "study-2-many-datasets"])
 def test_every_example_is_a_plan_that_can_be_used(name):
-    from argus.research.datasets import registry
-
-    text = next(e.text for e in planfile.examples() if e.name == name)
-    missing = PLANNED - set(registry.ENTRIES)
-    needs = "\ndatasets:" in text
-    if not needs or (not missing and hasattr(STUDY_2, "with_datasets")):
-        m = parse(text).manifest
-        assert digest(parse(dump(m)).manifest) == digest(m)
-        return
-    # Until then every complaint is about a benchmark that is still to come.
-    for p in problems(text, None):
-        assert p["path"] == "datasets" or p["path"].removeprefix("datasets.") in PLANNED, p
+    m = parse(next(e.text for e in planfile.examples() if e.name == name)).manifest
+    assert digest(parse(dump(m)).manifest) == digest(m)
 
 
 def test_every_line_of_an_example_is_explained():

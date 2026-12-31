@@ -52,11 +52,8 @@ async def cmd_plan(rt: Any, args: argparse.Namespace) -> int:
         if args.json:
             say(json.dumps({"ok": False, "problems": exc.problems, "sha256": None, "report": None}, indent=2))
             return REFUSED
-        n = len(exc.problems)
-        say(f"{n} problem{'s' if n != 1 else ''} in {args.file}:")
-        for p in exc.problems:
-            where = ":".join(str(v) for v in (args.file, p["line"], p["column"]) if v is not None)
-            say(f"  {where}  {p['text']}")
+        for line in problem_lines(args.file, exc.problems):
+            say(line)
         return REFUSED
     async with rt.sessionmaker() as s:
         report = await plan_report.report(s, await find_study(s, m.study), m, args.stage)
@@ -73,6 +70,16 @@ async def cmd_plan(rt: Any, args: argparse.Namespace) -> int:
     elif not args.json:
         say(f"Nothing has run and nothing is stored. Store it: argus-lab plan {args.file} --save")
     return OK
+
+
+def problem_lines(file: str, problems: list[Any]) -> list[str]:
+    """What is wrong with a plan file, each with its line."""
+    n = len(problems)
+    out = [f"{n} problem{'s' if n != 1 else ''} in {file}:"]
+    for p in problems:
+        where = ":".join(str(v) for v in (file, p["line"], p["column"]) if v is not None)
+        out.append(f"  {where}  {p['text']}")
+    return out
 
 
 def _read(path: Path) -> str:
