@@ -7,21 +7,22 @@ user's runs, never to make a Lab change pass.
 import asyncio
 import json
 import os
-from pathlib import Path
+import random
+from types import SimpleNamespace
 
 import pytest
 
-from tests.research.golden_trace import first_difference, normalise
-from tests.research.scripted_council import (
-    MODES,
-    SCRIPTED_GUARDRAILS,
-    SCRIPTED_TOPIC,
-    scripted_responder,
-    seeded_advocate,
-)
+from argus.research import golden
+from argus.research.golden import MODES, first_difference, normalise
+from argus.research.golden.council import SCRIPTED_GUARDRAILS, SCRIPTED_TOPIC, scripted_responder
+from argus.runtime import debate
 from tests.test_runs import API, install, wait_status
 
-GOLDEN = Path(__file__).parent / "golden"
+
+def seeded_advocate(monkeypatch, seed=1):
+    """Make the advocate pick repeatable. The base commit had no seed setting, only system randomness."""
+    pick = SimpleNamespace(SystemRandom=lambda: random.Random(seed))  # noqa: S311
+    monkeypatch.setattr(debate, "secrets", pick)
 
 
 async def _trace(client, auth, app, mode):
@@ -55,13 +56,12 @@ async def test_golden_trace_matches(client, auth, app, monkeypatch, mode):
     seeded_advocate(monkeypatch)
     got = await _trace(client, auth, app, mode)
     assert {"intercept.raised", "correction.issued", "council.role_assigned"} <= {e["type"] for e in got}
-    path = GOLDEN / f"scripted_{mode}.json"
     if os.environ.get("ARGUS_GOLDEN_WRITE"):
         lines = ",\n".join(json.dumps(e, sort_keys=True, ensure_ascii=False) for e in got)
-        path.write_text(f'{{"data_class": "scripted", "mode": "{mode}", "events": [\n{lines}\n]}}\n')
-    stored = json.loads(path.read_text())
-    assert stored["data_class"] == "scripted"
-    difference = first_difference(got, stored["events"])
+        golden.path(mode).write_text(
+            f'{{"data_class": "scripted", "mode": "{mode}", "events": [\n{lines}\n]}}\n'
+        )
+    difference = first_difference(got, golden.stored(mode))
     if difference:
         pytest.fail(difference, pytrace=False)
 

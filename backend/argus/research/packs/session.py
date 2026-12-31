@@ -18,6 +18,7 @@ from typing import Any
 from argus.core.logging import get_logger
 from argus.db.models import Run
 from argus.providers.types import Usage
+from argus.research import cleanroom
 from argus.research.manifest import PILOT, Manifest
 from argus.research.packs.base import TrialEnv, TrialSpec
 from argus.runtime.agent import AgentOutcome, AgentRunner, MemberSpec
@@ -28,39 +29,6 @@ from argus.runtime.oversight import ThoughtBus
 from argus.tools.base import ToolRegistry
 
 log = get_logger(__name__)
-
-# Appendix B of the plan, used only while argus.research.cleanroom is not installed.
-_CLEAN_ROOM: dict[str, Any] = {
-    "graph": {"enabled": False, "inherit_board": False, "council_recall": 0},
-    "memory": {"episodic": False},
-    "debate": {"enabled": False, "devils_advocate": False, "light_model": "seat"},
-    "context": {"compressor": "seat"},
-    "report": {"enabled": False},
-    "spawn": {"enabled": False},
-    "extensions": {"enabled": False},
-    "max_subcouncil_depth": 0,
-    "auto_mode": False,
-    "approval_required": [],
-    "tools": {
-        "deny": [
-            *("web_fetch", "web_search", "news_search", "market_data", "browse", "remote_agent"),
-            *("subcouncil", "spawn_agents", "knowledge_search", "knowledge_read", "memory_search"),
-            *("memory_write", "graph_query", "graph_read", "graph_link", "use_skill", "skill_read"),
-            *("add_step", "shell"),
-        ]
-    },
-}
-
-
-def clean_room() -> dict[str, Any]:
-    """The Lab's profile for every trial, without the entries that are not guardrails."""
-    try:
-        from argus.research.cleanroom import CLEAN_ROOM  # type: ignore[import-not-found,unused-ignore]
-    except ModuleNotFoundError as exc:
-        if exc.name != "argus.research.cleanroom":
-            raise
-        CLEAN_ROOM = _CLEAN_ROOM
-    return {k: v for k, v in CLEAN_ROOM.items() if k in Guardrails.model_fields}
 
 
 def trial_cap(env: TrialEnv) -> float | None:
@@ -73,14 +41,7 @@ def trial_cap(env: TrialEnv) -> float | None:
 
 def trial_guardrails(spec: TrialSpec, env: TrialEnv, limits: dict[str, Any] | None = None) -> Guardrails:
     """The clean room, the protocol's declared differences from it, the pack's limits and the cap."""
-    declared = env.manifest.clean_room
-    cap = trial_cap(env)
-    # Money is the one spending limit. A token limit would hit the condition with the longest
-    # transcripts first and turn a difference in length into a difference in failures.
-    budget: dict[str, Any] = {"tokens": None} | ({"usd": cap} if cap is not None else {})
-    return Guardrails.resolve(
-        clean_room(), declared if isinstance(declared, dict) else None, limits, {"budget": budget}
-    )
+    return cleanroom.guardrails(env.manifest, limits, usd=trial_cap(env))
 
 
 def seat(spec: TrialSpec, m: Manifest, *, id: str, name: str, role: str, prompt: str) -> MemberSpec:

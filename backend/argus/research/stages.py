@@ -25,7 +25,7 @@ from argus.providers.cli.provider import CLI_PROVIDERS
 from argus.research import budget, seams
 from argus.research.assign import expand, units_per_world, with_units
 from argus.research.blobs import sha256_text
-from argus.research.manifest import PILOT, Manifest, canonical, digest
+from argus.research.manifest import PILOT, Manifest, canonical, digest, last_paid_stage, outdated
 from argus.research.packs.base import STAGE_CLASS, STAGES, STUDIES, DataClass, Stage, TrialSpec, load_pack
 from argus.research.queue import unfinished
 from argus.research.record import head_hash
@@ -356,13 +356,19 @@ async def _check_reasons(
         else:
             elsewhere.add(row.check_id)
     out = []
+    last_paid = await last_paid_stage(db, study.id)
     for check_id in needed:
         found = here.get(check_id)
         if found is not None and found.status in ("pass", "measured"):
+            if old := outdated(check_id, found.created_at, last_paid):
+                out.append(Reason("check_stale", old.removesuffix("."), check_id))
             continue
         if found is not None and found.status == "fail":
             out.append(Reason("check_failed", f"Check {check_id} failed: {found.summary}", check_id))
-        elif found is None and check_id in elsewhere:
+        elif found is not None:
+            text = f"Check {check_id} could not run: {found.summary}"
+            out.append(Reason("check_not_run", text, check_id))
+        elif check_id in elsewhere:
             text = f"Check {check_id} ran on other code or settings. Run it again"
             out.append(Reason("check_stale", text, check_id))
         else:
