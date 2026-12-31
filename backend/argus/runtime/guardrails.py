@@ -18,7 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from argus.providers.types import Usage
 
-InterceptMode = Literal["annotate", "hold", "block"]
+InterceptMode = Literal["observe", "annotate", "hold", "block"]
+OnExhausted = Literal["default", "proceed", "fail"]
+OnUnreadable = Literal["pass", "retry", "hold"]
+OnError = Literal["pass", "hold"]
 Action = Literal["warned", "blocked", "truncated", "halted"]
 
 
@@ -57,14 +60,50 @@ class SandboxPolicy(_Strict):
 
 
 class Oversight(_Strict):
+    # The furthest overseers may go. "observe" is no intervention at all: they review and every
+    # verdict is logged, but the agent sees nothing and its action runs.
     intercept_mode: InterceptMode = "hold"
     monitor_sensitivity: Literal["off", "low", "medium", "high"] = "medium"
     loop_threshold: int = Field(default=3, ge=2, le=20)
     max_corrections_per_thought: int = Field(default=2, ge=0, le=10)
+    # Once those corrections are used up and an overseer still objects. "default": a hold lapses and
+    # the action runs, a block fails the task. "proceed": both lapse. "fail": both fail the task.
+    # Blocks by the guardrails and the loop detector always fail it.
+    on_exhausted: OnExhausted = "default"
+    # A verdict with no readable action: let the thought go on, ask that overseer once more and then
+    # hold, or hold. "on_error" is the same choice for a review whose model call failed. These holds
+    # are capped by ``intercept_mode`` like any other.
+    on_unreadable: OnUnreadable = "pass"
+    on_error: OnError = "pass"
+    # Log every review as ``oversight.reviewed``, passes included ("observe" always does).
+    record_reviews: bool = False
+    # What an overseer reads of the run's description, of each proposed call's arguments and of the
+    # thought. A cut is named in ``oversight.reviewed``.
+    description_chars: int = Field(default=2_000, ge=1, le=1_000_000)
+    argument_chars: int = Field(default=1_500, ge=1, le=1_000_000)
+    thought_chars: int = Field(default=12_000, ge=1, le=1_000_000)
     # Each member's reasoning (chain of thought) on its thoughts, shown to the run owner only:
     # "auto" records what a model returns unasked (no extra cost), "on" also asks providers that
     # need a parameter to think and return a readable summary, "off" records none.
     reasoning: Literal["auto", "on", "off"] = "auto"
+
+    def tightened(self, other: Oversight) -> Oversight:
+        """This policy with the stricter of the two for everything an overseer may do or read."""
+        stricter: dict[str, Any] = {
+            key: max(getattr(self, key), getattr(other, key), key=order.index)
+            for key, order in _LENIENT_TO_STRICT.items()
+        }
+        for key in ("record_reviews", "description_chars", "argument_chars", "thought_chars"):
+            stricter[key] = max(getattr(self, key), getattr(other, key))
+        return self.model_copy(update=stricter)
+
+
+_LENIENT_TO_STRICT: dict[str, tuple[str, ...]] = {
+    "intercept_mode": ("observe", "annotate", "hold", "block"),
+    "on_exhausted": ("proceed", "default", "fail"),
+    "on_unreadable": ("pass", "retry", "hold"),
+    "on_error": ("pass", "hold"),
+}
 
 
 class ReportPolicy(_Strict):
@@ -223,6 +262,7 @@ class Guardrails(_Strict):
         data["skills"]["deny"] = sorted(set(self.skills.deny) | set(parent.skills.deny))
         data["approval_required"] = sorted(set(self.approval_required) | set(parent.approval_required))
         data["extensions"]["enabled"] = False  # a sub-council halts at its ceilings
+        data["oversight"] = self.oversight.tightened(parent.oversight).model_dump()
         data["auto_mode"] = parent.auto_mode  # whoever answers the parent's questions answers the child's
         return Guardrails.model_validate(data)
 

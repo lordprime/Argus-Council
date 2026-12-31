@@ -202,12 +202,12 @@ async def record_run(
     sessionmaker: async_sessionmaker, run_id: uuid.UUID, *, status: str | None = None
 ) -> int:
     """Extract and store a run's records, replacing those of the same metrics version. Returns how
-    many seat records were written (0 for an unknown run). ``status`` overrides the stored one (the
-    manager passes the status it is finishing the run with)."""
+    many seat records were written (0 for an unknown run or a lab run). ``status`` overrides the
+    stored one (the manager passes the status it is finishing the run with)."""
     async with sessionmaker() as session:
         run = await session.get(Run, run_id)
-        if run is None:
-            return 0
+        if run is None or run.kind != "user":
+            return 0  # a lab run is evidence for its study, never for model choice
         records, outcomes = await extract_run(session, run, status=status)
         for model in (AgentPerformance, PerformanceOutcome):
             await session.execute(

@@ -2,15 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import importlib
 import json
+import uuid
+from collections.abc import Callable, Iterable
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from argus.core.errors import Conflict, NotFound
+from argus.db.base import utcnow
+from argus.research import provenance
+from argus.research.blobs import sha256_text
+from argus.research.packs.base import load_pack
+from argus.research.tables import LabAnchor, LabCheck, LabDeviation, LabProtocol, LabStage
 
 # A value the pilot has to supply. The freeze is refused while one is left anywhere.
-PILOT = "PILOT"
 Pilot = Literal["PILOT"]
+PILOT: Pilot = "PILOT"
 
 
 class _Strict(BaseModel):
@@ -116,6 +129,16 @@ class Manifest(_Strict):
     prompts: dict[str, str] = Field(default_factory=dict)  # name -> "sha256:<hex>" or "sha256:PILOT"
     params: dict[str, Any] = Field(default_factory=dict)  # pack settings with no field of their own
 
+    @field_validator("worlds", "conditions", "clean_room", "params")
+    @classmethod
+    def _finite(cls, value: Any) -> Any:
+        """JSON has no NaN or infinity: they would be hashed as null, and run as something else."""
+        try:
+            json.dumps(value, allow_nan=False, default=str)
+        except ValueError as exc:
+            raise ValueError("numbers must be finite") from exc
+        return value
+
 
 def canonical(m: Manifest) -> bytes:
     """The one text a manifest has, whatever the order or spacing it was written with."""
@@ -143,3 +166,216 @@ def pilot_values(m: Manifest) -> list[str]:
 
     walk(m.model_dump(mode="json", by_alias=True), "")
     return found
+
+
+# ---------------------------------------------------------------- versions, freeze, deviations
+class Reason(BaseModel):
+    """Why something is refused: a stable code, a sentence for the reader, the check it is about."""
+
+    code: str
+    text: str
+    check_id: str | None = None
+
+
+class FreezeRefused(Conflict):
+    code = "freeze_refused"
+
+    def __init__(self, reasons: list[Reason]) -> None:
+        self.reasons = reasons
+        super().__init__(
+            "The protocol cannot be frozen: " + " ".join(r.text for r in reasons),
+            details={"reasons": [r.model_dump() for r in reasons]},
+        )
+
+
+RequiredChecks = Callable[[Any, str], Iterable[str]]
+_SATISFIED = ("pass", "measured")  # "measured": a check that reports a number rather than a verdict
+
+
+def stored_manifest(protocol: LabProtocol) -> Manifest:
+    """The manifest of a protocol row, read from the exact text its hash is of: a JSON column may
+    hand a number back in another form."""
+    if sha256_text(protocol.canonical) == protocol.sha256:
+        return Manifest.model_validate_json(protocol.canonical)
+    if protocol.frozen_at is not None:
+        raise Conflict("The frozen protocol does not match its hash: the database was changed by hand")
+    return Manifest.model_validate(protocol.manifest)
+
+
+def _write(protocol: LabProtocol, m: Manifest) -> None:
+    protocol.manifest = m.model_dump(mode="json", by_alias=True)
+    protocol.canonical = canonical(m).decode()
+    protocol.sha256 = digest(m)
+    protocol.prompt_hashes = dict(m.prompts)
+
+
+async def current_protocol(
+    db: AsyncSession, study_id: uuid.UUID, *, lock: bool = False
+) -> LabProtocol | None:
+    """The newest version, frozen or not."""
+    q = (
+        select(LabProtocol)
+        .where(LabProtocol.study_id == study_id)
+        .order_by(LabProtocol.version.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    return (await db.execute(q.with_for_update() if lock else q)).scalar_one_or_none()
+
+
+async def save_draft(db: AsyncSession, study_id: uuid.UUID, m: Manifest) -> LabProtocol:
+    """Store ``m`` as the study's draft. Caller commits.
+
+    A frozen version is never touched: the draft becomes the next one. Neither is a draft that a stage
+    already ran under, or its trials would point at a protocol other than the one they followed.
+    """
+    protocol = await current_protocol(db, study_id, lock=True)
+    if protocol is not None and protocol.sha256 == digest(m):
+        return protocol
+    used = (
+        protocol is not None
+        and (
+            await db.execute(select(LabStage.id).where(LabStage.protocol_id == protocol.id).limit(1))
+        ).first()
+    )
+    if protocol is None or protocol.frozen_at is not None or used:
+        protocol = LabProtocol(study_id=study_id, version=1 if protocol is None else protocol.version + 1)
+        db.add(protocol)
+    _write(protocol, m)
+    await db.flush()
+    return protocol
+
+
+def prompt_reasons(m: Manifest, pack: Any) -> list[Reason]:
+    """Prompt files that are not the ones the manifest names, for the freeze and for every start of a
+    confirmatory stage after it."""
+    files = {name: f"sha256:{sha256_text(text)}" for name, text in pack.prompts().items()}
+    out = []
+    for name in sorted(files.keys() | m.prompts.keys()):
+        named = m.prompts.get(name)
+        if named == f"sha256:{PILOT}":
+            continue  # reported with the other pilot values
+        if named is None:
+            text = f"Prompt {name!r} is used by the pack but has no hash in the protocol."
+        elif name not in files:
+            text = f"Prompt {name!r} is in the protocol, but the pack has no such file."
+        elif named != files[name]:
+            text = f"Prompt file {name!r} was edited: its hash is no longer the one in the protocol."
+        else:
+            continue
+        out.append(Reason(code="prompt_changed", text=text))
+    return out
+
+
+async def check_reasons(
+    db: AsyncSession, check_ids: Iterable[str], commit: str, settings: str
+) -> list[Reason]:
+    """The required checks whose newest result does not count for this commit and these settings."""
+    out = []
+    for check_id in check_ids:
+        rows = select(LabCheck).where(LabCheck.check_id == check_id).order_by(LabCheck.created_at.desc())
+        here = rows.where(LabCheck.commit == commit, LabCheck.settings_hash == settings)
+        last = (await db.execute(here.limit(1))).scalar_one_or_none()
+        if last is not None and last.status in _SATISFIED:
+            continue
+        if last is not None and last.status == "fail":
+            code, text = "check_failed", f"Check {check_id} failed. {last.summary}".strip()
+        elif last is None and (old := (await db.execute(rows.limit(1))).scalar_one_or_none()):
+            other = "another commit" if old.commit != commit else "other settings"
+            code, text = "check_stale", f"Check {check_id} last ran on {other}. Run it again."
+        else:
+            code, text = "check_missing", f"Check {check_id} has not run."
+        out.append(Reason(code=code, text=text, check_id=check_id))
+    return out
+
+
+def _tree_reasons(commit: str, changed: list[str]) -> list[Reason]:
+    if commit == provenance.UNKNOWN:
+        return [Reason(code="commit_unknown", text="The commit of the running code is not known.")]
+    if not commit.endswith(provenance.DIRTY):
+        return []
+    files = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+    text = "The code differs from its commit" + (f": {files}." if files else ".")
+    return [Reason(code="tree_dirty", text=text)]
+
+
+async def freeze_reasons(
+    db: AsyncSession, m: Manifest, *, pack: Any = None, required: RequiredChecks | None = None
+) -> list[Reason]:
+    """Everything that stands between this manifest and its freeze, not only the first thing."""
+    pack = pack if pack is not None else load_pack(m.pack.name)
+    if required is None:
+        required = importlib.import_module("argus.research.checks").required_checks
+    out = [Reason(code="pilot_value", text=f"{path} still says PILOT.") for path in pilot_values(m)]
+    if pack.version != m.pack.version:
+        text = f"The protocol names pack version {m.pack.version}; installed is {pack.version}."
+        out.append(Reason(code="pack_version", text=text))
+    out += prompt_reasons(m, pack)
+    # In a thread: both ask git.
+    commit = await asyncio.to_thread(provenance.code_commit)
+    out += _tree_reasons(commit, await asyncio.to_thread(provenance.dirty_files))
+    settings = provenance.settings_hash(m)
+    return out + await check_reasons(db, required(pack, "confirm"), commit, settings)
+
+
+async def freeze(
+    db: AsyncSession,
+    study_id: uuid.UUID,
+    anchor: str | None = None,
+    *,
+    pack: Any = None,
+    required: RequiredChecks | None = None,
+) -> LabProtocol:
+    """Fix the study's draft for good and record what it was fixed with. Caller commits.
+
+    ``anchor`` is where the hash is posted outside this database (a git tag, an OSF link), when that
+    is already known; ``required`` gives the checks a stage needs (default: argus.research.checks).
+    """
+    protocol = await current_protocol(db, study_id, lock=True)
+    if protocol is None:
+        raise NotFound("This study has no protocol")
+    if protocol.frozen_at is not None:
+        raise Conflict(f"Version {protocol.version} is already frozen. Save a new draft to continue")
+    m = stored_manifest(protocol)
+    if reasons := await freeze_reasons(db, m, pack=pack, required=required):
+        raise FreezeRefused(reasons)
+    _write(protocol, m)
+    protocol.commit = await asyncio.to_thread(provenance.code_commit)
+    protocol.image_digest = provenance.image_digest()
+    protocol.deps_hash = await asyncio.to_thread(provenance.deps_hash)
+    protocol.anchor = anchor
+    protocol.frozen_at = utcnow()
+    db.add(
+        LabAnchor(
+            study_id=study_id,
+            protocol_id=protocol.id,
+            stage="freeze",
+            head_hash=protocol.sha256,
+            location=anchor,
+        )
+    )
+    await db.flush()
+    return protocol
+
+
+async def deviate(
+    db: AsyncSession,
+    protocol_id: uuid.UUID,
+    reason: str,
+    change: dict[str, Any],
+    *,
+    kind: Literal["change", "unblind"] = "change",
+) -> LabDeviation:
+    """Record a dated departure from a frozen protocol, with its reason. The protocol itself stays as
+    it was frozen. Caller commits."""
+    protocol = await db.get(LabProtocol, protocol_id, populate_existing=True)
+    if protocol is None:
+        raise NotFound("Protocol not found")
+    if protocol.frozen_at is None:
+        raise Conflict("This protocol is still a draft: edit it instead")
+    if not reason.strip():
+        raise Conflict("A deviation needs a reason")
+    row = LabDeviation(protocol_id=protocol_id, kind=kind, reason=reason.strip(), change=change)
+    db.add(row)
+    await db.flush()
+    return row

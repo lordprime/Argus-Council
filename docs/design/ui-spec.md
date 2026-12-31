@@ -410,6 +410,7 @@ Maps to the `guardrails` dict. Proposed keys:
 - Currency and number inputs with units.
 - A tag input for allow and deny lists, with glob syntax help in a popover.
 - A segmented control for `intercept_mode`, with an inline explanation of each option:
+  - observe: verdicts are logged only, the agent never sees them
   - annotate: comments only, the agent continues
   - hold: the agent pauses until the correction lands
   - block: the step is discarded
@@ -530,6 +531,7 @@ Single-key shortcuts are active only when focus is not in a text field, and user
 | `thought.completed` | `{thought_id, text_sha256, tokens:{in, out}, cost_usd, latency_ms, finish:"stop"\|"length"\|"intercepted"\|"error"}` | Finalize card; full text is the concatenation of deltas (sha for integrity). |
 | `thought.partial_usage` | `{thought_id, member_id, provider, model, tokens:{in, out}, cost_usd, estimated:true, reason:"stream_failed"\|"cancelled", error_category}` | Spend of a stream that stopped before the provider reported usage, estimated (about four characters a token) and charged to the run once. |
 | `oversight.failed` | `{overseer_member_id, target:{thought_id, member_id}, error_category, detail, fatal:false}` | An overseer could not review a thought; the thought went on unreviewed by it. |
+| `oversight.reviewed` | `{overseer_member_id, target:{thought_id, member_id}, verdict:"pass"\|"annotate"\|"hold"\|"block"\|null, effective:"pass"\|"annotate"\|"hold"\|"block"\|"retry"\|"observe"\|"lapsed", parse:"ok"\|"unreadable", reason, severity, note, correction, raw, truncated:{field: characters}, attempt, provider, model, latency_ms}` | One overseer's answer, only with `oversight.record_reviews` or `intercept_mode: observe`. |
 | `intercept.raised` | `{intercept_id, target:{thought_id?, tool_call_id?, member_id}, by:"user"\|"overseer", reason:"drift"\|"loop"\|"scope"\|"guardrail"\|"factual"\|"safety"\|"user", severity:"low"\|"medium"\|"high", action:"annotate"\|"hold"\|"block", note?}` | Thread under target; hold state. |
 | `correction.issued` | `{correction_id, intercept_id?, target_member_id\|"council", text, scope:"thought"\|"member"\|"council", force?:bool}` | Correction in thread / standing order chip on rail. |
 | `correction.resolved` | `{correction_id, outcome:"applied"\|"rejected"\|"overridden"\|"superseded", agent_reply?}` | Outcome pill. |
