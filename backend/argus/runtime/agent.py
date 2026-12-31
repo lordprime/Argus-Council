@@ -154,6 +154,16 @@ def is_context_overflow(exc: ProviderError) -> bool:
     return (status in (None, 400, 413, 422)) and bool(_OVERFLOW.search(str(exc)))
 
 
+def served_identity(response: CompletionResponse) -> dict[str, Any]:
+    """Who answered a request, and what became of its sampling settings (for events)."""
+    return {
+        "served_model": response.served_model,
+        "fingerprint": response.fingerprint,
+        "seed_applied": response.seed_applied,
+        "unsupported": response.unsupported,
+    }
+
+
 @dataclass
 class MemberSpec:
     id: str
@@ -169,12 +179,21 @@ class MemberSpec:
     temperature: float | None = None
     # CLI agents: resume this existing vendor session (validated against the run owner's sessions).
     cli_session: str | None = None
+    # Sampling controls of the seat's config (see CompletionRequest); unset for every ordinary seat.
+    seed: int | None = None
+    top_p: float | None = None
+    provider_params: dict[str, Any] = field(default_factory=dict)
     # Runtime helpers (argus.tools.spawn): joined while the run works, gone when their task ends.
     ephemeral: bool = False
     parent_id: str | None = None
     # A secret stance assigned at the start of the run, e.g. "devils_advocate" (debate). Only the
     # run's owner may see it: never render it into a roster, agent card, board or another prompt.
     stance: str | None = None
+
+    @property
+    def sampling(self) -> dict[str, Any]:
+        """The sampling fields of every request made for this seat."""
+        return {"seed": self.seed, "top_p": self.top_p, "provider_params": self.provider_params}
 
     @property
     def debater(self) -> bool:
@@ -212,6 +231,9 @@ class MemberSpec:
             effort=cfg.get("effort"),
             temperature=m.get("temperature"),
             cli_session=str(cfg["cli_session"]) if cfg.get("cli_session") else None,
+            seed=cfg.get("seed"),
+            top_p=cfg.get("top_p"),
+            provider_params=dict(cfg.get("provider_params") or {}),
         )
 
 
@@ -537,6 +559,7 @@ class AgentRunner:
             temperature=self.member.temperature,
             effort=self.member.effort,  # type: ignore[arg-type]
             reasoning=reasoning,
+            **self.member.sampling,
             metadata={
                 "phase": phase,
                 "role": self.member.role,
@@ -687,6 +710,8 @@ class AgentRunner:
                     if response.billing != "api"
                     else {}
                 ),
+                # Seats with sampling controls: who answered, and whether the seed counted.
+                **(served_identity(response) if req.sampling else {}),
             },
             actor=actor,
             step_id=step_id,
@@ -1119,6 +1144,7 @@ class AgentRunner:
                 ),
             ],
             max_tokens=CONDENSE_MAX_TOKENS,
+            **seat.sampling,
             metadata={
                 "phase": "condense",
                 "role": self.member.role,
