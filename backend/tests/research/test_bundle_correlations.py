@@ -24,9 +24,11 @@ from tests.research import scripted_pack
 from tests.research.lab_env import open_lab, sqlite_url
 from tests.research.test_bundle import (
     RICH,
+    URL,
     edit_csv,
     export,
     finish,
+    postgres,
     read,
     reseal,
     rich,
@@ -198,11 +200,13 @@ def test_the_rows_by_dataset_recompute_and_a_change_is_found(folder):
     assert [d["dataset"] for d in spread["detail"]["datasets"]] == ["=sums", "logic"]
     assert spread["p_value"] is not None
     spread["estimate"] += 0.01
+    spread["detail"]["datasets"][0]["estimate"] += 0.01
     next(r for r in data["results"] if r["contrast"] == "H1@logic")["estimate"] = 0.5
     (folder / "results.json").write_text(json.dumps(data))
     reseal(folder)
     out = verify(folder)[1]
     assert "result H1@datasets" in out and "result H1@logic" in out
+    assert "the effects of the datasets are not what the scores give" in out
     spread["estimate"] -= 0.01
     spread["p_value"] = 0.0321
     (folder / "results.json").write_text(json.dumps(data))
@@ -297,6 +301,19 @@ async def test_a_family_that_rests_on_older_trials_goes_as_a_whole(tmp_path, mon
         assert one["detail"]["family_id"] not in families and len(families) == 1
         assert "rested on trials that have changed since" in (folder / "README.md").read_text()
         assert verify(folder)[0] == 0
+
+
+@pytest.mark.parametrize("url", ["sqlite", postgres])
+async def test_both_databases_give_correlations_that_hold(url, tmp_path, monkeypatch):
+    async with open_lab(sqlite_url(tmp_path) if url == "sqlite" else URL, monkeypatch) as lab:
+        rich(monkeypatch, act)
+        monkeypatch.setattr(scripted_pack.ScriptedPack, "units", units)
+        study = await lab.study(**RICH | {"correlate": PLAN})
+        await finish(lab, study, "scripted")
+        rows = await correlate(lab, study, Request("all", within=True))
+        _, folder = await export(lab, study, tmp_path / "out")
+        assert len(related(folder)) == len(rows)
+        assert verify(folder)[0] == 0 and run(folder, "recompute.py")[0] == 0
 
 
 def test_the_measures_of_a_withheld_detail_are_numbers_only():

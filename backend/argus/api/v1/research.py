@@ -296,6 +296,7 @@ async def list_trials(
     arm: Annotated[list[str] | None, Query(max_length=100)] = None,
     model: Annotated[str | None, Query(max_length=270)] = None,
     world: Annotated[str | None, Query(max_length=80)] = None,
+    dataset: Annotated[str | None, Query(max_length=80)] = None,
     state: TrialState | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: Annotated[
@@ -308,7 +309,7 @@ async def list_trials(
     after = int(cursor) if cursor else -1
     arms = [a for a in arm or () if a]
     return await views.trials_view(
-        db, row, arms=arms, model=model, world=world, state=state, limit=limit, after=after
+        db, row, arms=arms, model=model, world=world, dataset=dataset, state=state, limit=limit, after=after
     )
 
 

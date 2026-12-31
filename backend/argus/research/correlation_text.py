@@ -55,6 +55,12 @@ def family_text(detail: dict[str, Any], data_class: str) -> str:
             f" With {d['resamples']:,} permutations no p value is below {least:.1g}, so a single strong "
             "correlation among this many cannot stay below 0.05 after the correction."
         )
+    if d.get("note"):
+        text += f" {d['note']}"
+    if d.get("unblinded_early"):
+        text += " The stage was opened before it was complete, which is recorded as a deviation."
+    if pending := d.get("trials_pending"):
+        text += f" {pending:,} trial{'s' if pending != 1 else ''} had not ended when this was computed."
     if data_class == "scripted":
         text += " Scripted data: known behaviour, no language model was run."
     return f"{text} {NOT_CAUSE}"

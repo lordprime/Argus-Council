@@ -286,6 +286,26 @@ async def test_a_family_is_corrected_as_a_whole_refused_pairs_included(make):
     assert {r.n for r in rows if r.detail["split"] and r.estimate is not None} == {9}
 
 
+async def test_a_mistake_in_a_frozen_protocol_closes_only_its_own_pair(make):
+    plan = {"registered": [["nothing", "nobody"], {"x": "cost", "y": "success", "conditions": ["gated"]}, ["cost", "success"]]}  # fmt: skip
+    lab = await make(frozen=True, correlate=plan)
+    await fill(lab.s, lab.protocol, stage="confirm", data_class="confirmatory", units=9)
+    rows = await correlations.compute_planned(lab.s, lab.study, "confirm")
+    assert [r.detail["refused"] for r in rows[:4]] == [
+        *["There is no measure called nothing here."] * 2,
+        *["There is no condition called gated with trials of its own."] * 2,
+    ]
+    assert all(r.estimate is not None for r in rows[4:]) and len(rows) == 6
+
+
+async def test_an_early_look_is_said_beside_the_numbers(make):
+    lab = await make(frozen=True, correlate=PLAN)
+    await fill(lab.s, lab.protocol, stage="confirm", data_class="confirmatory", units=9, pending=2)
+    await results.unblind(lab.s, lab.study, "confirm", "scripted reason")
+    rows = await correlations.compute_planned(lab.s, lab.study, "confirm")
+    assert "opened before it was complete" in told(rows[0]) and "2 trials had not ended" in told(rows[0])
+
+
 async def test_all_pairs_are_one_exploratory_family_that_says_how_many_were_looked_at(make):
     lab = await make()
     await fill(lab.s, lab.protocol, units=12)
@@ -599,6 +619,17 @@ async def test_a_request_that_is_too_large_is_refused_before_it_is_computed(make
     with pytest.raises(CorrelationRefused, match="more than 20 correlations"):
         await ask(lab)
     assert (await lab.s.execute(select(LabResult))).first() is None
+
+
+async def test_a_plan_too_large_with_its_splits_goes_without_them_and_says_so(make, monkeypatch):
+    lab = await make(frozen=True, correlate=PLAN)
+    await fill(lab.s, lab.protocol, stage="confirm", data_class="confirmatory", units=9)
+    monkeypatch.setattr(correlations, "MAX_TESTS", 300)
+    rows = await correlations.compute_planned(lab.s, lab.study, "confirm")
+    looked = [r for r in rows if r.detail["family"] == "explore"]
+    assert looked and not any(r.detail["split"] for r in looked)
+    assert "The splits are left out: with them there are more than 300." in told(looked[0])
+    assert any(r.detail["split"] for r in rows if r.detail["registered"])
 
 
 # ------------------------------------------------------------ results by dataset

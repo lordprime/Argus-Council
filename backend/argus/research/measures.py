@@ -43,6 +43,7 @@ BUILT_IN = {
     "failed": "The trial failed",
 }
 _LABELS = {
+    "fdp": "False discovery proportion",
     "turns": "Turns the agents took",
     "calls": "Tools the agents called",
     "reviews": "Reviews the overseer made",

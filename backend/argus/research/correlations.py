@@ -87,6 +87,10 @@ class CorrelationRefused(ArgusError):
     code = "correlation_refused"
 
 
+class TooMany(CorrelationRefused):
+    """More pairs, methods and splits than one family may have."""
+
+
 @dataclass(frozen=True)
 class Request:
     """What to correlate. ``planned`` takes everything from the protocol, so it goes alone."""
@@ -117,7 +121,8 @@ class Selection:
     split: tuple[str, str] | None = None
 
     def key(self) -> str:
-        return json.dumps([list(self.conditions), self.points, self.within, self.split])
+        # Sorted: a database may hand the protocol's conditions back in an order of its own.
+        return json.dumps([sorted(self.conditions), self.points, self.within, self.split])
 
 
 @dataclass
@@ -339,15 +344,17 @@ def _varies(name: str, s: Selection) -> bool:
     return factor != s.split[0] and not (factor == "world" and s.split[0] == "dataset")
 
 
-def _named(book: _Book, pairs: Sequence[Pair], default: str, methods: Sequence[str], by: Sequence[str]):  # type: ignore[no-untyped-def]
+def _named(
+    book: _Book, pairs: Sequence[Pair], default: str, methods: Sequence[str], by: Sequence[str]
+) -> list[Test]:
     """The tests of pairs that somebody named, refused ones included: a pair that turned out to be
-    impossible was still asked for."""
+    impossible was still asked for, and a mistake in a frozen protocol must not close the rest of it."""
     out: list[Test] = []
     seen: set[Any] = set()
     for pair in pairs:
         conditions = tuple(pair.conditions) if pair.conditions is not None else book.usual_conditions()
-        if unknown := [c for c in conditions if c not in book.d.manifest.conditions]:
-            raise CorrelationRefused(f"There is no condition called {unknown[0]} with trials of its own")
+        unknown = [c for c in conditions if c not in book.d.manifest.conditions]
+        nothing = f"There is no condition called {unknown[0]} with trials of its own." if unknown else None
         base = Selection(conditions, "item" if pair.within else pair.points or default, pair.within)
         for s in _selections(book, base, by):
             for x, y in itertools.product(book.m.expand(pair.x), book.m.expand(pair.y)):
@@ -357,7 +364,7 @@ def _named(book: _Book, pairs: Sequence[Pair], default: str, methods: Sequence[s
                     # The same two measures the other way round are the same correlation.
                     if (key := (frozenset((x, y)), method, s)) not in seen:
                         seen.add(key)
-                        out.append(Test(x, y, method, s, _refusal(book.m, x, y, s)))
+                        out.append(Test(x, y, method, s, nothing or _refusal(book.m, x, y, s)))
     return out
 
 
@@ -402,7 +409,7 @@ def _everything(
                 some = ("pearson",) if s.within or binary else methods
                 out += [Test(x, y, method, s) for method in some]
             if len(out) > MAX_TESTS:
-                raise CorrelationRefused(
+                raise TooMany(
                     f"That is more than {MAX_TESTS:,} correlations at once. Leave out a split, or name the "
                     "pairs you want"
                 )
@@ -481,6 +488,7 @@ class Plan:
     request: str  # equal for the same request made again
     why: str = ""  # a planned pair that is not registered: why not
     everything: bool = False
+    note: str = ""  # what was left out of it
 
     @property
     def resamples(self) -> int:
@@ -492,7 +500,7 @@ def _contrast_id(f: Found) -> str:
     text = f"{f.test.x}~{f.test.y}|{'within' if s.within else method}|{s.points}"
     if s.split is not None:
         text += f"|{s.split[0]}={s.split[1]}"
-    used = hashlib.sha256(json.dumps(s.conditions).encode()).hexdigest()[:6]
+    used = hashlib.sha256(json.dumps(sorted(s.conditions)).encode()).hexdigest()[:6]
     return short_id(f"{text}|{used}")
 
 
@@ -541,6 +549,7 @@ def _store(
             "request": plan.request,
             "everything": plan.everything,
             "why_not_registered": plan.why or None,
+            "note": plan.note or None,
             "x": f.test.x,
             "y": f.test.y,
             "x_label": label(f.test.x),
@@ -654,8 +663,14 @@ def _families(
             out.append((Plan(kind, plan.correction, "registered", why), tests))
         if plan.explore == "all":
             base = Selection(book.usual_conditions(), plan.points)
-            tests = _everything(book, base, plan.method, plan.by, rounds)
-            out.append((Plan("explore", plan.explore_correction, "explore", everything=True), tests))
+            note = ""
+            try:
+                tests = _everything(book, base, plan.method, plan.by, rounds)
+            except TooMany:  # the registered pairs must not wait for it
+                note = f"The splits are left out: with them there are more than {MAX_TESTS:,}."
+                tests = _everything(book, base, plan.method, (), rounds)
+            looked = Plan("explore", plan.explore_correction, "explore", everything=True, note=note)
+            out.append((looked, tests))
         elif plan.explore:
             tests = _named(book, plan.explore, plan.points, plan.method, plan.by)
             out.append((Plan("explore", plan.explore_correction, "explore"), tests))
@@ -668,11 +683,11 @@ def _families(
             "looked at. Choose holm or benjamini_hochberg"
         )
     methods = request.method or ("pearson", "spearman")
+    _check_conditions(book, request.conditions or ())
     if request.points == "round" and rounds is None:
         raise CorrelationRefused(ONE_ROUND)
     if request.pairs == "all":
         conditions = request.conditions or book.usual_conditions()
-        _check_conditions(book, conditions)
         base = Selection(tuple(conditions), "item" if request.within else request.points, request.within)
         tests, everything = _everything(book, base, methods, request.by, rounds), True
     else:
@@ -689,7 +704,7 @@ def _families(
     if not tests:
         raise CorrelationRefused("No two measures here vary enough to be correlated")
     if len(tests) > MAX_TESTS:
-        raise CorrelationRefused(f"That is more than {MAX_TESTS:,} correlations at once. Leave out a split")
+        raise TooMany(f"That is more than {MAX_TESTS:,} correlations at once. Leave out a split")
     asked = json.dumps([str(request.pairs), request.by, request.points, request.within, request.conditions,
                         request.method, correction])  # fmt: skip
     name = hashlib.sha256(asked.encode()).hexdigest()[:16]

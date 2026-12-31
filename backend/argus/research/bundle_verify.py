@@ -414,6 +414,19 @@ def heterogeneity(all_trials: list[Row], row: Row, failure_scores: Row) -> Row:
     return out
 
 
+def same_parts(all_trials: list[Row], row: Row, failure_scores: Row) -> bool:
+    """Do the effects listed for each dataset come out of the scores again?"""
+    parts: dict[str, list[float]] = {}
+    for _, dataset, _, d in by_dataset(all_trials, row, failure_scores):
+        parts.setdefault(dataset, []).append(d)
+    given = {d["dataset"]: d for d in row["detail"]["datasets"]}
+    if len(parts) < 2:
+        return not given
+    return given.keys() == parts.keys() and all(
+        given[k]["n"] == len(v) and same(given[k]["estimate"], mean(v)) for k, v in parts.items()
+    )
+
+
 def is_rate(row: Row) -> bool:
     return row["kind"] == "descriptive" or (row["kind"] == "by_dataset" and "test" not in row["detail"])
 
@@ -843,6 +856,8 @@ def check_results(root: str, all_trials: list[Row], stage: Row, report: Report) 
             related += not r["detail"]["refused"]
         else:
             again = recompute(all_trials, r, failure_scores)
+            if r["kind"] == "heterogeneity" and not same_parts(all_trials, r, failure_scores):
+                problems.append(f"{name}: the effects of the datasets are not what the scores give")
             exact += 1
             tests += again.get("p_value") is not None
         for field, value in again.items():

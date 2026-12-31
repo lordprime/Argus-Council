@@ -588,6 +588,7 @@ async def trials_view(
     arms: Sequence[str] = (),
     model: str | None = None,
     world: str | None = None,
+    dataset: str | None = None,
     state: str | None = None,
     limit: int = 50,
     after: int = -1,
@@ -599,7 +600,13 @@ async def trials_view(
     wanted = [LabTrial.stage_id == row.id]
     if arms:
         wanted.append(LabTrial.arm.in_(arms))
-    for column, value in ((LabTrial.model_key, model), (LabTrial.world, world), (LabTrial.state, state)):
+    same = {
+        LabTrial.model_key: model,
+        LabTrial.world: world,
+        LabTrial.dataset: dataset,
+        LabTrial.state: state,
+    }
+    for column, value in same.items():
         if value:
             wanted.append(column == value)
     total = (await db.execute(select(func.count()).select_from(LabTrial).where(*wanted))).scalar_one()
@@ -715,6 +722,7 @@ def _result(study: LabStudy, r: LabResult) -> ResultRow:
         "arm": q.get("arms") or [],
         "model": r.model_key if r.model_key != "all" else None,
         "world": q.get("world"),
+        "dataset": q.get("dataset"),
     }
     url = urlencode({k: v for k, v in names.items() if v is not None}, doseq=True)
     # "rate:any_false_finding:B" is the rate of one condition; the pages draw it from 0 to 1.
