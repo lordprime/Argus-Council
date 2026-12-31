@@ -351,6 +351,8 @@ async def test_run_start_refreshes_the_switches(feat_app):
         knowledge_base_ids=[],
         council_snapshot={},
         council_id=None,
+        kind="user",
+        seed=None,
     )
     feat_app.state.runs._shared_knowledge = _no_shared  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="stop here"):
