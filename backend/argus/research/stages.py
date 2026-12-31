@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,6 +46,7 @@ from argus.research.tables import (
     LabDeviation,
     LabProtocol,
     LabScore,
+    LabSeries,
     LabStage,
     LabStudy,
     LabTrial,
@@ -59,6 +60,8 @@ RETRY_MARGIN = 1.3  # the plan: cost per trial x planned trials, plus 30% for re
 NO_BASIS = "no basis for an estimate yet"
 # Stages whose results count: a frozen protocol, passing checks, and one fixed set of units.
 REGISTERED: tuple[Stage, ...] = ("confirm", "replicate")
+SERIES_OPEN = ("running", "stopping")  # a series that still starts rounds, or waits for its last one
+RERUN = ("check_stale", "check_not_run")  # reasons that running the check again can take away
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,14 @@ class StageRefused(Conflict):
             "; ".join(r.text for r in reasons), details={"reasons": [asdict(r) for r in reasons]}
         )
         self.reasons = reasons
+
+
+class RoundTaken(RuntimeError):
+    """The stage a round was to start belongs to somebody else, or another worker started the round."""
+
+
+class SeriesClosed(RuntimeError):
+    """The series was stopped while its next round was being planned."""
 
 
 # ------------------------------------------------------------------ studies
@@ -188,6 +199,7 @@ async def _examine(
     repeat: int,
     max_usd: float | None,
     trial_usd: float | None,
+    series: LabSeries | None = None,
 ) -> _Plan:
     if stage not in STAGES:
         raise NotFound(f"No stage is called {stage!r}. Stages: {', '.join(STAGES)}")
@@ -200,6 +212,8 @@ async def _examine(
     m = Manifest.model_validate(protocol.manifest)
     pack = load_pack(m.pack.name)
     existing = await get_stage(db, protocol.id, stage, repeat)
+    if series is not None and existing is not None and existing.series_id != series.id:
+        raise RoundTaken(f"{stage} repeat {repeat} is no round of this series")
     commit = await asyncio.to_thread(seams.code_commit)  # asks git
     plan = _Plan(closed, protocol, existing, commit=commit, settings_hash=seams.settings_hash(m))
     planned = units_per_world(m, stage)
@@ -231,6 +245,8 @@ async def _examine(
     if stage != "scripted":
         cap, plan.trial_cap, why = _caps(m, stage, existing, max_usd, trial_usd)
         reasons += why
+    reasons += await _series_reasons(db, study, stage, existing, series, plan.units, cap)
+    if stage != "scripted":
         if study.cap_usd is not None and study.cap_usd - study.spent_usd < plan.trial_cap:
             reasons.append(
                 Reason("study_cap", f"The study's cap of ${study.cap_usd:.2f} has no room for another trial")
@@ -352,6 +368,52 @@ async def _registered_reasons(
     return out
 
 
+async def open_series(db: AsyncSession, study_id: uuid.UUID) -> LabSeries | None:
+    """The study's rounds that are not finished and not stopped. There is one at most."""
+    query = select(LabSeries).where(LabSeries.study_id == study_id, LabSeries.state.in_(SERIES_OPEN))
+    return (await db.execute(query.execution_options(populate_existing=True))).scalar_one_or_none()
+
+
+async def spent_elsewhere(db: AsyncSession, series_id: uuid.UUID, stage: LabStage | None) -> float:
+    """What the other rounds of a series cost, with what their running trials may still cost."""
+    query = select(func.sum(LabStage.spent_usd + LabStage.reserved_usd))
+    query = query.where(LabStage.series_id == series_id)
+    if stage is not None:
+        query = query.where(LabStage.id != stage.id)
+    return float((await db.execute(query)).scalar() or 0.0)
+
+
+async def _series_reasons(
+    db: AsyncSession,
+    study: LabStudy,
+    stage: Stage,
+    existing: LabStage | None,
+    series: LabSeries | None,
+    units: int,
+    cap: float | None,
+) -> list[Reason]:
+    """What a series of rounds forbids, whoever starts the stage: the button, the command or a resume."""
+    out = []
+    if existing is None:
+        busy = await open_series(db, study.id)
+        if busy is not None and (series is None or busy.id != series.id):
+            text = f"{busy.rounds} rounds of this study are running. Stop them or let them finish first"
+            out.append(Reason("rounds_running", text))
+    elif series is None and existing.series_id is not None:
+        series = await db.get(LabSeries, existing.series_id, populate_existing=True)
+    if series is None:
+        return out
+    if existing is not None and units > existing.units and stage not in REGISTERED:
+        text = f"Every round has {existing.units} units per world. Another number needs rounds of its own"
+        out.append(Reason("units_added", text))
+    if series.cap_usd is not None and cap is not None:
+        left = series.cap_usd - await spent_elsewhere(db, series.id, existing)
+        if cap > left + budget.EPSILON:
+            text = f"All rounds together may cost ${series.cap_usd:.2f}, which leaves ${max(0.0, left):.2f}"
+            out.append(Reason("series_cap", f"{text} for this one"))
+    return out
+
+
 def _hex(value: str) -> str:
     return str(value).removeprefix("sha256:")
 
@@ -403,6 +465,20 @@ async def _check_reasons(
         else:
             out.append(Reason("check_not_run", f"Check {check_id} has not run", check_id))
     return out
+
+
+async def checks_to_rerun(db: AsyncSession, study: LabStudy, stage: Stage) -> list[str]:
+    """Checks that ``stage`` needs and that have not run on what is here now. A failed one is not among
+    them: that is for a person to look into."""
+    protocol = await current_protocol(db, study.id)
+    if protocol is None:
+        return []
+    m = Manifest.model_validate(protocol.manifest)
+    commit = await asyncio.to_thread(seams.code_commit)
+    gate = Gate(False, [], 0, {}, None, STAGE_CLASS[stage])
+    plan = _Plan(gate, protocol, commit=commit, settings_hash=seams.settings_hash(m))
+    found = await _check_reasons(db, study, load_pack(m.pack.name), stage, plan)
+    return [r.check_id for r in found if r.check_id and r.code in RERUN]
 
 
 def _caps(
@@ -458,11 +534,16 @@ async def start_stage(
     idempotency_key: str | None = None,
     *,
     trial_usd: float | None = None,
+    series: LabSeries | None = None,
+    round_no: int | None = None,
 ) -> LabStage:
     """Start a stage, or take an interrupted one up again. Raises :class:`StageRefused`.
 
     Safe to call twice: a stage exists once per protocol and repeat, and the same
     ``idempotency_key`` returns the stage it started. ``LabStage.units`` counts units per world.
+
+    With ``series`` it starts that series' round ``round_no`` (argus.research.rounds). A series that is
+    not stored yet is stored with it, in the same transaction.
     """
     study_id = study.id
     if idempotency_key is not None:
@@ -474,7 +555,8 @@ async def start_stage(
             if (known.stage, known.repeat) != (stage, repeat):
                 raise Conflict("This Idempotency-Key was already used to start another stage")
             return known
-    plan = await _examine(db, study, stage, units, repeat, max_usd, trial_usd)
+    plan = await _examine(db, study, stage, units, repeat, max_usd, trial_usd, series)
+    series_id = series.id if series is not None else None
     row = plan.existing
     if row is not None and row.state == "complete" and plan.units == row.units:
         if stage in REGISTERED or row.settings_hash == plan.settings_hash:
@@ -484,6 +566,8 @@ async def start_stage(
     protocol_id = plan.protocol.id
     try:
         if row is None:
+            if series is not None:
+                await _hold_series(db, series)
             row = LabStage(
                 study_id=study_id,
                 protocol_id=protocol_id,
@@ -491,6 +575,8 @@ async def start_stage(
                 repeat=repeat,
                 data_class=plan.gate.data_class,
                 idempotency_key=idempotency_key,
+                series_id=series_id,
+                round_no=round_no,
             )
             db.add(row)
         row.state = "running"
@@ -508,9 +594,28 @@ async def start_stage(
     except IntegrityError:  # two starts at once: the other one won
         await db.rollback()
         row = await get_stage(db, protocol_id, stage, repeat)
+        if series_id is not None and (row is None or row.series_id != series_id):
+            raise RoundTaken(f"another start took round {round_no} or its place") from None
         if row is None:
             raise
     return row
+
+
+async def _hold_series(db: AsyncSession, series: LabSeries) -> None:
+    """Keep the series as it is until this transaction ends, so that no round starts after a stop."""
+    if inspect(series).transient:
+        db.add(series)
+        await db.flush()  # the stage's row points at it
+        return
+    res = await db.execute(
+        update(LabSeries)
+        .where(LabSeries.id == series.id, LabSeries.state == "running")
+        .values(updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    if not res.rowcount:  # type: ignore[attr-defined]
+        await db.rollback()
+        raise SeriesClosed("the series was stopped")
 
 
 async def _add_trials(db: AsyncSession, row: LabStage, trials: list[TrialSpec]) -> int:
@@ -551,7 +656,8 @@ async def stop_stage(
 ) -> LabStage | None:
     """Stop leasing trials of the study's running stage; the ones under way finish.
 
-    Returns the stopped stage, or None when none was running. Starting it again goes on from there.
+    Returns the stopped stage, or None when none was running. Starting it again goes on from there. The
+    rounds it belongs to stop with it.
     """
     query = select(LabStage).where(LabStage.study_id == study.id, LabStage.state == "running")
     if stage is not None:
@@ -561,8 +667,21 @@ async def stop_stage(
     rows = (await db.execute(query.order_by(LabStage.created_at))).scalars().all()
     for row in rows:
         row.state = "stopped"
+        await _stop_series(db, row, "was stopped by hand")
     await db.commit()
     return rows[-1] if rows else None
+
+
+async def _stop_series(db: AsyncSession, row: LabStage, why: str) -> None:
+    """A series does not go past a round that stopped. ``why`` ends the sentence that starts with it."""
+    if row.series_id is None:
+        return
+    await db.execute(
+        update(LabSeries)
+        .where(LabSeries.id == row.series_id, LabSeries.state.in_(SERIES_OPEN))
+        .values(state="stopped", note=f"Round {row.round_no} {why}"[:2000])
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def running_ids(db: AsyncSession) -> list[uuid.UUID]:
@@ -570,16 +689,19 @@ async def running_ids(db: AsyncSession) -> list[uuid.UUID]:
     return list((await db.execute(query)).scalars())
 
 
-async def halt(db: AsyncSession, stage_id: uuid.UUID) -> bool:
-    """Stop one running stage. True for the caller that stopped it."""
+async def halt(db: AsyncSession, stage_id: uuid.UUID, why: str = "was stopped") -> bool:
+    """Stop one running stage, and the rounds it belongs to. True for the caller that stopped it."""
     res = await db.execute(
         update(LabStage)
         .where(LabStage.id == stage_id, LabStage.state == "running")
         .values(state="stopped")
         .execution_options(synchronize_session=False)
     )
+    stopped = bool(res.rowcount)  # type: ignore[attr-defined]
+    if stopped:
+        await _stop_series(db, await db.get_one(LabStage, stage_id), why)
     await db.commit()
-    return bool(res.rowcount)  # type: ignore[attr-defined]
+    return stopped
 
 
 async def close_stage(

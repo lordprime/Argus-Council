@@ -20,19 +20,20 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from argus.core.logging import get_logger
 from argus.db.base import utcnow
 from argus.providers.types import Usage
-from argus.research import queue, seams, stages
+from argus.research import queue, rounds, seams, stages
 from argus.research.assign import expand, with_units
 from argus.research.faults import classify
 from argus.research.manifest import Manifest
 from argus.research.packs.base import Raw, Score, StudyPack, TrialEnv, TrialSpec, UnknownPack, load_pack
 from argus.research.queue import End, LeaseLost, Output
+from argus.research.record import utc
 from argus.research.runtime_env import METER, Meter, MeteredRouter
-from argus.research.tables import LabProtocol, LabStage, LabStudy, LabTrial, LabWorker
+from argus.research.tables import LabProtocol, LabSeries, LabStage, LabStudy, LabTrial, LabWorker
 
 log = get_logger(__name__)
 
@@ -42,6 +43,9 @@ Hook = Callable[[uuid.UUID, str, dict[str, Any]], Any]
 BATCH = 200  # scripted trials per transaction
 VOIDS_IN_A_ROW = 3  # then the stage stops: a broken worker must not use up the design
 BEAT_EVERY_S = 10.0
+# How long the worker that finished a round has to start the next one before another worker does it. Both
+# may try: the database lets one through. This only spares the machine a second run of the checks.
+TAKE_OVER_S = 60.0
 
 
 class DesignChanged(RuntimeError):
@@ -109,6 +113,8 @@ class Worker:
         self._running: set[asyncio.Task[Any]] = set()
         self._stages: dict[uuid.UUID, _Stage] = {}
         self._voids: Counter[uuid.UUID] = Counter()
+        self._series: dict[uuid.UUID, asyncio.Task[Any]] = {}  # going on with a series of rounds
+        self._series_wait: dict[uuid.UUID, datetime] = {}  # after an error: not before this time
         self._started_at = now()
 
     # -------------------------------------------------------------- control
@@ -171,9 +177,14 @@ class Worker:
     async def run_forever(self) -> None:
         """The service: take trials from every running stage until told to stop."""
         await self._clear_up()
-        async with self._alive(), asyncio.TaskGroup() as group:
-            for _ in range(self.slots):
-                group.create_task(self._slot(None))
+        try:
+            async with self._alive(), asyncio.TaskGroup() as group:
+                for _ in range(self.slots):
+                    group.create_task(self._slot(None))
+        finally:
+            for task in self._series.values():
+                task.cancel()
+            await asyncio.gather(*self._series.values(), return_exceptions=True)
 
     async def _clear_up(self) -> None:
         """Before the service starts: forget workers that died, and fail the runs they left open.
@@ -187,6 +198,7 @@ class Worker:
             await s.commit()
         if others is None and getattr(self.env.runs, "executor", None) == seams.EXECUTOR:
             await self.env.runs.recover()
+        await self._look_after_series()  # rounds that ended while no worker was there to go on
 
     async def _slot(self, stage_id: uuid.UUID | None) -> None:
         while not self.stopping:
@@ -221,7 +233,9 @@ class Worker:
             await self._work(trials)
         finally:
             self.busy -= 1
-        await self._after(trials[0].stage_id)
+        ended = await self._after(trials[0].stage_id)
+        if stage_id is None and ended is not None:
+            self._go_on(ended)
         return True
 
     async def _work(self, trials: list[LabTrial]) -> None:
@@ -480,27 +494,80 @@ class Worker:
         for sid in ids:
             await self._after(sid)
             async with self.env.sessionmaker() as s:
-                broke = await stages.cap_reached(s, sid) and await stages.halt(s, sid)
+                broke = await stages.cap_reached(s, sid) and await stages.halt(
+                    s, sid, "reached its spending cap. Raise it to go on"
+                )
             if broke:
                 self.notes.append("The spending cap is reached. Raise it to go on")
                 await self._tell(sid, "lab.budget.reached")
+                await self._tell_rounds(sid)
+        if stage_id is None:
+            await self._look_after_series()
 
-    async def _after(self, stage_id: uuid.UUID) -> None:
+    async def _after(self, stage_id: uuid.UUID) -> uuid.UUID | None:
+        """Close the stage if it is done. The series it is a round of, when this call closed it."""
         async with self.env.sessionmaker() as s:
             head = await stages.close_stage(s, stage_id, now=self.now)
+            series_id = (await s.get_one(LabStage, stage_id)).series_id if head is not None else None
         if head is not None:
             await self._tell(stage_id, "lab.stage.finished", head_hash=head)
             self._stages.pop(stage_id, None)
         if self.on_progress is not None:
             await _maybe(self.on_progress())
+        return series_id
 
     async def _halt(self, stage_id: uuid.UUID, why: str) -> None:
         async with self.env.sessionmaker() as s:
-            await stages.halt(s, stage_id)
+            stopped = await stages.halt(s, stage_id, f"was stopped. {why}")
+        if stopped:
+            await self._tell_rounds(stage_id)
         self._stages.pop(stage_id, None)
         self._voids[stage_id] = 0
         self.notes.append(why)
         log.error("lab.stage_halted", stage=str(stage_id), reason=why)
+
+    # -------------------------------------------------------------- rounds
+    async def _look_after_series(self) -> None:
+        """Series whose last round has ended and that nobody goes on with: this worker's own at once, and
+        another worker's when it had its time."""
+        async with self.env.sessionmaker() as s:
+            found = await rounds.waiting(s)
+            if not found:
+                return
+            fresh = LabWorker.seen_at > self.now() - timedelta(seconds=TAKE_OVER_S)
+            others = select(func.count()).where(LabWorker.worker_id != self.worker_id, fresh)
+            alone = not (await s.execute(others)).scalar()
+        for series_id, ended_at in found:
+            at = utc(ended_at)
+            if alone or at is None or at <= self.now() - timedelta(seconds=TAKE_OVER_S):
+                self._go_on(series_id)
+
+    def _go_on(self, series_id: uuid.UUID) -> None:
+        """Checks and the next round, beside the trials: other stages must not wait for them."""
+        if series_id in self._series or self.stopping:
+            return
+        if (wait := self._series_wait.get(series_id)) is not None and self.now() < wait:
+            return
+
+        async def work() -> None:
+            try:
+                await rounds.go_on(self.env, series_id, now=self.now, hook=self.hook, apart=True)
+                self._series_wait.pop(series_id, None)
+            except Exception:  # a database that restarts, say: try again, but not at once
+                log.exception("lab.rounds.go_on_failed", series=str(series_id))
+                self._series_wait[series_id] = self.now() + timedelta(seconds=TAKE_OVER_S)
+            finally:
+                self._series.pop(series_id, None)
+
+        self._series[series_id] = asyncio.create_task(work())
+
+    async def _tell_rounds(self, stage_id: uuid.UUID) -> None:
+        """A round this worker stopped has stopped its series."""
+        async with self.env.sessionmaker() as s:
+            row = await s.get_one(LabStage, stage_id)
+            if row.series_id is not None:
+                series = await s.get_one(LabSeries, row.series_id)
+                await rounds.tell(s, self.hook, await s.get_one(LabStudy, row.study_id), series)
 
     async def _state(self, stage_id: uuid.UUID) -> str:
         async with self.env.sessionmaker() as s:

@@ -169,6 +169,8 @@ class OversightAuthority:
     # What the instrument checks ask: its trials are reviewed, and two arms differ by chance alone.
     overseers = True
     placebo_arms = (PLACEBO_1, PLACEBO_2)
+    # The place of an item depends on the protocol's seed and the stage, not on the repeat (items.py).
+    same_items_across_repeats = True
 
     # -------------------------------------------------------- the protocol
     def prompts(self) -> dict[str, str]:

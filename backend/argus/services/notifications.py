@@ -24,6 +24,7 @@ KINDS = (
     "lab.stage.finished",
     "lab.check.failed",
     "lab.budget.reached",
+    "lab.rounds.finished",
 )
 
 _TITLES = {
@@ -34,9 +35,13 @@ _TITLES = {
     "lab.stage.finished": "Lab stage finished",
     "lab.check.failed": "Lab check failed",
     "lab.budget.reached": "Lab spending cap reached",
+    "lab.rounds.finished": "Lab rounds ended",
 }
 # What a row keeps of its event, for the link it opens.
-_KEPT = ("approval_id", "status", "mode", "study_id", "stage", "repeat", "data_class", "check_id")
+_KEPT = (
+    *("approval_id", "status", "mode", "study_id", "stage", "repeat", "data_class", "check_id"),
+    "series_id",
+)
 
 
 def _clip(text: str, n: int) -> str:
@@ -53,6 +58,8 @@ def render(kind: str, topic: str, data: dict[str, Any]) -> tuple[str, str]:
         body = f"Finished in {usage.get('steps', 0)} steps." if usage else "The council finished."
     elif kind == "lab.check.failed":
         body = f"{data.get('check_id')} {data.get('check') or ''}: {data.get('summary') or 'no detail'}"
+    elif kind == "lab.rounds.finished":
+        body = _rounds_line(data)
     elif kind.startswith("lab."):
         body = _stage_line(data)
     else:
@@ -68,6 +75,16 @@ def _stage_line(data: dict[str, Any]) -> str:
     parts.append(f"{n.get('failed', 0)} failed, {n.get('void', 0)} void")
     if data.get("cap_usd") is not None:
         parts.append(f"${data.get('cost_usd') or 0:.2f} of ${data['cap_usd']:.2f} spent")
+    return ". ".join(parts) + "."
+
+
+def _rounds_line(data: dict[str, Any]) -> str:
+    parts = [f"{data.get('stage')} stage, {data.get('data_class')} data"]
+    parts.append(f"{data.get('rounds_done', 0)} of {data.get('rounds', 0)} rounds done")
+    if data.get("cap_usd") is not None:
+        parts.append(f"${data.get('cost_usd') or 0:.2f} of ${data['cap_usd']:.2f} spent")
+    if data.get("note"):
+        parts.append(str(data["note"]).rstrip("."))
     return ". ".join(parts) + "."
 
 

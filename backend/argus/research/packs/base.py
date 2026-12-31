@@ -196,7 +196,11 @@ class Finding:
 
 
 class PackHooks(Protocol):
-    """Methods a pack may have beside :class:`StudyPack`. Each is looked up by name."""
+    """What a pack may have beside :class:`StudyPack`. Each is looked up by name."""
+
+    # Repeats of one stage with a model use the same items, so that two rounds can agree on an item or not
+    # (default: False, every repeat makes data of its own). Ask :func:`same_items`.
+    same_items_across_repeats: bool
 
     def applies(self, unit: Unit, arm: str) -> bool:
         """Whether the design has this condition for this unit (default: always)."""
@@ -209,6 +213,12 @@ class PackHooks(Protocol):
 
     def estimates(self, m: Manifest, rows: Sequence[RunRow], seed: Callable[[str], int]) -> list[Finding]:
         """Descriptive estimates for one model's rows. ``seed`` gives each its random numbers."""
+
+
+def same_items(pack: Any, stage: Stage) -> bool:
+    """Whether the unit of one name is the same item in every repeat of ``stage``. Never for a scripted
+    stage: its teams are drawn anew each time, so there is no item to agree on."""
+    return stage != "scripted" and bool(getattr(pack, "same_items_across_repeats", False))
 
 
 class UnknownPack(KeyError):
