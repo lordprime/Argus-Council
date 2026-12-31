@@ -42,6 +42,16 @@ describe("GuardrailsEditor auto mode", () => {
   });
 });
 
+describe("GuardrailsEditor oversight", () => {
+  it("offers observe, which only logs what overseers say", async () => {
+    const onChange = vi.fn();
+    render(<GuardrailsEditor value={{}} onChange={onChange} />);
+    expect(screen.getByText(/the agent never sees them/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("radio", { name: "Observe" }));
+    expect(onChange).toHaveBeenLastCalledWith({ oversight: { intercept_mode: "observe" } });
+  });
+});
+
 describe("run store auto mode", () => {
   it("tracks run.auto_mode and marks auto-approved requests as never waiting for the user", () => {
     seq = 0;

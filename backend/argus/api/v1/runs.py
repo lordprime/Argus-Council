@@ -123,7 +123,7 @@ async def list_runs(
     q = (
         select(Run)
         .options(load_only(*(getattr(Run, f) for f in columns)))
-        .where(Run.owner_id == principal.id, Run.parent_run_id.is_(None))
+        .where(Run.owner_id == principal.id, Run.parent_run_id.is_(None), Run.kind == "user")
     )
     if view == "trash":
         q = q.where(Run.trashed_at.is_not(None))
@@ -173,6 +173,11 @@ async def delete_run(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbDep):
     await db.delete(run)
 
 
+def _not_lab(run: Run, what: str) -> None:
+    if run.kind != "user":
+        raise Conflict(f"A Lab run is part of its study's record; it cannot be {what}")
+
+
 async def _top_level(db, owner_id: uuid.UUID, run_id: uuid.UUID) -> Run:
     run = await _own_run(db, owner_id, run_id)
     if run.parent_run_id is not None:
@@ -202,6 +207,7 @@ async def unarchive_run(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbDe
 async def trash_run(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbDep):
     """Move a finished run to the trash; it is purged after ``retention_trash_days``."""
     run = await _top_level(db, principal.id, run_id)
+    _not_lab(run, "moved to the trash")
     if run.status not in TERMINAL_STATUSES:
         raise ArgusError("Cancel the run before moving it to the trash")
     run.trashed_at = run.trashed_at or datetime.now(UTC)
@@ -223,7 +229,10 @@ async def empty_trash(principal: CurrentPrincipal, db: DbDep) -> dict:
     principal.require_scope("runs:write")
     rows = await db.execute(
         select(Run).where(
-            Run.owner_id == principal.id, Run.parent_run_id.is_(None), Run.trashed_at.is_not(None)
+            Run.owner_id == principal.id,
+            Run.parent_run_id.is_(None),
+            Run.trashed_at.is_not(None),
+            Run.kind == "user",
         )
     )
     runs = list(rows.scalars())
@@ -249,6 +258,7 @@ async def link_knowledge(
 ) -> dict:
     """Link knowledge bases to a run, before or while it runs; live agents use them from their next turn."""
     run = await _own_run(db, principal.id, run_id)
+    _not_lab(run, "given other knowledge")
     await owned_kb_ids(db, principal.id, data.knowledge_base_ids)
     current = [str(i) for i in run.knowledge_base_ids or []]
     added = [str(i) for i in dict.fromkeys(data.knowledge_base_ids) if str(i) not in current]
@@ -275,6 +285,7 @@ async def unlink_knowledge(
     run_id: uuid.UUID, kb_id: uuid.UUID, principal: CurrentPrincipal, db: DbDep, request: Request
 ) -> dict:
     run = await _own_run(db, principal.id, run_id)
+    _not_lab(run, "given other knowledge")
     current = [str(i) for i in run.knowledge_base_ids or []]
     if str(kb_id) not in current:
         raise NotFound("That knowledge base is not linked to this run")

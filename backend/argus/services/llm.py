@@ -37,7 +37,13 @@ from argus.providers.health import HealthResult, failure, is_model_missing
 from argus.providers.mock import MockProvider
 from argus.providers.pricing import register_pricing
 from argus.providers.profiles import register_profile
-from argus.providers.types import CompletionRequest, CompletionResponse, StreamEvent, Usage
+from argus.providers.types import (
+    SAMPLING_FIELDS,
+    CompletionRequest,
+    CompletionResponse,
+    StreamEvent,
+    Usage,
+)
 
 log = get_logger(__name__)
 
@@ -306,7 +312,8 @@ class LLMRouter:
         return bool(flag) if flag is not None else req.temperature == 0
 
     def _cache_key(self, owner_id: uuid.UUID | None, provider: str, req: CompletionRequest) -> str:
-        body = req.model_dump(exclude={"metadata"})
+        # Sampling fields count when set; unset, answers stored before they existed are still found.
+        body = {**req.model_dump(exclude={"metadata", *SAMPLING_FIELDS}), **req.sampling}
         return self.cache.key("llm", self.cache.fingerprint([str(owner_id), provider, body]))
 
     async def complete(

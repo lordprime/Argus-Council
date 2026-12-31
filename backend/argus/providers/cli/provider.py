@@ -150,6 +150,11 @@ class CLIProvider(Provider):
         for key in [k for k in self._seats if k[0] == run_id]:
             self._seats.pop(key)
 
+    @staticmethod
+    def unsupported(request: CompletionRequest) -> list[str]:
+        """The sampling settings of a request: vendor CLIs have no flag for any of them."""
+        return [*(["temperature"] if request.temperature is not None else []), *request.sampling]
+
     # ------------------------------------------------------------------ provider API
     async def complete(self, request: CompletionRequest) -> CompletionResponse:
         response: CompletionResponse | None = None
@@ -284,6 +289,9 @@ class CLIProvider(Provider):
             billing=billing,
             estimated_cost_usd=round(turn_cost, 8),
             session_id=result.session_id or session_id,
+            served_model=result.model or "",
+            seed_applied=None if request.seed is None else False,
+            unsupported=self.unsupported(request),
         )
         if seat is not None and key is not None:
             new_id = result.session_id or session_id

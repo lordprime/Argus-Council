@@ -34,6 +34,11 @@ const COPY: Record<FeatureKey, { description: string; offEffect: string; contain
     offEffect: "Turning it off takes effect from the next CLI turn, including in runs already going.",
     container: "runner",
   },
+  lab: {
+    description: "Runs registered experiments on agent councils, repeatedly and within a budget, and reports only results that trace back to stored trials.",
+    offEffect: "Turning it off hides the Lab and stops new trials. Everything recorded is kept.",
+    container: "lab-worker",
+  },
 };
 
 function FeatureSwitch({ f }: { f: FeatureOut }) {
