@@ -22,7 +22,7 @@ export function ManifestValue({ value }: { value: unknown }): ReactNode {
   if (Array.isArray(value)) return value.length ? value.map((v, i) => <span key={i}>{i > 0 && ", "}<ManifestValue value={v} /></span>) : <Val none="empty">{NONE}</Val>;
   const entries = Object.entries(value as object);
   if (!entries.length) return <Val none="none">{NONE}</Val>;
-  return <span className="flex flex-wrap gap-x-3">{entries.map(([k, v]) => <span key={k}><span className="text-fg-subtle">{k.replace(/_/g, " ")}</span> <ManifestValue value={v} /></span>)}</span>;
+  return <span className="flex flex-wrap gap-x-3">{entries.map(([k, v]) => <span key={k} className="min-w-0"><span className="text-fg-subtle">{k.replace(/_/g, " ")}</span> <ManifestValue value={v} /></span>)}</span>;
 }
 
 type Row = Record<string, unknown> & { $id: string };

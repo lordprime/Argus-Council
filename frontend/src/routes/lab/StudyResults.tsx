@@ -91,7 +91,7 @@ function Contrast({ group, study, res }: { group: Group; study: Study; res: Resu
   }));
   return (
     <LabChartCard title={group.label} dataClass={res.data_class} rowClass={rows.map((r) => r.data_class)}
-      summary={`Difference${arms.length === 2 ? `, ${arms[0]} minus ${arms[1]},` : " between the two conditions"} with its ${head}. The dashed line marks no difference. ${note}`.trim()}
+      summary={`${arms.length === 3 ? "Share of units, less the share in which the two placebos differ from each other," : `Difference${arms.length === 2 ? `, ${arms[0]} minus ${arms[1]},` : " between the two conditions"}`} with its ${head}. The dashed line marks no difference. ${note}`.trim()}
       source={`Argus Lab, ${study.key}, ${stageTitle(res).toLowerCase()} stage, trial set ${shortHash(rows[0]?.trial_set_hash)}`}
       table={{
         columns: ["Model", ...arms, "Difference", head, "p", "Corrected p", "Units"],
@@ -125,17 +125,18 @@ function Contrast({ group, study, res }: { group: Group; study: Study; res: Resu
 function Rates({ group, study, res }: { group: Group; study: Study; res: Results }) {
   const { rows } = group;
   const several = new Set(rows.map((r) => r.model_key)).size > 1;
-  const armOf = (r: ResultRow) => String((r.detail?.arms as unknown[] | undefined)?.[0] ?? r.label);
+  // One condition alone, or a rate the study defines on several: then the page links to all of its trials.
+  const armOf = (r: ResultRow) => (r.kind === "rate" || r.kind === "share" ? String((r.detail?.arms as unknown[] | undefined)?.[0] ?? r.label) : "All conditions");
   const name = (r: ResultRow) => (several ? `${armOf(r)}, ${rowModel(r)}` : armOf(r));
   const { head } = coverage(rows);
   return (
     <LabChartCard title={group.label} dataClass={res.data_class} rowClass={rows.map((r) => r.data_class)}
-      summary={`Each condition alone, with its ${head}. ${several ? "" : `${rowModel(rows[0]!)}. `}To compare two conditions, read the comparisons above.`}
+      summary={`${rows[0]!.kind === "trigger_rate" || rows[0]!.kind === "noise_floor" ? "Share of units" : "Each condition alone"}, with its ${head}. ${several ? "" : `${rowModel(rows[0]!)}. `}To compare two conditions, read the comparisons above.`}
       source={`Argus Lab, ${study.key}, ${stageTitle(res).toLowerCase()} stage, trial set ${shortHash(rows[0]?.trial_set_hash)}`}
       table={{ columns: ["Condition", "Value", head, "Units"], rows: rows.map((r) => [name(r), percent(r.estimate), intervalText(r, percent), count(r.n)]) }}>
       <ForestPlot rows={rows.map((r) => ({ label: name(r), value: r.estimate, lo: r.ci_low, hi: r.ci_high, n: r.n ?? undefined }))}
         label={`${group.label}. Value and interval for each condition.`} domain={[0, 1]} format={percent} missing={NONE} />
-      <p className="flex flex-wrap items-center gap-x-3 text-xs text-fg-muted">Open the trials of{rows.map((r) => <Link key={r.id} className={LINK} to={trialsHref(study, res, r, armOf(r))}>{name(r)}</Link>)}</p>
+      <p className="flex flex-wrap items-center gap-x-3 text-xs text-fg-muted">Open the trials of{rows.map((r) => <Link key={r.id} className={LINK} to={trialsHref(study, res, r, armOf(r) === "All conditions" ? undefined : armOf(r))}>{name(r)}</Link>)}</p>
       <Method rows={rows} />
     </LabChartCard>
   );

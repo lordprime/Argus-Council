@@ -474,6 +474,26 @@ describe("Results, evidence and checks", () => {
     expect(within(card).getAllByRole("rowheader").map((h) => h.textContent)).toEqual(["A", "B", "C", "D", "E", "F"]);
   });
 
+  it("draws the study's own estimates by their label, rates from zero and differences around it", async () => {
+    const row = (over: Partial<ResultRow>): ResultRow => ({ ...scriptedResults().results[0]!, p_value: null, p_adjusted: null, ...over });
+    mockApi({
+      "GET /studies/s1/results": scriptedResults({
+        results: [
+          row({ id: "n", kind: "net", contrast: "net:hold:flagged", label: "Net value of hold over a placebo", detail: { arms: ["hold", "placebo_1"], outcome: "success", level: 0.95 } }),
+          row({ id: "h", kind: "destruction", contrast: "destruction:hold", label: "Right answers lost to hold", detail: { arms: ["placebo_1", "placebo_2", "hold"], outcome: "success", level: 0.95 } }),
+          row({ id: "t", kind: "trigger_rate", contrast: "trigger_rate", label: "Tasks the overseer objected to", detail: { arms: ["placebo_1"], outcome: "triggered" } }),
+        ],
+      }),
+    });
+    renderLab("/lab/studies/s1/results");
+    const card = async (name: string) => (await screen.findByRole("heading", { name })).closest("section")!;
+    expect(await card("Net value of hold over a placebo")).toHaveTextContent("Difference, hold minus placebo_1, with its 95% interval");
+    expect(await card("Right answers lost to hold")).toHaveTextContent("less the share in which the two placebos differ");
+    const rate = await card("Tasks the overseer objected to");
+    expect(rate).not.toHaveTextContent("pts");
+    expect(within(rate).getByRole("link", { name: "All conditions" })).toHaveAttribute("href", expect.not.stringContaining("arm="));
+  });
+
   it("names what is secondary and what the protocol does not register, in the title every export carries", () => {
     const row = (over: Partial<ResultRow>) => groupResults([{ ...scriptedResults().results[0]!, ...over }])[0]!.label;
     expect(row({ kind: "secondary", contrast: "S1", label: "F above B on recall" })).toBe("Secondary: S1. F above B on recall");

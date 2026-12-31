@@ -144,7 +144,7 @@ export interface Matrix {
 
 export interface ResultRow {
   id: string;
-  /** "primary" and "secondary" as registered, "descriptive" for one condition alone, "exploratory" for anything else. */
+  /** "primary" and "secondary" as registered, "rate" and "share" for one condition alone, "exploratory", or the name of an estimate only that study makes ("net", "destruction", "trigger_rate"). */
   kind: string;
   contrast: string;
   label: string;

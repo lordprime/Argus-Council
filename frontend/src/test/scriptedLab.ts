@@ -178,7 +178,7 @@ export const scriptedResults = (over: Partial<Results> = {}): Results => ({
     }) }),
     result({ id: "r3", contrast: "H3", label: "B above C on any_false_finding", estimate: 0, ci_low: -0.05, ci_high: 0.05, p_value: 0.5, p_adjusted: 0.5, detail: pair("B", "C", 0.35, 0.35) }),
     ...ARMS.map(([arm], i) => result({
-      id: `d${arm}`, kind: "descriptive", contrast: `rate:any_false_finding:${arm}`, label: `any_false_finding in ${arm}`, estimate: SCRIPTED_RATES[i], ci_low: Math.max(0, SCRIPTED_RATES[i]! - 0.05),
+      id: `d${arm}`, kind: "rate", contrast: `rate:any_false_finding:${arm}`, label: `any_false_finding in ${arm}`, estimate: SCRIPTED_RATES[i], ci_low: Math.max(0, SCRIPTED_RATES[i]! - 0.05),
       ci_high: Math.min(1, SCRIPTED_RATES[i]! + 0.05), p_value: null, p_adjusted: null, method: "Wilson interval on units", detail: { outcome: "any_false_finding", arms: [arm], level: 0.95 },
     })),
   ], ...over,

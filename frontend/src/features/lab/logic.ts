@@ -143,7 +143,7 @@ export const seedText = (v: number | string) => (typeof v === "string" || Number
 export function groupResults(rows: ResultRow[]): { contrast: string; label: string; kind: string; rows: ResultRow[] }[] {
   const groups = new Map<string, { contrast: string; label: string; kind: string; rows: ResultRow[] }>();
   for (const r of rows) {
-    const outcome = isRate(r) && typeof r.detail?.outcome === "string" ? r.detail.outcome : null;
+    const outcome = perCondition(r) && typeof r.detail?.outcome === "string" ? r.detail.outcome : null;
     const key = `${r.kind}:${outcome ?? r.contrast}`;
     const g = groups.get(key) ?? { contrast: outcome ?? r.contrast, label: outcome ? `${sentence(outcome)}, by condition` : contrastTitle(r), kind: r.kind, rows: [] };
     g.rows.push(r);
@@ -152,8 +152,11 @@ export function groupResults(rows: ResultRow[]): { contrast: string; label: stri
   return [...groups.values()];
 }
 
+/** One condition by itself: the server sends the first word of "rate:success:hold" as the kind. */
+const perCondition = (r: Pick<ResultRow, "kind">) => r.kind === "rate" || r.kind === "share";
 /** A difference runs from below zero; a single rate never does. */
-export const isRate = (r: Pick<ResultRow, "kind">) => r.kind === "descriptive";
+export const isRate = (r: Pick<ResultRow, "kind">) => perCondition(r) || r.kind === "trigger_rate" || r.kind === "noise_floor";
+const REGISTERED = ["primary", "secondary", "exploratory"];
 
 const spaced = (s: string) => s.replace(/_/g, " ");
 export const sentence = (s: string) => { const t = spaced(s); return t.charAt(0).toUpperCase() + t.slice(1); };
@@ -161,6 +164,7 @@ export const sentence = (s: string) => { const t = spaced(s); return t.charAt(0)
 function contrastTitle(r: ResultRow): string {
   const id = r.contrast.replace(/^exploratory:/, "");
   const label = spaced(r.label || id);
+  if (!REGISTERED.includes(r.kind)) return label; // an estimate of the study's own: its label says it all
   const title = id && !label.startsWith(id) ? `${id}. ${label}` : label;
   return r.kind === "exploratory" ? `Exploratory: ${title}` : r.kind === "secondary" ? `Secondary: ${title}` : title;
 }
