@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import inspect
+import os
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -17,6 +19,7 @@ from argus.core.config import Settings, get_settings
 from argus.core.errors import ArgusError
 from argus.core.logging import configure_logging
 from argus.research import notify, seams, stages
+from argus.research.datasets import DatasetError, registry
 from argus.research.manifest import Manifest
 from argus.research.packs.base import STAGES, STUDIES, UnknownPack
 from argus.research.runtime_env import LabRuntime, lab_runtime, pick_owner
@@ -101,6 +104,7 @@ async def cmd_run(rt: LabRuntime, args: argparse.Namespace) -> int:
             raise ArgusError("The study has no protocol yet")
         settings_hash = seams.settings_hash(Manifest.model_validate(protocol.manifest))
         repeats = await stages.pick_repeats(s, protocol, args.stage, args.repeat, settings_hash)
+    await _first_checks(rt, study, args.stage)
     hook = notify.sender(rt.settings, rt.sessionmaker)
     worker = Worker(rt, on_progress=None, concurrency=args.concurrency, hook=hook)
     done: list[Any] = []
@@ -136,6 +140,15 @@ async def cmd_run(rt: LabRuntime, args: argparse.Namespace) -> int:
     if args.stage not in stages.REGISTERED:
         await _print_spread(rt, done)
     return OK
+
+
+async def _first_checks(rt: LabRuntime, study: LabStudy, stage: str) -> None:
+    """The scripted stage costs nothing, so it brings its own checks: one command on a new database is
+    enough. A stage that spends money waits for somebody to read the table of ``argus-lab check``."""
+    checks = seams.module("checks") if stage == "scripted" else None
+    if checks is not None:
+        for r in await checks.ensure(study, stage, sessionmaker=rt.sessionmaker, settings=rt.settings):
+            say(_check_line(r))
 
 
 class _Progress:
@@ -217,14 +230,53 @@ async def cmd_freeze(rt: LabRuntime, args: argparse.Namespace) -> int:
 
 async def cmd_check(rt: LabRuntime, args: argparse.Namespace) -> int:
     checks = _part("checks", "run the instrument checks")
-    study = await _study(rt, args, create=True) if args.study else None
-    results = await _call(checks.run_checks, args.ids or None, study)
-    for r in results:
-        say(f"{r.id}  {r.status}  {r.summary}")
-    if study is not None:
-        send = notify.sender(rt.settings, rt.sessionmaker)
-        await notify.report_failed_checks(send, study.owner_id, study, results)
-    return REFUSED if any(r.status == "fail" for r in results) else OK
+    args.study, ids = _check_targets(args)
+    if args.study:
+        studies: list[LabStudy | None] = [await _study(rt, args, create=True)]
+    else:
+        async with rt.sessionmaker() as s:
+            studies = list((await s.execute(select(LabStudy).order_by(LabStudy.created_at))).scalars())
+    failed = False
+    send = notify.sender(rt.settings, rt.sessionmaker)
+    for study in studies or [None]:
+        say(f"Checks for {study.key if study is not None else 'the draft protocol of Study 1'}")
+        started = asyncio.get_running_loop().time()
+        found: list[Any] = []
+        for check_id in ids or list(checks.CHECKS):
+            # One at a time, so that the table grows while the slower ones run.
+            for r in await _call(
+                checks.run_checks,
+                [check_id],
+                study,
+                sessionmaker=rt.sessionmaker,
+                settings=rt.settings,
+            ):
+                found.append(r)
+                say(_check_line(r))
+        counts = {s: sum(r.status == s for r in found) for s in ("pass", "measured", "fail", "not_run")}
+        took = asyncio.get_running_loop().time() - started
+        parts = [f"{n} {s.replace('_', ' ')}" for s, n in counts.items() if n]
+        say(f"{', '.join(parts)}, in {took:.0f} s")
+        failed |= bool(counts["fail"])
+        if study is not None:
+            await notify.report_failed_checks(send, study.owner_id, study, found)
+    return REFUSED if failed else OK
+
+
+def _check_targets(args: argparse.Namespace) -> tuple[str | None, list[str]]:
+    """``check C1 C3``, ``check STUDY C1`` and ``check STUDY --ids C1`` all name what they look like."""
+    words = list(args.targets)
+    ids = [w.upper() for w in words if re.fullmatch(r"[Cc]\d+", w)]
+    keys = [w for w in words if not re.fullmatch(r"[Cc]\d+", w)]
+    if len(keys) > 1:
+        raise ArgusError(f"One study at a time, not {', '.join(keys)}")
+    return (keys[0] if keys else None), ids + [i.upper() for i in args.ids or []]
+
+
+def _check_line(r: Any) -> str:
+    """One row of the table. Long sentences run on: they are the reason somebody reads it."""
+    seconds = "" if getattr(r, "seconds", None) is None else f"{r.seconds:.1f} s"
+    return f"  {r.id:<4}{r.status.replace('_', ' '):<9}{getattr(r, 'name', ''):<23}{seconds:>7}  {r.summary}"
 
 
 async def cmd_score(rt: LabRuntime, args: argparse.Namespace) -> int:
@@ -266,6 +318,31 @@ async def cmd_export(rt: LabRuntime, args: argparse.Namespace) -> int:
     say(f"Written: {path}")
     say("Check it: unzip it and run python3 -I verify.py in its folder")
     return OK
+
+
+async def cmd_datasets(rt: LabRuntime, args: argparse.Namespace) -> int:
+    if args.action == "list":
+        for e in registry.ENTRIES.values():
+            if e.parse is None:
+                state = "made for every trial"
+            else:
+                path = registry.cached_path(e.name, e.revision, rt.settings.data_dir) if e.revision else None
+                state = "on this machine" if path is not None and path.exists() else "not on this machine"
+            say(f"{e.name}  {e.revision or registry.NOT_PINNED}  {e.licence}  {state}")
+        return OK
+    if not args.name:
+        raise ArgusError("Say which dataset to pin. `argus-lab datasets list` shows them")
+    # Reads and hashes the whole file, perhaps after a download.
+    found = await asyncio.to_thread(
+        registry.fetch,
+        args.name,
+        revision=args.revision,
+        path=args.file,
+        data_dir=rt.settings.data_dir,
+        token=os.environ.get("HF_TOKEN") or None,
+    )
+    say(str(found))
+    return REFUSED if found.known is False else OK
 
 
 async def cmd_worker(rt: LabRuntime, args: argparse.Namespace) -> int:
@@ -331,7 +408,12 @@ def parser() -> argparse.ArgumentParser:
     p = command("freeze", cmd_freeze, "Freeze the protocol for good and print the hash to post outside.")
     p.add_argument("--anchor", metavar="URL", help="where the hash is posted, if you know it already")
 
-    p = command("check", cmd_check, "Run the instrument checks on this commit and store the results.", "any")
+    text = "Run the instrument checks on this commit and store the results."
+    p = command("check", cmd_check, text, None)
+    p.add_argument(
+        "targets", nargs="*", metavar="STUDY or ID", help="a study key, and checks such as C3 (default: all)"
+    )
+    p.add_argument("--owner", metavar="EMAIL", help="account that owns the study")
     p.add_argument("--ids", nargs="+", metavar="ID", help="only these checks, for example C3 C12")
 
     which(command("score", cmd_score, "Score the stored outputs again and compare. No trial is run."))
@@ -339,6 +421,13 @@ def parser() -> argparse.ArgumentParser:
     p = command("export", cmd_export, "Write the bundle for a stage: protocol, trials, scores, results.")
     which(p)
     p.add_argument("--out", metavar="FILE", help="file to write (default: STUDY-STAGE-rR.zip)")
+
+    text = "List the benchmarks, or fetch one and print its checksum."
+    p = command("datasets", cmd_datasets, text, None)
+    p.add_argument("action", choices=("list", "pin"), help="pin: get the file and compute its checksum")
+    p.add_argument("name", nargs="?", metavar="DATASET", help="its name in the list")
+    p.add_argument("--file", metavar="PATH", help="a copy you downloaded yourself; it is copied to the Lab")
+    p.add_argument("--revision", metavar="R", help="tag or commit hash (default: the one in the list)")
 
     p = command("worker", cmd_worker, "Run as a service: take trials from every running stage.", None)
     p.add_argument("--concurrency", type=_count, metavar="N", help="trials at a time")
@@ -386,7 +475,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for reason in exc.reasons:
             say(f"  {reason.text}")
         return REFUSED
-    except (ArgusError, UnknownPack) as exc:
+    except (ArgusError, UnknownPack, DatasetError) as exc:
         print(f"argus-lab: {exc}", file=sys.stderr)
         return REFUSED
 

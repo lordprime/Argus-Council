@@ -1,0 +1,1 @@
+The description holds a question and numbered paragraphs. Answer from the paragraphs alone. Submit the answer itself, as short as it can be, with no explanation around it. Give with it an exact quote from one paragraph that supports it, copied word for word.
