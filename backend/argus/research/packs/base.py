@@ -67,7 +67,8 @@ class Raw:
 
     output: str
     usage: Usage = field(default_factory=Usage)
-    failure: str | None = None  # refusal | unparseable | budget | loop | iteration_limit | blocked
+    # refusal | unparseable | no_report | budget | loop | iteration_limit | blocked
+    failure: str | None = None
     run_id: uuid.UUID | None = None
     served_models: list[str] = field(default_factory=list)
     detail: dict[str, Any] = field(default_factory=dict)
