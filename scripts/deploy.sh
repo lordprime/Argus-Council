@@ -7,12 +7,13 @@
 #   ./scripts/deploy.sh --release 0.1.4  # pull that published release (or `latest`)
 #   ./scripts/deploy.sh --pull      # git pull the latest code first (scripts, compose file, and the
 #                                   #   source --local builds from)
-#   ./scripts/deploy.sh --smoke     # also run the end-to-end smoke test afterwards
+#   ./scripts/deploy.sh --smoke     # also run the end-to-end smoke test afterwards (with the Lab
+#                                   #   installed, its checks C1, C3 and C12 too, on scripted models)
 #   ./scripts/deploy.sh --no-build  # start the images already on this host (see build.sh)
 #   ./scripts/deploy.sh --no-backup # existing deployment: skip the pre-update backup
 #   ./scripts/deploy.sh --ca FILE   # with --local: trust an extra CA while building
-#   ./scripts/deploy.sh --with browser,cli-agents  # install opt-in features: the live browser,
-#                                   #   CLI agents (comma-separated, repeatable)
+#   ./scripts/deploy.sh --with browser,cli-agents,lab  # install opt-in features: the live browser,
+#                                   #   CLI agents, the Lab (comma-separated, repeatable)
 #   ./scripts/deploy.sh --without cli-agents       # uninstall: stops and removes the containers,
 #                                   #   keeps their volumes (the CLI sign-ins)
 #
@@ -20,8 +21,8 @@
 # (ARGUS_SECRET_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD and the sandbox, runner and browser
 # tokens). Add provider keys there.
 # --with/--without edit COMPOSE_PROFILES in deploy/.env, and ARGUS_BROWSER_URL,
-# ARGUS_CLI_AGENTS_ENABLED and the tokens follow from it (so does a hand edit). Admins then turn an
-# installed feature on and off at any time in Settings -> Features.
+# ARGUS_CLI_AGENTS_ENABLED, the tokens and deploy/lab.env follow from it (so does a hand edit). Admins
+# then turn an installed feature on and off at any time in Settings -> Features.
 # On an existing deployment it hands over to update.sh: backup, pull or build, migrate, start, and
 # an automatic rollback (schema included) if the new version does not become ready.
 
@@ -37,8 +38,8 @@ add_features() {
     f="${f//[[:space:]]/}"
     case "$f" in
       '') continue ;;
-      browser | cli-agents) ;;
-      *) die "unknown feature: $f (the features are browser and cli-agents)" ;;
+      browser | cli-agents | lab) ;;
+      *) die "unknown feature: $f (the features are browser, cli-agents and lab)" ;;
     esac
     case "${!var}" in *",$f,"*) ;; *) printf -v "$var" '%s%s,' "${!var:-,}" "$f" ;; esac
   done
@@ -54,9 +55,9 @@ while [ $# -gt 0 ]; do
     --no-backup) backup_flag=(--no-backup); shift ;;
     --ca) ca_args=(--ca "${2:?--ca needs a file}"); shift 2 ;;
     --release) release="${2:?--release needs a version}"; shift 2 ;;
-    --with) add_features with "${2:?--with needs a list (browser, cli-agents)}"; shift 2 ;;
-    --without) add_features without "${2:?--without needs a list (browser, cli-agents)}"; shift 2 ;;
-    -h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --with) add_features with "${2:?--with needs a list (browser, cli-agents, lab)}"; shift 2 ;;
+    --without) add_features without "${2:?--without needs a list (browser, cli-agents, lab)}"; shift 2 ;;
+    -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -142,6 +143,7 @@ else
   # A volume left by an older install may hold data on an older PostgreSQL major version.
   upgrade_db_major || die "could not move the database to the new PostgreSQL version; nothing was started"
   migrate_db "$version" || die "database migrations failed; nothing was started (see the logs above)"
+  record_lab_image "$version"
   log "starting the stack (version $version)"
   ARGUS_VERSION="$version" dc up -d --no-build --remove-orphans
   wait_healthy 240 || die "deployment is not healthy; see the logs above"
@@ -152,6 +154,10 @@ version="$(cat "$VERSION_FILE")"
 if [ "$smoke" = 1 ]; then
   log "running the smoke test"
   "$ROOT/scripts/smoke.sh" "$(web_url)"
+  if lab_on; then
+    log "running the Lab's checks C1, C3 and C12 (scripted models, no cost)"
+    lab_checks C1 C3 C12 || die "the Lab is installed but its checks do not pass (see also: docker compose logs lab-worker)"
+  fi
 fi
 
 log "Argus Council $version is up at $(web_url)"

@@ -57,6 +57,7 @@ wait for a human; and you can intercept and correct any agent, or the whole coun
 | **Reports** | Research and general runs deliver a structured report built by specialist agents (outline, data, parallel sections, editing), with check-ins, a review-and-revise loop until it passes its quality checks, charts, tables, a risk matrix and a QA appendix ([docs](https://lordprime.github.io/Argus-Council/concepts/reports/)) |
 | **Models** | Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter, DeepSeek, xAI, Together, Ollama, vLLM, LM Studio, llama.cpp, any OpenAI-compatible endpoint, and an offline `mock` provider; retries, fallbacks, caching, cost accounting and health checks |
 | **CLI agents** | Opt-in seats on Claude Code, the Codex CLI or the Gemini CLI, signed in with your own account or a CLI API key, mixed with API-key seats and falling back between them ([docs](https://github.com/lordprime/Argus-Council/blob/main/docs/cli-agents.md)) |
+| **Lab** | Opt-in registered experiments on councils: a frozen protocol, seeded trials in a queue with hard spending caps, blind scoring, results that are computed only from stored trials, and instrument checks for the Lab itself ([docs](https://lordprime.github.io/Argus-Council/concepts/lab/)) |
 | **Skills** | `SKILL.md` packages loaded on demand, six built-ins, an eight-skill marketplace, import and export, version history and restore |
 | **Knowledge** | Knowledge bases of Markdown, text and HTML with BM25 search and citations; council-scoped long-term memory; a [council knowledge graph](https://lordprime.github.io/Argus-Council/concepts/councils/#the-council-knowledge-graph) built from each run's events sends short digests instead of raw text, recalls what earlier runs knew, and Anthropic prompt caching covers the stable prompt prefix |
 | **Research tools** | `web_fetch` extracts article text (trafilatura), reads PDFs, retries with backoff and falls back to the Internet Archive's closest snapshot; `knowledge_read` and `artifact_read` resolve names, paths and close matches; failed tool calls end with a `Recovery:` line |
@@ -155,6 +156,7 @@ The API reads `ARGUS_*` environment variables (`backend/argus/core/config.py`). 
 | `ARGUS_RETENTION_RUN_DAYS` / `_EVENT_DAYS` / `_AUDIT_DAYS` / `_LEDGER_DAYS` | `0` / `0` / `365` / `0` | Data retention in days; `0` keeps forever |
 | `ARGUS_RETENTION_TRASH_DAYS` | `30` | Runs in the trash are deleted permanently after this many days |
 | `ARGUS_KNOWLEDGE_CAPTURE_ENABLED` | `true` | Keep every page agents read in each user's *Research library* knowledge base |
+| `ARGUS_LAB_ENABLED` | `false` | The [Lab](https://lordprime.github.io/Argus-Council/concepts/lab/) (set by `./scripts/deploy.sh --with lab`) |
 | `ARGUS_RATE_LIMIT_PER_MINUTE` | `120` | Requests per minute per user or API key |
 | `<KIND>_API_KEY`, `ARGUS_<KIND>_BASE_URL` | unset | System providers, e.g. `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ARGUS_OLLAMA_BASE_URL` |
 
@@ -197,6 +199,7 @@ curl -X POST localhost:8000/api/v1/runs/$RUN/continue -H "Authorization: Bearer 
 | Knowledge | `/api/v1/knowledge-bases`, `/documents`, `/search`, `/api/v1/memory` |
 | Connections | `/api/v1/mcp-servers`, `/api/v1/remote-agents`, `/api/v1/ledger`, `/ledger/verify` |
 | Integration | `/api/v1/webhooks`, `/api/v1/templates`, `/api/v1/notifications` |
+| Lab (opt-in) | `/api/v1/research/*`: `status`, `studies`, `protocol`, `freeze`, `stages/{stage}/start`, `trials`, `results`, `export`, `checks`, `datasets`, `simulate` |
 | Data and ops | `/api/v1/me/export`, `DELETE /api/v1/me`, `/api/v1/admin/retention`, `/api/v1/audit`, `/api/v1/insights`, `/metrics`, `/health/*` |
 
 Writes need a scope on API keys (`runs:write`, `councils:write`, `providers:write`, `skills:write`,

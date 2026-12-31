@@ -27,11 +27,11 @@ flowchart TB
 ./scripts/deploy.sh --local     # build the images from this checkout instead (unreleased code)
 ./scripts/deploy.sh --release 0.1.4  # pull that release, whatever ARGUS_VERSION says
 ./scripts/deploy.sh --pull      # git pull first (scripts, compose file, and what --local builds)
-./scripts/deploy.sh --smoke     # also run the end-to-end smoke test afterwards
+./scripts/deploy.sh --smoke     # also run the end-to-end smoke test afterwards (and three Lab checks)
 ./scripts/deploy.sh --no-build  # start the images already on this host (see build.sh)
 ./scripts/deploy.sh --no-backup # existing deployment: skip the pre-update backup
 ./scripts/deploy.sh --ca FILE   # with --local: trust an extra CA while building
-./scripts/deploy.sh --with browser,cli-agents  # install optional features (see below)
+./scripts/deploy.sh --with browser,cli-agents,lab  # install optional features (see below)
 ./scripts/deploy.sh --without browser          # remove one; its volumes are kept
 ```
 
@@ -52,12 +52,12 @@ version in `deploy/.version`.
 
 ### Optional features
 
-The live browser (`browser`) and [CLI agents](cli-agents.md) (`cli-agents`) are not installed by
-default. Install them with `--with` and remove them with `--without`. Both take a comma-separated
+The live browser (`browser`), [CLI agents](cli-agents.md) (`cli-agents`) and
+[the Lab](concepts/lab.md) (`lab`) are not installed by default. Install them with `--with` and remove them with `--without`. Both take a comma-separated
 list and can be repeated:
 
 ```bash
-./scripts/deploy.sh --with browser,cli-agents   # install both
+./scripts/deploy.sh --with browser,cli-agents   # install two of them
 ./scripts/deploy.sh --with browser              # install the live browser only
 ./scripts/deploy.sh --without cli-agents        # remove CLI agents
 ```
@@ -73,12 +73,13 @@ in the matching settings from `COMPOSE_PROFILES` and log each change they make, 
 | --- | --- | --- |
 | `browser` | `ARGUS_BROWSER_URL=unix:/run/argus-browser/browser.sock` if empty; `ARGUS_BROWSER_TOKEN` generated if empty | `ARGUS_BROWSER_URL=` (empty) |
 | `cli-agents` | `ARGUS_CLI_AGENTS_ENABLED=true`; `ARGUS_RUNNER_TOKEN` generated if empty | `ARGUS_CLI_AGENTS_ENABLED=false` |
+| `lab` | `deploy/lab.env` with `ARGUS_LAB_ENABLED=true` and `ARGUS_IMAGE_DIGEST` | `deploy/lab.env` removed |
 
 The tokens of a feature that is off are left alone. You no longer set these settings by hand.
 
-Removing a feature stops and removes its containers (`browser` and `egress`, or `runner`) once the
-rest of the stack is up. Their volumes are kept, including users' CLI sign-ins in the runner, so
-`--with` brings the feature back as it was.
+Removing a feature stops and removes its containers (`browser` and `egress`, `runner`, or
+`lab-worker`) once the rest of the stack is up. Their volumes are kept, including users' CLI sign-ins in
+the runner, and so are the Lab's studies in the database, so `--with` brings the feature back as it was.
 
 `COMPOSE_PROFILES` set in the environment overrides `deploy/.env`, so `--with` and `--without`
 would have no effect: the script refuses to run and says so. Unset it in the environment, or change
@@ -130,6 +131,40 @@ API has no `browse` tool and agents keep using `web_fetch`, even if the containe
   guard's trace of every target and command. It needs `uv`, Docker with Compose v2 and internet access only to pull base images and build, and is not part of the normal
   test run.
 
+### The Lab
+
+`./scripts/deploy.sh --with lab` installs [the Lab](concepts/lab.md). It needs a release after 1.0.0, or
+`--local`.
+
+* **One container.** `lab-worker` runs the API image with the command `argus-lab worker`. It takes trials
+  from the database and runs them with the same code as the API, in its own process: 2 CPUs, 2 GB, one
+  trial at a time (`ARGUS_LAB_CONCURRENCY`), hardened like the API, no published port. It is on the
+  `frontend` network for its way out to the model providers, and hidden tests of coding tasks run in the
+  sandbox. The default `docker compose up` does not start it.
+* **`deploy/lab.env`.** The compose file adds this file's settings to the API and the worker when it
+  exists. Without it, `docker compose config` is what it was before the Lab. An optional `env_file` needs
+  Docker Compose 2.24 or newer, for every install.
+* **Order.** Migrations are applied before the worker starts. `update.sh` and `restore.sh` stop it before
+  they touch the schema or the data. It has 45 seconds to stop: it finishes its trial or hands it back.
+* **Health.** The worker reports to the database every ten seconds. The container is healthy while its
+  last report is under a minute old; **Settings → Features** shows the same.
+* **Smoke test.** With the Lab installed, `--smoke` also runs its checks C1 (default parity), C3 (leak
+  canary) and C12 (assignment), on scripted models and at no cost. The deployment script fails if one of
+  them does not pass.
+* **Image size.** The API image carries numpy, scipy and pyarrow for the Lab, whether it is installed or
+  not: about 130 MB more to download and 400 MB more on disk. The runner and browser images do not.
+* **Updates.** Checks count for one commit, so they have to run again after every update. Finish a
+  confirmatory stage before you update: on other code it goes on only with a recorded deviation.
+
+Without the scripts, set `COMPOSE_PROFILES=lab` in `.env` and create `lab.env` beside the compose file:
+
+```bash
+echo ARGUS_LAB_ENABLED=true > lab.env
+docker compose --env-file .env up -d
+```
+
+### Building images
+
 To build images only:
 
 ```bash
@@ -163,8 +198,8 @@ ARGUS_IMAGE_REPO=argus-council docker compose -f deploy/docker-compose.yml \
 
 ### Cutting a release
 
-`.github/workflows/release.yml` builds the three images from the release commit, scans `api` and
-`web` with Trivy, pushes them, and creates the GitHub release with notes from `CHANGELOG.md` and two
+`.github/workflows/release.yml` builds the images from the release commit, scans `api`, `web` and
+`browser` with Trivy, pushes them, and creates the GitHub release with notes from `CHANGELOG.md` and two
 assets: `docker-compose.yml` pinned to the version, and `env.example`. Bump the version files first
 (see the top of `CHANGELOG.md`); the workflow refuses a version that `backend/pyproject.toml` and
 `frontend/package.json` do not carry. Then either:
@@ -293,10 +328,14 @@ backups (default 14) are kept.
 
 `restore.sh` checks every file against its `.sha256` and reads it to the end before it changes
 anything, and refuses a truncated or altered backup; backups from before checksums existed restore
-with a warning. The `api` and `web` containers are stopped while the database is replaced (the
+with a warning. The `api`, `web` and `lab-worker` containers are stopped while the database is replaced (the
 `public` schema is dropped and the dump loaded in one transaction, committed only if `pg_restore`
 succeeded) and started again afterwards, also when the restore fails. The artifact tarball, when
 present, replaces the contents of the artifact volume.
+
+Both files together hold all of [the Lab](concepts/lab.md): studies, trials, prompts and outputs are in
+the database, downloaded benchmark files in the artifact volume. After a restore,
+`argus-lab check --ids C11` recomputes the hash of every trial.
 
 !!! tip "Back up on a schedule"
     `update.sh` backs up before every update, but nothing backs up in between. Run
@@ -314,6 +353,9 @@ default). `0` days keeps data forever.
 | `ARGUS_RETENTION_AUDIT_DAYS` | `365` | Audit rows |
 | `ARGUS_RETENTION_LEDGER_DAYS` | `0` | Ledger entries. Keep `0`: pruning breaks verification permanently |
 | `ARGUS_RETENTION_TRASH_DAYS` | `30` | Runs moved to the trash this many days ago, like `RUN_DAYS` deletes them |
+
+Runs of [the Lab](concepts/lab.md) are never deleted by these settings: they are the evidence behind a
+study's results.
 
 Blob directories whose run no longer exists are swept as well. Admins can see the policy and the
 last pass under *Settings, Data and privacy*, or with `GET /api/v1/admin/retention`, and run a pass

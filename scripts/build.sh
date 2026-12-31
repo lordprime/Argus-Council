@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the Argus Council images (api, which also runs the sandbox and the egress proxy, web, the
-# CLI agents runner when COMPOSE_PROFILES includes cli-agents, and the live browser when it
+# Build the Argus Council images (api, which also runs the sandbox, egress proxy and lab worker, web,
+# the CLI agents runner when COMPOSE_PROFILES includes cli-agents, and the live browser when it
 # includes browser).
 #
 #   ./scripts/build.sh                     # tag with the current commit and :latest
@@ -99,7 +99,7 @@ fi
 for svc in "${services[@]}"; do
   dockerfile=()
   case "$svc" in
-    api) context="$ROOT/backend" ;;
+    api) context="$ROOT/backend" dockerfile=(--build-arg "ARGUS_COMMIT=$(git_commit)") ;;
     # Never reuse a cached runtime stage: its `apk upgrade` would replay an old run and miss OS fixes.
     web) context="$ROOT/frontend" dockerfile=(--no-cache-filter runtime) ;;
     runner) context="$ROOT/backend" dockerfile=(-f "$ROOT/backend/docker/runner.Dockerfile") ;;

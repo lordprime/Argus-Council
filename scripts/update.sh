@@ -48,6 +48,7 @@ sync_feature_env
 
 # start VERSION SECONDS: start VERSION; fails if Compose has not finished within SECONDS.
 start() {
+  record_lab_image "$1"
   log "starting version $1"
   ARGUS_VERSION="$1" dc_timeout "$2" up -d --no-build --remove-orphans
 }
@@ -95,6 +96,7 @@ revert_schema() {
 rollback_to() {
   local target="$1"
   log "rolling back to $target"
+  stop_lab_worker || true
   dc stop api web || true
   revert_schema "$2" "$3" "$4" "$5" || return 1
   start "$target" 180 && wait_healthy 180
@@ -156,8 +158,8 @@ if [ -f "$STATE_FILE" ]; then cp -f "$STATE_FILE" "$STATE_FILE.before-update"; f
 write_state "version=$prev" "from=$next" "db_revision=$pre_rev" "db_dump=$dump"
 
 ready_timeout="${ARGUS_READY_TIMEOUT:-240}"
-# The old API is stopped first so it never writes to a schema it does not know.
-if dc stop api && upgrade_db_major && migrate_db "$next" && start "$next" "$ready_timeout" \
+# The old API and lab worker are stopped first so they never write to a schema they do not know.
+if stop_lab_worker && dc stop api && upgrade_db_major && migrate_db "$next" && start "$next" "$ready_timeout" \
   && wait_healthy "$ready_timeout"; then
   rm -f "$STATE_FILE.before-update"
   echo "$prev" >"$PREV_FILE"

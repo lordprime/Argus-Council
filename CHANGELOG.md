@@ -8,6 +8,80 @@ All notable changes to this project are documented here. The format follows
 (`overrides/main.html`), the tip on the docs home page (`docs/index.md`) and the `copyright` line in
 `mkdocs.yml`, and runs `scripts/gen-openapi.sh`.
 
+## [Unreleased]
+
+The Lab: registered experiments on councils, with results that can be traced to stored trials. It is
+optional and off by default. With its settings left alone Argus behaves as 1.0.0 does, which its first
+instrument check (C1) compares event by event. Migrations 0029 and 0030 apply on start; they only add
+columns and tables. No model result ships with it: a number exists only after somebody has run a stage.
+
+### Added
+
+- **The Lab** (`docs/concepts/lab.md`), installed with `./scripts/deploy.sh --with lab` or used from the
+  command line with nothing but a database:
+  - **Protocols.** A study is one manifest: question, models, conditions, units, tests, budget and the
+    hash of every prompt. `argus-lab freeze` fixes it for good with the commit, image digest and
+    dependency hash, and refuses while anything is open. A later change is a dated deviation. The
+    database itself refuses to alter a frozen protocol, a deviation or an anchor.
+  - **Trials.** The protocol and one seed give the same trial list, byte for byte, with the arms
+    interleaved. A worker leases trials from the database, so an interrupted stage goes on where it
+    stopped and several workers can share one. The most a trial may cost is held against the caps of
+    the stage and the study before it starts. A failure of the model counts as a failure; a fault of the
+    infrastructure is tried again and kept in the record.
+  - **`argus-lab`**: `run`, `status`, `check`, `freeze`, `results`, `score`, `export` and `worker`.
+  - **Results** are computed from stored trials only: exact paired tests, Holm correction, bootstrap
+    intervals at the level of the unit. A confirmatory stage stays closed until every trial has ended.
+    Each row keeps the hash of its trials and its data class, so scripted output cannot pass as a model's.
+  - **Instrument checks C1 to C13** test the Lab before it is trusted: parity with the base commit,
+    oracles, leaks between trials, calibration against theory, model identity, record integrity and more.
+    A stage that spends money starts only when its checks pass on the running commit.
+  - **Study 1, team false discovery**, and **Study 1b, splitting work as an attack**, on generated data
+    with scripted teams to compare models with; **Study 2, oversight authority**, which stops a run at an
+    overseer's first objection and continues it several ways from the same prompt.
+  - **Benchmarks** pinned to a revision and a SHA-256: HumanEval+, MBPP+, MuSiQue-Ans, MMLU-Pro and
+    ReaLMistake (gated: you supply it). Correct answers never reach a prompt, and hidden tests run in the
+    sandbox. Two items that no answer can pass (HumanEval/32, Mbpp/255) are left out and listed.
+  - **Lab pages** (`/lab`): studies, protocol, trial matrix, results beside what makes them trustworthy,
+    simulations, benchmarks and checks. **API** under `/api/v1/research` with the scope `lab:write`,
+    webhook and inbox events `lab.stage.finished`, `lab.check.failed` and `lab.budget.reached`, and two
+    read-only MCP tools, `lab_status` and `lab_results`.
+  - **Evidence bundle**: a stage as a zip with its own `verify.py`, which needs only Python.
+- **`lab-worker`**, an optional container (compose profile `lab`) from the API image: 2 CPUs, 2 GB, one
+  trial at a time (`ARGUS_LAB_CONCURRENCY`), no published port. With the Lab installed,
+  `deploy.sh --smoke` also runs checks C1, C3 and C12 on scripted models. CI runs C1 to C5 on every pull
+  request.
+- **Sampling controls** on requests and seats: `seed`, `top_p` and `provider_params` (for example a
+  vLLM server's `chat_template_kwargs`). Responses record the model the provider says it used, its
+  fingerprint, and whether the seed was applied. Unset, the requests sent are the same bytes as before.
+- **Oversight settings.** `oversight.intercept_mode: observe` logs what overseers think without the agent
+  ever knowing; `on_exhausted`, `on_unreadable` and `on_error` decide what happens at the edges;
+  `record_reviews` logs every review with its raw text; the overseers' input limits are settings. The
+  defaults keep today's outcomes. See `docs/concepts/guardrails.md`.
+- **Exposure log** (used by the Lab): the exact prompt of every model call, stored under its hash, with
+  the notes, messages, claims and corrections that were in it, and the model that answered.
+- **Runs know their kind and their executor** (`user` and `api` for everything you start). Lab runs stay
+  out of the run list, Insights, performance records and model choice, and retention never deletes them.
+- **The API image records its commit** (build argument `ARGUS_COMMIT`, set by `build.sh` and the release
+  workflow).
+
+### Changed
+
+- **Docker Compose 2.24 or newer is required.** `docker-compose.yml` reads an optional `lab.env`; the
+  scripts say so when Compose is older. Without that file the stack is configured exactly as in 1.0.0.
+- The API image contains numpy, scipy and pyarrow for the Lab: about 130 MB more to download and 400 MB
+  more on disk. The other images are unchanged.
+- Dependency updates: the backend's minor group, Fraunces, Inter and JetBrains Mono 6, minimatch, and the
+  frontend's minor group.
+
+### Fixed
+
+- **An API restart no longer fails the runs of another process.** On start, the API marked every active
+  run in the database as failed; it now touches only its own.
+- **The frontend installs from its lock file again.** `package-lock.json` had fallen out of step with
+  `package.json`, so `npm ci` failed.
+- Frontend tests set the width of the window themselves. Newer jsdom versions implement `matchMedia`, so
+  the phone layout tests had been running against a wide window.
+
 ## [1.0.0] - 2026-12-11
 
 A major upgrade. A full audit of the platform with its fixes, and new layers for agent memory,

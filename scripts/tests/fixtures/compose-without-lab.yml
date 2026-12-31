@@ -1,0 +1,314 @@
+# Argus Council: production-style stack. It runs the released images from the GitHub Container
+# Registry, so this file and an .env are all a server needs (no checkout, no build):
+#   cp deploy/.env.example deploy/.env   # then fill in secrets; pin ARGUS_VERSION (e.g. 0.1.4)
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d
+# Each GitHub release also attaches this file with its version pinned (see release.yml).
+# From source instead: ./scripts/deploy.sh (builds argus-council/* images), or
+#   ARGUS_IMAGE_REPO=argus-council docker compose -f deploy/docker-compose.yml \
+#     -f deploy/docker-compose.build.yml --env-file deploy/.env up -d --build
+name: argus
+
+x-hardening: &hardening
+  restart: unless-stopped
+  init: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:19-alpine
+    user: "70:70" # postgres user in the alpine image; avoids granting chown/setuid capabilities
+    environment:
+      POSTGRES_DB: argus
+      POSTGRES_USER: argus
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    # From 18 the image keeps its cluster in <major>/docker under this mount, so an upgrade can
+    # keep the old cluster next to the new one (see upgrade_db_major in scripts/lib.sh).
+    volumes: ["pgdata:/var/lib/postgresql"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U argus -d argus"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    shm_size: 256m
+
+  redis:
+    <<: *hardening
+    image: redis:7-alpine
+    # noeviction: idempotency records, refresh-token revocations and stream tickets must never be
+    # evicted (every key has a TTL, so volatile-* policies would evict them too). When memory is
+    # full, writes fail instead: the API skips LLM caching, rate-limits per process and answers 503
+    # where a record is required (argus/cache/store.py); the RedisMemoryHigh alert fires first.
+    command: >
+      redis-server --requirepass ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      --maxmemory 512mb --maxmemory-policy noeviction --appendonly yes
+      --rename-command FLUSHALL "" --rename-command CONFIG ""
+    user: "999:1000" # redis user in the alpine image
+    volumes: ["redisdata:/data"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  api:
+    <<: *hardening
+    image: ${ARGUS_IMAGE_REPO:-ghcr.io/lordprime/argus-council}/api:${ARGUS_VERSION:-latest}
+    # Room for uvicorn's graceful shutdown (10 s) plus recording the final status of live runs.
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs: ["/tmp:size=64m,noexec,nosuid"]
+    environment:
+      ARGUS_ENV: production
+      ARGUS_SECRET_KEY: ${ARGUS_SECRET_KEY:?set ARGUS_SECRET_KEY (>=32 chars)}
+      ARGUS_DATABASE_URL: postgresql+asyncpg://argus:${POSTGRES_PASSWORD}@postgres:5432/argus
+      ARGUS_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      ARGUS_CORS_ORIGINS: ${ARGUS_CORS_ORIGINS:-http://localhost:8080}
+      # Off unless enabled: the first account can always register (and becomes admin).
+      ARGUS_ALLOW_REGISTRATION: ${ARGUS_ALLOW_REGISTRATION:-false}
+      ARGUS_BOOTSTRAP_ADMIN_EMAIL: ${ARGUS_BOOTSTRAP_ADMIN_EMAIL:-}
+      ARGUS_BOOTSTRAP_ADMIN_PASSWORD: ${ARGUS_BOOTSTRAP_ADMIN_PASSWORD:-}
+      ARGUS_ENCRYPTION_KEY: ${ARGUS_ENCRYPTION_KEY:-}
+      ARGUS_MCP_ALLOW_STDIO: ${ARGUS_MCP_ALLOW_STDIO:-false}
+      # SSRF guard: private/loopback targets for webhooks, MCP servers and remote agents, and for
+      # the agents' web_fetch tool, are refused unless enabled. Link-local is always refused.
+      ARGUS_CONNECTIONS_ALLOW_PRIVATE_URLS: ${ARGUS_CONNECTIONS_ALLOW_PRIVATE_URLS:-false}
+      ARGUS_WEB_FETCH_ALLOW_PRIVATE_URLS: ${ARGUS_WEB_FETCH_ALLOW_PRIVATE_URLS:-false}
+      # LLM providers users add themselves (Ollama, vLLM, LM Studio on your network need true).
+      # Providers configured here through ARGUS_*_BASE_URL are not affected.
+      ARGUS_PROVIDER_ALLOW_PRIVATE_URLS: ${ARGUS_PROVIDER_ALLOW_PRIVATE_URLS:-false}
+      # Offline demo model; off unless set (CI turns it on for the UI end-to-end run).
+      ARGUS_ENABLE_MOCK_PROVIDER: ${ARGUS_ENABLE_MOCK_PROVIDER:-}
+      ARGUS_METRICS_TOKEN: ${ARGUS_METRICS_TOKEN:-}
+      # Retention (0 = keep forever). The ledger is never pruned by default: pruning breaks verification.
+      ARGUS_RETENTION_RUN_DAYS: ${ARGUS_RETENTION_RUN_DAYS:-0}
+      ARGUS_RETENTION_EVENT_DAYS: ${ARGUS_RETENTION_EVENT_DAYS:-0}
+      ARGUS_RETENTION_AUDIT_DAYS: ${ARGUS_RETENTION_AUDIT_DAYS:-365}
+      ARGUS_RETENTION_LEDGER_DAYS: ${ARGUS_RETENTION_LEDGER_DAYS:-0}
+      ARGUS_RETENTION_TRASH_DAYS: ${ARGUS_RETENTION_TRASH_DAYS:-30}
+      ARGUS_KNOWLEDGE_CAPTURE_ENABLED: ${ARGUS_KNOWLEDGE_CAPTURE_ENABLED:-true}
+      ARGUS_DATA_DIR: /data
+      # Unix socket on a shared volume: the sandbox container has no network interface at all.
+      ARGUS_SANDBOX_URL: unix:/run/argus-sandbox/sandbox.sock
+      ARGUS_SANDBOX_TOKEN: ${ARGUS_SANDBOX_TOKEN:?set ARGUS_SANDBOX_TOKEN}
+      ARGUS_SEARCH_PROVIDER: ${ARGUS_SEARCH_PROVIDER:-}
+      ARGUS_SEARCH_API_KEY: ${ARGUS_SEARCH_API_KEY:-}
+      ARGUS_SEARXNG_URL: ${ARGUS_SEARXNG_URL:-}
+      # CLI agents (vendor CLIs in the runner service). Off by default; install with
+      # ./scripts/deploy.sh --with cli-agents, which adds the profile to COMPOSE_PROFILES and fills
+      # ARGUS_CLI_AGENTS_ENABLED and ARGUS_RUNNER_TOKEN from it. On/off: Settings -> Features.
+      ARGUS_CLI_AGENTS_ENABLED: ${ARGUS_CLI_AGENTS_ENABLED:-false}
+      ARGUS_CLI_AGENTS_ALLOWED: ${ARGUS_CLI_AGENTS_ALLOWED:-claude,codex,gemini}
+      ARGUS_CLI_AGENTS_ALLOW_SUBSCRIPTION: ${ARGUS_CLI_AGENTS_ALLOW_SUBSCRIPTION:-true}
+      ARGUS_CLI_AGENTS_TIMEOUT_S: ${ARGUS_CLI_AGENTS_TIMEOUT_S:-600}
+      # Unix socket on a shared volume, like the sandbox: the API needs no network route to the runner.
+      ARGUS_RUNNER_URL: unix:/run/argus-runner/runner.sock
+      ARGUS_RUNNER_TOKEN: ${ARGUS_RUNNER_TOKEN:-}
+      # Live browser (the browse tool). Off unless set; install with ./scripts/deploy.sh --with
+      # browser, which adds the profile to COMPOSE_PROFILES and fills ARGUS_BROWSER_URL
+      # (unix:/run/argus-browser/browser.sock) and ARGUS_BROWSER_TOKEN. On/off: Settings -> Features.
+      # A Unix socket on a shared volume again: the browser has no network route to the API.
+      ARGUS_BROWSER_URL: ${ARGUS_BROWSER_URL:-}
+      ARGUS_BROWSER_TOKEN: ${ARGUS_BROWSER_TOKEN:-}
+      # The same value goes to the browser service: its budget per action, which the API outwaits.
+      ARGUS_BROWSER_ACTION_TIMEOUT_S: ${ARGUS_BROWSER_ACTION_TIMEOUT_S:-30}
+      # Only the web proxy (and localhost) reach the API, so trust its X-Forwarded-For for client IPs.
+      FORWARDED_ALLOW_IPS: "*"
+      # System-wide LLM providers (users can also add their own in the UI)
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      ARGUS_OLLAMA_BASE_URL: ${ARGUS_OLLAMA_BASE_URL:-}
+      ARGUS_VLLM_BASE_URL: ${ARGUS_VLLM_BASE_URL:-}
+      ARGUS_LMSTUDIO_BASE_URL: ${ARGUS_LMSTUDIO_BASE_URL:-}
+    volumes:
+      - "argusdata:/data"
+      - "sandboxsock:/run/argus-sandbox"
+      - "runnersock:/run/argus-runner"
+      - "browsersock:/run/argus-browser"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      sandbox: { condition: service_healthy }
+    networks: [backend, frontend]
+    ports: ["${ARGUS_API_BIND:-127.0.0.1}:${ARGUS_API_PORT:-8000}:8000"]
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 1g }
+
+  web:
+    <<: *hardening
+    image: ${ARGUS_IMAGE_REPO:-ghcr.io/lordprime/argus-council}/web:${ARGUS_VERSION:-latest}
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [frontend]
+    ports: ["${ARGUS_WEB_BIND:-0.0.0.0}:${ARGUS_WEB_PORT:-8080}:8080"]
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+
+  sandbox:
+    <<: *hardening
+    image: ${ARGUS_IMAGE_REPO:-ghcr.io/lordprime/argus-council}/api:${ARGUS_VERSION:-latest}
+    command: ["uvicorn", "argus.sandbox.server:app", "--uds", "/run/argus-sandbox/sandbox.sock", "--no-server-header"]
+    # Per-execution isolation (argus/sandbox/isolation.py): the server starts as root holding only
+    # the capabilities to switch uid and hand files over; every command runs as its own uid from
+    # ARGUS_SANDBOX_UID_POOL, so concurrent runs cannot see or touch each other's workspaces or
+    # processes. No CAP_DAC_OVERRIDE / CAP_KILL / CAP_SYS_*: commands end up with no capabilities.
+    user: "0:0"
+    cap_add: ["SETUID", "SETGID", "CHOWN"]
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      # 0711: commands can enter their own 0700 workspace but cannot list or create in /work.
+      - "/work:size=512m,mode=0711"
+      - "/tmp:size=128m,mode=1777"
+    environment:
+      ARGUS_RUN_MIGRATIONS: "false"
+      ARGUS_SANDBOX_TOKEN: ${ARGUS_SANDBOX_TOKEN}
+      ARGUS_SANDBOX_WORKDIR: /work
+      ARGUS_SANDBOX_UID_POOL: "20000-20999"
+      ARGUS_SANDBOX_SOCKET_DIR: /run/argus-sandbox
+    # No network at all: agent code can reach neither the internet nor the API, database or cache.
+    # The API talks to the sandbox over a Unix socket on the shared sandboxsock volume.
+    network_mode: none
+    volumes: ["sandboxsock:/run/argus-sandbox"]
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(4); s.connect("/run/argus-sandbox/sandbox.sock"); s.sendall(b"GET /health HTTP/1.0\r\nHost: sandbox\r\n\r\n"); sys.exit(0 if b" 200 " in s.recv(64) else 1)']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 2g, pids: 256 }
+
+  # Agent runner: the vendors' official CLIs (claude, codex, gemini) as council agents. Opt-in:
+  # ./scripts/deploy.sh --with cli-agents (the cli-agents profile; the scripts fill
+  # ARGUS_CLI_AGENTS_ENABLED and ARGUS_RUNNER_TOKEN). --without removes it and keeps runnerhomes.
+  # Sign a user's CLI in with ./scripts/agent-login.sh <email> <claude|codex|gemini>.
+  runner:
+    <<: *hardening
+    profiles: ["cli-agents"]
+    image: ${ARGUS_IMAGE_REPO:-ghcr.io/lordprime/argus-council}/runner:${ARGUS_VERSION:-latest}
+    # Control API on a Unix socket in the shared runnersock volume (token-authenticated).
+    command: ["uvicorn", "argus.runner.server:app", "--uds", "/run/argus-runner/runner.sock", "--no-server-header"]
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    environment:
+      ARGUS_RUNNER_TOKEN: ${ARGUS_RUNNER_TOKEN:-}
+      ARGUS_RUNNER_HOME_ROOT: /home/runner/users
+      ARGUS_RUNNER_MAX_CONCURRENCY: ${ARGUS_RUNNER_MAX_CONCURRENCY:-8}
+      ARGUS_RUNNER_MAX_PER_USER: ${ARGUS_RUNNER_MAX_PER_USER:-4}
+      # Optional egress proxy that allow-lists the vendor API hosts (recommended).
+      HTTPS_PROXY: ${ARGUS_RUNNER_HTTPS_PROXY:-}
+      NO_PROXY: ${ARGUS_RUNNER_NO_PROXY:-}
+    # Per-user HOMEs (each CLI's own login state and sessions). Never mounted into any other service.
+    volumes: ["runnerhomes:/home/runner/users", "runnersock:/run/argus-runner"]
+    # Egress only, for the vendor APIs. No listening port, no Docker socket, and no route to the
+    # database, cache, sandbox or API (the API reaches the runner over the socket).
+    networks: [runner_egress]
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(4); s.connect("/run/argus-runner/runner.sock"); s.sendall(b"GET /health HTTP/1.0\r\nHost: runner\r\n\r\n"); sys.exit(0 if b" 200 " in s.recv(64) else 1)']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 4g, pids: 512 }
+
+  # Live browser: read-only browsing sessions for council agents (agent-browser and Chrome for
+  # Testing). Opt-in: ./scripts/deploy.sh --with browser (the browser profile, with egress below;
+  # the scripts fill ARGUS_BROWSER_URL and ARGUS_BROWSER_TOKEN, see the api service).
+  browser:
+    <<: *hardening
+    profiles: ["browser"]
+    image: ${ARGUS_IMAGE_REPO:-ghcr.io/lordprime/argus-council}/browser:${ARGUS_VERSION:-latest}
+    # Control API on a Unix socket in the shared browsersock volume (token-authenticated).
+    command: ["uvicorn", "argus.browser.server:app", "--uds", "/run/argus-browser/browser.sock", "--no-server-header"]
+    stop_grace_period: 20s
+    read_only: true
+    # Chrome profiles, agent-browser's sockets and screenshots; all gone when the container stops.
+    # noexec: Chrome, its helpers and agent-browser all run from the image (/opt/chrome, /usr/local/bin).
+    tmpfs: ["/tmp:size=1g,noexec,nosuid,nodev"]
+    shm_size: 1g
+    environment:
+      ARGUS_BROWSER_TOKEN: ${ARGUS_BROWSER_TOKEN:-}
+      # DEBUG logs every CDP target the guard attaches and each command it sends (troubleshooting).
+      ARGUS_LOG_LEVEL: ${ARGUS_BROWSER_LOG_LEVEL:-INFO}
+      ARGUS_BROWSER_MAX_SESSIONS: ${ARGUS_BROWSER_MAX_SESSIONS:-4}
+      ARGUS_BROWSER_SESSIONS_PER_RUN: ${ARGUS_BROWSER_SESSIONS_PER_RUN:-2}
+      ARGUS_BROWSER_IDLE_TIMEOUT_S: ${ARGUS_BROWSER_IDLE_TIMEOUT_S:-300}
+      # Shared with the api service (see there), so both sides agree on how long an action may take.
+      ARGUS_BROWSER_ACTION_TIMEOUT_S: ${ARGUS_BROWSER_ACTION_TIMEOUT_S:-30}
+      # The only way out. The service refuses to start a browser without a proxy.
+      ARGUS_BROWSER_PROXY: http://egress:3128
+      # Chrome's own sandbox needs user namespaces, which the default seccomp profile refuses (and
+      # no-new-privileges rules out its setuid fallback): the container is the sandbox instead.
+      ARGUS_BROWSER_CHROME_EXTRA_ARGS: "--no-sandbox"
+    volumes: ["browsersock:/run/argus-browser"]
+    # browser_net is internal: no route to the internet, the API, the database, the cache, the
+    # sandbox or the runner. Pages load only through egress, which refuses private addresses.
+    networks: [browser_net]
+    depends_on:
+      egress: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(4); s.connect("/run/argus-browser/browser.sock"); s.sendall(b"GET /health HTTP/1.0\r\nHost: browser\r\n\r\n"); sys.exit(0 if b" 200 " in s.recv(64) else 1)']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 3g, pids: 512 }
+
+  # The browser's only route out: a forward proxy that resolves every host itself, refuses
+  # private, loopback, link-local and reserved addresses (no switch), pins the checked address,
+  # and serves only CONNECT to ports 80/443 and plain http GETs on port 80 (argus/egress/proxy.py).
+  egress:
+    <<: *hardening
+    profiles: ["browser"]
+    image: ${ARGUS_IMAGE_REPO:-ghcr.io/lordprime/argus-council}/api:${ARGUS_VERSION:-latest}
+    command: ["python", "-m", "argus.egress.proxy"]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,noexec,nosuid"]
+    environment:
+      ARGUS_RUN_MIGRATIONS: "false"
+    networks: [browser_net, browser_egress]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 3128), timeout=4).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m, pids: 256 }
+
+volumes:
+  pgdata:
+  redisdata:
+  argusdata:
+  sandboxsock:
+  runnerhomes:
+  runnersock:
+  browsersock:
+
+networks:
+  backend:
+    internal: true # no egress: database and cache only
+  frontend:
+  runner_egress: # the runner's route to the vendor APIs (and nothing else)
+  browser_net:
+    internal: true # browser <-> egress only: the browser has no other way out
+  browser_egress: # egress -> the internet (private addresses are refused by the proxy itself)

@@ -62,6 +62,34 @@ jobs:
           ARGUS_TEST_REDIS_URL: redis://localhost:6379/0
         run: uv run pytest -q
 
+  lab:
+    # The Lab's instrument checks on this commit: default parity, oracles, leak canary, scripted
+    # calibration and the A/A test. Scripted models only, so no key and no cost. Run on every pull
+    # request, not by path: almost any backend change can alter what a trial does.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.32"
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - name: Checks C1 to C5
+        env:
+          ARGUS_DATABASE_URL: sqlite+aiosqlite:///${{ runner.temp }}/lab.db
+        run: |
+          set -o pipefail
+          uv run argus-lab check --ids C1 C2 C3 C4 C5 | tee "$RUNNER_TEMP/checks.txt"
+          # A check that did not run is not a check that passed.
+          test "$(grep -cE '^ *C[1-5] +pass ' "$RUNNER_TEMP/checks.txt")" -eq 5
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -98,7 +126,7 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
-    needs: [backend, frontend, scripts]
+    needs: [backend, lab, frontend, scripts]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,12 +138,20 @@ jobs:
           context: backend
           load: true
           tags: argus-council/api:ci
+          build-args: ARGUS_COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # Every image's runtime stage installs pending OS security updates (`apt-get upgrade`,
           # `apk upgrade` for web). From the cache it would replay an old upgrade and ship packages
           # fixed since (Trivy fails the job), so that stage is always rebuilt. Earlier stages stay cached.
           no-cache-filters: runtime
+      - name: Lab worker smoke test (command and dependencies in the API image, commit recorded)
+        run: |
+          run() { docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+            --network none -e ARGUS_RUN_MIGRATIONS=false argus-council/api:ci "$@"; }
+          run argus-lab worker --help
+          run python -c "import argus.research.stats, numpy, scipy.stats, pyarrow.parquet; print('lab imports')"
+          test "$(run cat /app/COMMIT)" = "$GITHUB_SHA"
       - name: Build web image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

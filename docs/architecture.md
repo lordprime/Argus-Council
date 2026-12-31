@@ -40,7 +40,15 @@ flowchart TB
 
     api --> pg
     api --> redis
+    subgraph labbox [lab-worker container, opt-in profile]
+        lw["lab-worker<br/>argus-lab worker:<br/>the same runtime, trial by trial"]
+    end
+
     api -->|"token, Unix socket"| br
+    lw --> pg
+    lw --> redis
+    lw -->|token| sb
+    lw -->|HTTPS| llm
     br --> eg
     eg -->|"HTTP/HTTPS, 80 and 443"| web2([Public web])
     runtime -->|token-authenticated| sb
@@ -56,6 +64,7 @@ flowchart TB
 | `sandbox` | `argus-council/api` | sandbox (internal) | `uvicorn argus.sandbox.server:app`; tmpfs work area, CPU, memory and pid limits |
 | `browser` | `argus-council/browser` (released: `ghcr.io/lordprime/argus-council/browser`) | browser (internal) | Opt-in (compose profile `browser`). Chrome for Testing driven by agent-browser, behind `argus.browser.server` on a Unix socket shared with the API; amd64 only; read-only root filesystem, tmpfs for Chrome profiles |
 | `egress` | `argus-council/api` | browser (internal), browser_egress | Opt-in (profile `browser`). `python -m argus.egress.proxy`, the browser's only way out; refuses private, loopback, link-local and reserved addresses, and ports other than 80 and 443 |
+| `lab-worker` | `argus-council/api` | backend, frontend | Opt-in (profile `lab`). `argus-lab worker`: leases the trials of running [Lab](concepts/lab.md) stages from the database and runs them with the API's runtime; shares the `argusdata` volume and the sandbox socket; no port |
 | `postgres` | `postgres:19-alpine` | backend (internal) | Database volume `pgdata`, mounted at `/var/lib/postgresql` |
 | `redis` | `redis:7-alpine` | backend (internal) | Password, LRU eviction, append-only file, `FLUSHALL` and `CONFIG` disabled |
 
@@ -65,7 +74,7 @@ the sandbox. The API drives the browser over a token-protected Unix socket, and 
 to the web UI only while someone watches ([Browser view](run-views.md#the-browser-view)).
 
 Every container runs with `no-new-privileges`, all capabilities dropped, an init process and
-log rotation; `api`, `web` and `sandbox` also have read-only root filesystems. The `backend` and
+log rotation; `api`, `web`, `sandbox` and `lab-worker` also have read-only root filesystems. The `backend` and
 `sandbox` networks are `internal: true`, so the database, cache and sandbox have no route out.
 
 | Layer | Implementation |
@@ -99,8 +108,9 @@ stateDiagram-v2
     failed --> [*]
 ```
 
-On startup the API marks any run still `queued`, `running` or `paused` from a previous process
-as `failed` with the reason "Interrupted by a server restart". When a run reaches a terminal
+On startup the API marks any run of its own still `queued`, `running` or `paused` from a previous
+process as `failed` with the reason "Interrupted by a server restart". Runs that the lab worker drives
+(`runs.executor`) are not touched. When a run reaches a terminal
 status, the runtime writes its usage (cost, tokens, steps, LLM calls, runtime), sends the
 matching webhook (`run.completed`, `run.failed`, `run.halted` or `run.cancelled`) and creates an
 in-app notification for completed, failed and halted runs.
@@ -387,6 +397,7 @@ an `EventSource`, so it first exchanges its bearer token for a short-lived ticke
 | `backend/argus/providers/` | Anthropic SDK, OpenAI-compatible and Gemini clients, the mock provider, pricing and health checks |
 | `backend/argus/tools/` | Agent tools: notes and artifacts, web, code and shell, skills, knowledge, long-term memory and the per-run scratchpad, council communication and debate, helpers (`spawn`), the knowledge graph, remote agents, sub-councils |
 | `backend/argus/protocols/` | MCP server and client, A2A server and client, JSON-RPC helpers |
+| `backend/argus/research/` | [The Lab](concepts/lab.md), an optional package: study packs (`packs/`), protocols, the trial queue and worker, budgets, checks, datasets and scoring, statistics, results, the `argus-lab` command. The rest of Argus does not depend on it |
 | `backend/argus/skills/` | `SKILL.md` packages, the built-in skills and the marketplace catalogue |
 | `backend/argus/knowledge/` | Text extraction, chunking and BM25 ranking; long-term agent memory (`memory.py`: scoring, decay, MMR, run episodes) |
 | `backend/argus/services/` | Ledger, exports, webhooks, notifications, retention, account export and erasure, audit |
