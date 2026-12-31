@@ -18,6 +18,7 @@ from argus.core.logging import get_logger
 from argus.db.models import Run
 from argus.providers.types import Usage
 from argus.runtime.events import TERMINAL_STATUSES, Envelope
+from argus.runtime.exposure import SINK
 from argus.runtime.guardrails import GuardrailEngine, Guardrails
 from argus.runtime.seeds import derived_seed
 from argus.services import autocouncil
@@ -99,6 +100,9 @@ class SubCouncilTool(Tool):
             return ToolResult.error(
                 f"Sub-council depth limit reached ({rails.max_subcouncil_depth}); do the task yourself."
             )
+        if parent.extra.get(SINK) is not None:
+            # Its calls would belong to another run, outside the record this one keeps.
+            return ToolResult.error("This run records its prompts, so it has no sub-councils.")
         child_rails = Guardrails.resolve(rails.model_dump()).clamp_to(rails)
         usd, tokens = child_budget(parent.engine, child_rails)
         if usd is not None and usd <= 0:

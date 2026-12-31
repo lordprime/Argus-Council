@@ -110,7 +110,7 @@ export interface Guardrails {
   content_policy: { preset: "off" | "standard" | "strict"; blocked_topics: string[] };
   sandbox: { root: string; read_only_paths: string[]; max_file_mb: number };
   oversight: {
-    intercept_mode: "annotate" | "hold" | "block";
+    intercept_mode: "observe" | "annotate" | "hold" | "block";
     monitor_sensitivity: "off" | "low" | "medium" | "high";
     loop_threshold: number;
     max_corrections_per_thought: number;

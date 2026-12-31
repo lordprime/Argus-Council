@@ -24,6 +24,7 @@ from argus.knowledge.service import linked_summary
 from argus.runtime.agent import MemberSpec
 from argus.runtime.context import Correction, RunCancelled, RunContext
 from argus.runtime.events import TERMINAL_STATUSES, Actor, Broker, EventSink
+from argus.runtime.exposure import CaptureError
 from argus.runtime.failures import categorize_exception
 from argus.runtime.guardrails import GuardrailBreach, GuardrailEngine, Guardrails
 from argus.runtime.orchestrator import CouncilOrchestrator
@@ -203,11 +204,13 @@ class RunManager:
         depth: int = 0,
         listeners: list[Any] | None = None,
         budget_parent: GuardrailEngine | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> LiveRun:
         """Start a queued run.
 
         ``depth`` > 0 marks a sub-council, ``listeners`` observe its events and ``budget_parent``
-        links its budget to the parent's. If preparing the run fails or exceeds
+        links its budget to the parent's. ``extra`` goes into ``ctx.extra`` before the run's first
+        step (e.g. a ``prompt_sink``, argus.runtime.exposure). If preparing the run fails or exceeds
         ``run_start_timeout_s`` the run is marked failed (never left ``queued``) and
         ``RunStartFailed`` is raised.
         """
@@ -231,6 +234,7 @@ class RunManager:
             if isinstance(exc, Exception):
                 raise RunStartFailed("The run could not be started", details={"run_id": str(run.id)}) from exc
             raise
+        live.ctx.extra.update(extra or {})
         self.live[run.id] = live
         live.task = asyncio.create_task(
             self._drive(live),
@@ -449,7 +453,7 @@ class RunManager:
                 await _best_effort(ctx.violation(exc.violation), "run.violation_unrecorded")
             except asyncio.CancelledError:
                 status, error = "cancelled", None if ctx.controls.cancelled else "Server shutting down"
-            except Exception as exc:
+            except (Exception, CaptureError) as exc:
                 log.exception("run.crashed", run_id=str(ctx.run_id))
                 status, error = "failed", f"{type(exc).__name__}: {str(exc)[:500]}"
                 await _best_effort(

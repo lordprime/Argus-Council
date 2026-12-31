@@ -155,6 +155,8 @@ async def create_and_start_run(
             "name": "Ad-hoc council",
             "members": autocouncil.snapshot_members(seats),
         }
+        for member, seat in zip(snapshot["members"], data.seats, strict=True):
+            member["config"].update(seat.seat_config())
         mode = data.mode
     elif data.auto_council or data.auto_models:
         size = data.size or (autocouncil.MAX_SEATS if data.auto_council else DEFAULT_SIZES.get(data.mode, 5))

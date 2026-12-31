@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from argus.runtime.exposure import include
 from argus.tools.base import StrList, Tool, ToolCallContext, ToolResult
 
 
@@ -66,6 +67,7 @@ class NotesRead(Tool):
         notes = notes[-args.limit :]
         if not notes:
             return ToolResult("No notes yet.")
+        include("notes", *(n["id"] for n in notes))
         lines = [
             f"#{n['id']} [{n['author']}] {n['title']}\n{n['body']}"
             + (f"\nSource: {n['source']}" if n["source"] else "")
