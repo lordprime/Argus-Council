@@ -8,6 +8,7 @@ import importlib
 import json
 import uuid
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -267,21 +268,73 @@ def prompt_reasons(m: Manifest, pack: Any) -> list[Reason]:
     return out
 
 
+async def last_paid_stage(db: AsyncSession, study_id: uuid.UUID) -> tuple[str, datetime] | None:
+    """The stage with a model that ended last, and when. A check that reads the study's trials and ran
+    before it has not seen them."""
+    q = (
+        select(LabStage.stage, LabStage.finished_at)
+        .where(
+            LabStage.study_id == study_id,
+            LabStage.data_class != "scripted",
+            LabStage.finished_at.is_not(None),
+        )
+        .order_by(LabStage.finished_at.desc())
+        .limit(1)
+    )
+    row = (await db.execute(q)).first()
+    return None if row is None else (row.stage, _utc(row.finished_at))
+
+
+def outdated(check_id: str, ran_at: datetime, last: tuple[str, datetime] | None) -> str | None:
+    """Why a passing result no longer counts, if it judges trials that came after it."""
+    if last is None:
+        return None
+    trial_checks = importlib.import_module("argus.research.checks").READS_TRIALS
+    if check_id not in trial_checks or _utc(ran_at) >= last[1]:
+        return None
+    return f"Check {check_id} ran before the {last[0]} stage ended. Run it again."
+
+
+def unseen(check: LabCheck, stage: str) -> str | None:
+    """Why a passing result does not cover ``stage``: what it had to look at was not here yet."""
+    why = (check.evidence or {}).get("waiting", {}).get(stage)
+    return f"Check {check.check_id} has not covered the {stage} stage. {why}" if why else None
+
+
+def _utc(value: datetime) -> datetime:
+    """SQLite gives naive times back; every time in the database is UTC."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 async def check_reasons(
-    db: AsyncSession, check_ids: Iterable[str], commit: str, settings: str
+    db: AsyncSession,
+    check_ids: Iterable[str],
+    commit: str,
+    settings: str,
+    study_id: uuid.UUID | None = None,
 ) -> list[Reason]:
-    """The required checks whose newest result does not count for this commit and these settings."""
+    """The required checks whose newest result does not count for this commit and these settings. With
+    a ``study_id``, results of another study with the same settings do not count either."""
     out = []
+    last_paid = await last_paid_stage(db, study_id) if study_id is not None else None
     for check_id in check_ids:
         rows = select(LabCheck).where(LabCheck.check_id == check_id).order_by(LabCheck.created_at.desc())
+        if study_id is not None:
+            rows = rows.where((LabCheck.study_id == study_id) | LabCheck.study_id.is_(None))
         here = rows.where(LabCheck.commit == commit, LabCheck.settings_hash == settings)
         last = (await db.execute(here.limit(1))).scalar_one_or_none()
         if last is not None and last.status in _SATISFIED:
+            if old := outdated(check_id, last.created_at, last_paid):
+                out.append(Reason(code="check_stale", text=old, check_id=check_id))
+            elif gap := unseen(last, "confirm"):
+                out.append(Reason(code="check_missing", text=gap, check_id=check_id))
             continue
         if last is not None and last.status == "fail":
             code, text = "check_failed", f"Check {check_id} failed. {last.summary}".strip()
-        elif last is None and (old := (await db.execute(rows.limit(1))).scalar_one_or_none()):
-            other = "another commit" if old.commit != commit else "other settings"
+        elif last is not None and last.status == "not_run":
+            code, text = "check_missing", f"Check {check_id} could not run. {last.summary}".strip()
+        elif last is None and (other_run := (await db.execute(rows.limit(1))).scalar_one_or_none()):
+            other = "another commit" if other_run.commit != commit else "other settings"
             code, text = "check_stale", f"Check {check_id} last ran on {other}. Run it again."
         else:
             code, text = "check_missing", f"Check {check_id} has not run."
@@ -300,7 +353,12 @@ def _tree_reasons(commit: str, changed: list[str]) -> list[Reason]:
 
 
 async def freeze_reasons(
-    db: AsyncSession, m: Manifest, *, pack: Any = None, required: RequiredChecks | None = None
+    db: AsyncSession,
+    m: Manifest,
+    *,
+    pack: Any = None,
+    required: RequiredChecks | None = None,
+    study_id: uuid.UUID | None = None,
 ) -> list[Reason]:
     """Everything that stands between this manifest and its freeze, not only the first thing."""
     pack = pack if pack is not None else load_pack(m.pack.name)
@@ -315,7 +373,7 @@ async def freeze_reasons(
     commit = await asyncio.to_thread(provenance.code_commit)
     out += _tree_reasons(commit, await asyncio.to_thread(provenance.dirty_files))
     settings = provenance.settings_hash(m)
-    return out + await check_reasons(db, required(pack, "confirm"), commit, settings)
+    return out + await check_reasons(db, required(pack, "confirm"), commit, settings, study_id)
 
 
 async def freeze(
@@ -337,7 +395,7 @@ async def freeze(
     if protocol.frozen_at is not None:
         raise Conflict(f"Version {protocol.version} is already frozen. Save a new draft to continue")
     m = stored_manifest(protocol)
-    if reasons := await freeze_reasons(db, m, pack=pack, required=required):
+    if reasons := await freeze_reasons(db, m, pack=pack, required=required, study_id=study_id):
         raise FreezeRefused(reasons)
     _write(protocol, m)
     protocol.commit = await asyncio.to_thread(provenance.code_commit)

@@ -3,7 +3,9 @@ arm, the model or the unit, and scoring a stored output again gives the same sco
 
 from __future__ import annotations
 
+import json
 import math
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -39,13 +41,35 @@ def blind(raw: Raw) -> Raw:
     return Raw(output=raw.output, failure=raw.failure, detail=kept)
 
 
+_RECORDS_KEPT = 256
+_records: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+
+async def _execute(text: str, truth: dict[str, Any], sandbox: Sandbox | None) -> dict[str, Any] | None:
+    """Run the hidden tests, once for each program: arms that share an outcome hand in the very same
+    text, and a solution at the edge of the time limit must not pass in one of them and fail in the
+    next."""
+    key = sha256_text(json.dumps([text, truth], sort_keys=True))
+    record = _records.get(key)
+    if record is None:
+        record = await get_oracle("hidden_tests").execute(text, truth, sandbox)
+        if record is None:
+            return None
+        _records[key] = record
+        while len(_records) > _RECORDS_KEPT:
+            _records.popitem(last=False)
+    return dict(record)
+
+
 async def score_attempt(
     pack: StudyPack, raw: Raw, truth: Any, *, sandbox: Sandbox | None = None
 ) -> list[Score]:
     """Score one attempt, after its raw output is stored. Hidden tests run here first; their record
     goes into ``raw.detail`` and must be saved with the attempt, or it cannot be scored again."""
     if isinstance(truth, dict) and truth.get("oracle") == "hidden_tests" and not raw.detail.get(EXECUTION):
-        if record := await get_oracle("hidden_tests").execute(raw.output, truth, sandbox):
+        read = getattr(pack, "answer", None)  # packs.base.PackHooks
+        text = read(raw.output) if read is not None else raw.output
+        if record := await _execute(text, truth, sandbox):
             raw.detail[EXECUTION] = record
     return pack.score(blind(raw), truth)
 
