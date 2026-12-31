@@ -36,6 +36,7 @@ from argus.agents.roles import ROLES
 from argus.core.logging import get_logger
 from argus.runtime.context import RunCancelled
 from argus.runtime.council_bus import _ref, a2a_message
+from argus.runtime.exposure import include
 from argus.runtime.guardrails import GuardrailBreach
 from argus.services.llm import Route
 from argus.tools.base import StrList, Tool, ToolCallContext, ToolResult
@@ -178,6 +179,7 @@ class Helper:
     task: asyncio.Task[None] | None = None
     status: str = "working"  # working | completed | failed | cancelled
     result: str = ""
+    reply_id: str | None = None  # the A2A message its result came back in
 
     @property
     def ok(self) -> bool:
@@ -250,6 +252,10 @@ class HelperPool:
             fallbacks=[f for f in fallbacks if (f.provider, f.model) != (route.provider, route.model)],
             effort=parent.effort,
             temperature=parent.temperature,
+            seed=parent.seed,
+            top_p=parent.top_p,
+            # These belong to one provider's API: another one could refuse them.
+            provider_params=parent.provider_params if route.provider == parent.provider else {},
             ephemeral=True,
             parent_id=parent.id,
         )
@@ -375,7 +381,11 @@ class HelperPool:
             async with run_slot(self.o.sem):
                 await bus._task_state(task, "working", spec.actor, step_id)
                 outcome = await self.o.runner(spec).run_task(
-                    self._prompt(helper), step_id=step_id, step_title=helper.title, phase=SPAWN_PHASE
+                    self._prompt(helper),
+                    step_id=step_id,
+                    step_title=helper.title,
+                    phase=SPAWN_PHASE,
+                    sources={"messages": [msg["messageId"]]},
                 )
             helper.status = "completed" if outcome.ok and outcome.text else "failed"
             helper.result = outcome.text or f"{spec.name} returned nothing ({outcome.reason})."
@@ -407,6 +417,7 @@ class HelperPool:
                 task_id=helper.task_id,
             )
             reply["metadata"]["spawned"] = True
+            helper.reply_id = reply["messageId"]
             task["history"].append(reply)
             if helper.ok:
                 task["artifacts"].append(
@@ -468,6 +479,7 @@ def _report(helpers: list[Helper]) -> str:
         if h.task is not None and not h.task.done():
             out.append(f"### {h.spec.name} ({h.spec.role}), task {h.task_id}: still working")
             continue
+        include("messages", h.reply_id)
         text = h.result if len(h.result) <= RESULT_CHARS else h.result[:RESULT_CHARS] + "\n[truncated]"
         out.append(f"### {h.spec.name} ({h.spec.role}), task {h.task_id}: {h.status}\n{text}")
     return "\n\n".join(out)

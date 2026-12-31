@@ -20,6 +20,7 @@ from argus.providers.types import (
     StreamEvent,
     ToolCall,
     Usage,
+    with_provider_params,
 )
 
 _FINISH: dict[str, FinishReason] = {
@@ -29,6 +30,9 @@ _FINISH: dict[str, FinishReason] = {
     "RECITATION": "refusal",
     "PROHIBITED_CONTENT": "refusal",
 }
+
+# generationConfig.seed is a 32-bit signed integer; a longer seed is reduced to it, always the same way.
+_SEED_RANGE = 2**31
 
 # Models that think (2.5 and later) return thought summaries only when asked (includeThoughts).
 _THINKING_MODEL = re.compile(r"gemini-(?:2\.5|[3-9])")
@@ -98,6 +102,10 @@ class GeminiProvider(Provider):
         cfg: dict[str, Any] = {"maxOutputTokens": req.max_tokens}
         if req.temperature is not None:
             cfg["temperature"] = req.temperature
+        if req.top_p is not None:
+            cfg["topP"] = req.top_p
+        if req.seed is not None:
+            cfg["seed"] = req.seed % _SEED_RANGE
         if req.stop:
             cfg["stopSequences"] = req.stop
         if req.json_mode:
@@ -120,9 +128,9 @@ class GeminiProvider(Provider):
                     ]
                 }
             ]
-        return body
+        return with_provider_params(body, req.provider_params)
 
-    def _parse(self, model: str, data: dict[str, Any]) -> CompletionResponse:
+    def _parse(self, model: str, data: dict[str, Any], seed: int | None = None) -> CompletionResponse:
         cand = (data.get("candidates") or [{}])[0]
         text, thinking, calls = [], [], []
         for part in (cand.get("content") or {}).get("parts") or []:
@@ -155,6 +163,8 @@ class GeminiProvider(Provider):
             tool_calls=calls,
             finish_reason=finish,
             usage=usage,
+            served_model=data.get("modelVersion") or "",
+            seed_applied=None if seed is None else True,
         )
 
     def _path(self, model: str, method: str) -> str:
@@ -170,7 +180,7 @@ class GeminiProvider(Provider):
             raise ProviderError(f"{self.name}: connection error", provider=self.name, retryable=True) from exc
         if resp.status_code >= 400:
             raise ProviderError.from_status(self.name, resp.status_code, resp.text)
-        return self._parse(request.model, resp.json())
+        return self._parse(request.model, resp.json(), request.seed)
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[StreamEvent]:
         merged: dict[str, Any] = {"candidates": [{"content": {"parts": []}}]}
@@ -204,7 +214,7 @@ class GeminiProvider(Provider):
             raise ProviderError(
                 f"{self.name}: stream interrupted", provider=self.name, retryable=True
             ) from exc
-        response = self._parse(request.model, merged)
+        response = self._parse(request.model, merged, request.seed)
         for c in response.tool_calls:
             yield StreamEvent(type="tool_call", tool_call=c)
         yield StreamEvent(type="done", response=response)

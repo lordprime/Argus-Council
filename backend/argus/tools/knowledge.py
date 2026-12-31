@@ -46,9 +46,16 @@ async def _scope(ctx: ToolCallContext) -> dict[str, Any]:
     if isinstance(allowed, list):
         wanted = {str(a) for a in allowed} | linked
         kbs = [k for k in kbs if str(k.id) in wanted or k.name in wanted or k.kind == "library"]
+    if ctx.run.kind != "user":  # only what the protocol linked: the rest changes with the owner's work
+        kbs = [k for k in kbs if str(k.id) in linked]
     scope = {"council_id": council_id, "kbs": {k.name: k.id for k in kbs}}
     ctx.run.extra[_SCOPE_KEY] = scope
     return scope
+
+
+def _no_memory(ctx: ToolCallContext, scope: dict[str, Any]) -> bool:
+    """A lab run without a council of its own: its memory would be the owner's council-less notes."""
+    return ctx.run.kind != "user" and scope["council_id"] is None
 
 
 def _kb_name(name: str, kbs: dict[str, uuid.UUID]) -> str | None:
@@ -251,6 +258,8 @@ class MemoryWrite(Tool):
 
     async def run(self, args: Args, ctx: ToolCallContext) -> ToolResult:
         scope = await _scope(ctx)
+        if _no_memory(ctx, scope):
+            return ToolResult.error("This council has no long-term memory.")
         now = datetime.now(UTC)
         supersedes = None
         if args.supersedes:
@@ -304,6 +313,8 @@ class MemorySearch(Tool):
 
     async def run(self, args: Args, ctx: ToolCallContext) -> ToolResult:
         scope = await _scope(ctx)
+        if _no_memory(ctx, scope):
+            return ToolResult.error("This council has no long-term memory.")
         async with ctx.run.sessionmaker() as s:
             ranked = await service.search_memory(
                 s,
