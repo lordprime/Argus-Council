@@ -54,6 +54,16 @@ dev = [
     "mypy>=1.11",
     "respx>=0.21",
 ]
+# The Argus Lab (argus.research): arrays, exact tests and Parquet. The API image installs it for the
+# lab-worker service; everything else runs without it.
+lab = [
+    "numpy>=2.1",
+    "scipy>=1.14",
+    "pyarrow>=18",
+]
+
+[tool.uv]
+default-groups = ["dev", "lab"]
 
 [build-system]
 requires = ["hatchling"]
