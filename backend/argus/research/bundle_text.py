@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 DATA_CLASS_TEXT = {
@@ -13,6 +13,24 @@ DATA_CLASS_TEXT = {
     "replication": "replication (fresh units and seeds)",
 }
 VOID_LIMIT = 0.02  # evidence rule 5
+
+
+# ---------------------------------------------------------------- CSV
+def csv_cell(value: Any) -> str:
+    """One cell. A text that a spreadsheet would run as a formula gets an apostrophe in front, and so
+    does one that starts with an apostrophe, so ``verify.cell`` can take it off again. Numbers stay
+    numbers: a negative one is no formula."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return repr(value)
+    if value[:1] in ("=", "+", "-", "@", "\t", "\r", "\n", "'"):
+        value = "'" + value
+    if any(c in value for c in ',"\r\n'):
+        return '"' + value.replace('"', '""') + '"'
+    return str(value)
 
 
 # ---------------------------------------------------------------- captions
@@ -88,13 +106,13 @@ def p_text(value: float | None) -> str:
     return "$<$0.001" if value < 0.001 else f"{value:.3f}"
 
 
-def _interval(r: dict[str, Any]) -> str:
+def interval(r: dict[str, Any]) -> str:
     if r["ci_low"] is None:
         return "--"
     return f"[{number(r['ci_low'])}, {number(r['ci_high'])}]"
 
 
-def _table(columns: str, head: Sequence[str], body: Iterable[Sequence[str]], text: str, label: str) -> str:
+def table(columns: str, head: Sequence[str], body: Iterable[Sequence[str]], text: str, label: str) -> str:
     lines = [
         "% Needs \\usepackage{booktabs}",
         r"\begin{table}[htbp]",
@@ -118,6 +136,9 @@ _KINDS = {
     "secondary": "Secondary contrasts, paired by unit.",
     "exploratory": "Exploratory contrasts, not in the protocol; p values are not adjusted.",
     "descriptive": "Outcomes by condition.",
+    "by_dataset": "Contrasts in each dataset by itself: a description, with p values that are not adjusted.",
+    "heterogeneity": "Does the effect differ between datasets? The standard deviation of their effects.",
+    "rates_by_dataset": "Outcomes by condition, in each dataset by itself.",
 }
 
 
@@ -125,8 +146,11 @@ def slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower() or "x"
 
 
-def tables(stage: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, str]:
-    """File name -> LaTeX: the trials of the stage, and per model the contrasts and the rates."""
+def tables(
+    stage: dict[str, Any], results: list[dict[str, Any]], more: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """File name -> LaTeX: the trials of the stage, and per model the contrasts and the rates, then
+    ``more``."""
     prefix = f"tab:{slug(stage['study']['key'])}-{stage['stage']}-r{stage['repeat']}"
     rows = [
         [tex(c["condition"]), tex(c["model_key"]), *(str(c[k]) for k in ("trials", "done", "failed", "void"))]
@@ -134,48 +158,60 @@ def tables(stage: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, st
     ]
     head = ["Condition", "Model", "Planned", "Done", "Failed", "Void"]
     text = caption(stage, "Trials by condition. Failed trials are part of the done ones and count.")
-    out = {"trials.tex": _table("llrrrr", head, rows, text, f"{prefix}-trials")}
+    out = {"trials.tex": table("llrrrr", head, rows, text, f"{prefix}-trials")}
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in results:
-        groups.setdefault((r["kind"], r["model_key"]), []).append(r)
+        rate = r["kind"] == "by_dataset" and "test" not in r["detail"]
+        groups.setdefault(("rates_by_dataset" if rate else r["kind"], r["model_key"]), []).append(r)
     models = sorted({m for _, m in groups})
     for (kind, model), found in groups.items():
         # The number keeps two models apart whose names become the same file name.
-        name = f"{kind}-{models.index(model) + 1}-{slug(model)}"
+        name = f"{kind.replace('_', '-')}-{models.index(model) + 1}-{slug(model)}"
         who = "all models together" if model == "all" else f"model {model}"
         text = caption(stage, f"{_KINDS[kind]} Results for {who}.", model)
         levels = sorted({f"{100 * r['detail']['level']:.4g}%" for r in found if r["detail"].get("level")})
         text += f" Intervals: {' and '.join(levels)}." if levels else ""
-        if kind == "descriptive":
-            head = ["Outcome", "Condition", "Estimate", "Interval", "Units"]
+        if kind in ("descriptive", "rates_by_dataset"):
+            split = kind == "rates_by_dataset"
+            head = ["Outcome", *["Dataset"] * split, "Condition", "Estimate", "Interval", "Units"]
             body = [
                 [
                     tex(r["detail"]["outcome"]),
+                    *[tex(r["detail"].get("dataset", ""))] * split,
                     tex(r["detail"]["arms"][0]),
                     number(r["estimate"]),
-                    _interval(r),
+                    interval(r),
                     str(r["n"]),
                 ]
                 for r in found
             ]
-            out[f"{name}.tex"] = _table("llrrr", head, body, text, f"{prefix}-{name}")
+            out[f"{name}.tex"] = table("lllrrr" if split else "llrrr", head, body, text, f"{prefix}-{name}")
             continue
         if adjustment := {r["detail"].get("adjustment") for r in found} - {None, "none"}:
             text += f" Adjusted p: {', '.join(sorted(adjustment))}."  # type: ignore[arg-type]
-        head = ["Contrast", "Comparison", "Difference", "Interval", "$p$", "Adjusted $p$", "Units"]
+        head = [
+            "Contrast",
+            "Comparison",
+            "Spread" if kind == "heterogeneity" else "Difference",
+            "Interval",
+            "$p$",
+            "Adjusted $p$",
+            "Units",
+        ]
         body = [
             [
                 tex(r["contrast"]),
                 tex(r["label"]),
                 number(r["estimate"]),
-                _interval(r),
+                interval(r),
                 p_text(r["p_value"]),
                 p_text(r["p_adjusted"]),
                 str(r["n"]),
             ]
             for r in found
         ]
-        out[f"{name}.tex"] = _table("llrrrrr", head, body, text, f"{prefix}-{name}")
+        out[f"{name}.tex"] = table("llrrrrr", head, body, text, f"{prefix}-{name}")
+    out |= more or {}
     inputs = "".join(f"\\input{{{name.removesuffix('.tex')}}}\n" for name in out)
     out["preview.tex"] = (
         "% Shows every table: run pdflatex preview.tex in a copy of this folder.\n"
@@ -315,10 +351,13 @@ def readme(stage: dict[str, Any], notes: Sequence[str]) -> str:
         lines += [
             "| `data/scores` | What the oracle said, blind to the condition |",
             "| `data/outcomes` | The value of each done trial as the analysis uses it |",
+            "| `data/measures` | Everything measured about each done trial, one row each |",
             "| `data/prompts.jsonl`, `data/outputs.jsonl` | The exact texts, one per line with its SHA-256 |",
             "| `data/items.jsonl` | Benchmark items the trials used, if any |",
             "| `results.json` | Every result, with the query and the hash of the trials it rests on |",
             "| `tables/` | The results as LaTeX (needs `booktabs`) and CSV |",
+            "| `tables/correlations.csv`, `analysis/correlations.R` | Correlations between measures, if any "
+            "were computed, and a script that works them out again in R. They do not show cause |",
             "| `analysis/mixed_model.R` | A mixed logistic model, as a sensitivity check only |",
         ]
     lines += [

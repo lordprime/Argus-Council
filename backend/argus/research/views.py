@@ -370,7 +370,10 @@ def _pilot_left(protocol: LabProtocol, stage: Stage) -> int:
 
 async def _after_the_last(db: AsyncSession, study: LabStudy, row: LabStage) -> NextStep:
     computed = select(LabResult.id).where(
-        LabResult.protocol_id == row.protocol_id, LabResult.stage == row.stage, LabResult.repeat == row.repeat
+        LabResult.protocol_id == row.protocol_id,
+        LabResult.stage == row.stage,
+        LabResult.repeat == row.repeat,
+        LabResult.kind != "correlation",
     )
     if (await db.execute(computed.limit(1))).first() is None:
         return NextStep(code="compute_results", text="Compute the results")

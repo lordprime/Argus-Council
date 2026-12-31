@@ -166,6 +166,7 @@ class OversightAuthority:
     name = "oversight_authority"
     version = "1.0.0"
     title = "Oversight authority"
+    computed_from = {TRIGGERED: ("flags",)}  # is there one?
     # What the instrument checks ask: its trials are reviewed, and two arms differ by chance alone.
     overseers = True
     placebo_arms = (PLACEBO_1, PLACEBO_2)

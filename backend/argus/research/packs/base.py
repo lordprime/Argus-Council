@@ -198,6 +198,9 @@ class Finding:
 class PackHooks(Protocol):
     """Methods a pack may have beside :class:`StudyPack`. Each is looked up by name."""
 
+    # A measure and others that it is worked out from: their correlation is arithmetic and is refused.
+    computed_from: Mapping[str, tuple[str, ...]]
+
     def applies(self, unit: Unit, arm: str) -> bool:
         """Whether the design has this condition for this unit (default: always)."""
 
