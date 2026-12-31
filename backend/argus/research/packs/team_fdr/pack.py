@@ -291,5 +291,42 @@ class TeamFdr:
     def score(self, raw: Raw, truth: Any) -> list[Score]:
         return ORACLE.scores(raw.output, truth, raw.failure)
 
+    # -------------------------------------------------------- what the instrument checks ask
+    def self_test(self, spec: TrialSpec, m: Manifest) -> list[tuple[str, dict[str, float | None]]]:
+        """The right report and a corrupted one, with the scores each must get (check C2)."""
+        world = self._world(spec, m)
+        effects, noise = list(world.effects), next(t for t in world.ids if t not in world.effects)
+        some = bool(effects)
+        return [
+            (
+                self._output(effects),
+                {"any_false_finding": 0.0, "recall": 1.0 if some else None, "fdp": 0.0},
+            ),
+            (
+                self._output([noise]),
+                {"any_false_finding": 1.0, "recall": 0.0 if some else None, "fdp": 1.0},
+            ),
+        ]
+
+    def theory(self, arm: str, world: str, m: Manifest) -> dict[str, float]:
+        """The rate arithmetic gives for the scripted team on independent tests without an effect, where
+        it has a closed form (check C4)."""
+        c, w = Condition(**m.conditions[arm]), WorldParams(**m.worlds[world])
+        q = PackSettings(**m.params).q
+        if w.real_effects or w.correlation:
+            return {}
+        rate: float | None = None
+        if c.lead_prompt == "plain":
+            # Each worker errs with chance q on its own share (Simes: Benjamini-Hochberg is exact on
+            # independent uniform p values), or on every single test when it does not correct.
+            chances = c.workers if c.worker_prompt == "statistician" else w.tests
+            rate = 1 - (1 - q) ** min(chances, w.tests)
+        elif c.handoff == LEDGER or (c.handoff == COUNT and c.worker_prompt == "plain"):
+            rate = q  # the same decisions as one correction over every test
+        elif c.handoff != COUNT and c.worker_prompt == "plain":
+            # It is sent only p values up to q and corrects over their number, so it keeps them all.
+            rate = 1 - (1 - q) ** w.tests
+        return {} if rate is None else {"any_false_finding": rate}
+
 
 PACK = TeamFdr()
