@@ -260,8 +260,11 @@ describe("Register page", () => {
     expect(email).toHaveAccessibleDescription("Enter your email address");
     expect(screen.getByLabelText("Password")).toHaveAttribute("aria-invalid", "true");
 
+    // The summary takes focus in the next animation frame. Typing before that loses the letters to it.
+    const summary = screen.getByText("Fix 2 problems to create your account").closest("[tabindex='-1']");
+    await waitFor(() => expect(summary).toHaveFocus());
     await userEvent.type(email, "ada@example.com");
-    // Re-validation lands with the next render; on a slow runner that is after `type` resolves.
+    expect(email).toHaveValue("ada@example.com");
     await waitFor(() => expect(email).not.toHaveAttribute("aria-invalid"));
     expect(await screen.findByText("Fix 1 problem to create your account")).toBeInTheDocument();
     await noAxeViolations(container);
