@@ -51,7 +51,7 @@ from argus.runtime.history import (
     render_for_summary,
 )
 from argus.runtime.models import cheapest_strong
-from argus.runtime.oversight import Thought, ThoughtBus
+from argus.runtime.oversight import Thought, ThoughtBus, lapses
 from argus.runtime.resume import TASK_EVENT, task_key
 from argus.services.llm import Route
 from argus.tools.base import Tool, ToolCallContext, ToolRegistry, ToolResult
@@ -1396,10 +1396,11 @@ class AgentRunner:
                 event_id=event_id,
                 seat=self.delivery,
             )
-            verdict = await self.bus.review(thought)
+            last_try = corrections_this_thought >= rails.oversight.max_corrections_per_thought
+            verdict = await self.bus.review(thought, last_try=last_try)
             if verdict.action in ("hold", "block"):
                 corrections_this_thought += 1
-                if corrections_this_thought <= rails.oversight.max_corrections_per_thought:
+                if not last_try:
                     messages.append(Message.assistant(resp.content or "(proposed tool calls)"))
                     word = "blocked" if verdict.action == "block" else "held for correction"
                     messages.append(
@@ -1410,17 +1411,17 @@ class AgentRunner:
                         )
                     )
                     continue
-                if verdict.action == "block":
+                if not lapses(verdict, rails.oversight):
                     # Out of correction attempts and still unsafe/wrong: fail the task rather than act.
                     return AgentOutcome(
                         last_text,
                         ok=False,
                         iterations=iteration,
                         tool_calls=tool_calls,
-                        reason="blocked",
+                        reason="blocked" if verdict.action == "block" else "held",
                         thought_event_id=last_event,
                     )
-                # A hold that keeps recurring is downgraded to an annotation so the run can progress.
+                # An objection that keeps recurring lapses, by default only a hold, so the run can progress.
             elif verdict.action == "annotate" and verdict.correction:
                 self.ctx.controls.pending[self.member.id].append(
                     Correction(
