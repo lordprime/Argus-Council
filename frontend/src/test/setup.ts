@@ -5,7 +5,8 @@ import { afterEach } from "vitest";
 afterEach(() => cleanup());
 
 // jsdom lacks these browser APIs used by the UI.
-window.matchMedia ??= ((query: string) => ({
+// jsdom 31 has a matchMedia of its own that evaluates width queries; the tests state the layout they want.
+window.matchMedia = ((query: string) => ({
   matches: false, media: query, onchange: null, addListener() {}, removeListener() {},
   addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false,
 })) as typeof window.matchMedia;

@@ -181,7 +181,10 @@ async def _call_tool(request: Request, db, principal: Principal, name: str, args
     if name == "list_runs":
         limit = max(1, min(int(args.get("limit") or 10), 50))
         rows = await db.execute(
-            select(Run).where(Run.owner_id == principal.id).order_by(Run.created_at.desc()).limit(limit)
+            select(Run)
+            .where(Run.owner_id == principal.id, Run.kind == "user")
+            .order_by(Run.created_at.desc())
+            .limit(limit)
         )
         return _text(
             {
@@ -248,7 +251,7 @@ async def _dispatch(request: Request, db, principal: Principal, method: str, par
         rows = await db.execute(
             select(Artifact.run_id, Artifact.path, Artifact.mime)
             .join(Run, Run.id == Artifact.run_id)
-            .where(Run.owner_id == principal.id, Artifact.deleted.is_(False))
+            .where(Run.owner_id == principal.id, Run.kind == "user", Artifact.deleted.is_(False))
             .distinct()
             .limit(500)
         )

@@ -17,6 +17,7 @@ from argus.runtime.agent import AgentOutcome, AgentRunner, MemberSpec
 from argus.runtime.context import RunCancelled, RunContext
 from argus.runtime.council_bus import CouncilBus
 from argus.runtime.debate import Debate
+from argus.runtime.exposure import collecting, include
 from argus.runtime.failures import categorize_exception
 from argus.runtime.graph import UPSTREAM_CHARS, graph_for
 from argus.runtime.guardrails import GuardrailBreach, ReportPolicy
@@ -82,6 +83,7 @@ class Step:
     depends_on: list[str] = field(default_factory=list)
     status: str = "pending"
     output: str = ""
+    thought_event_id: str | None = None  # the ``thought.completed`` event ``output`` came from
 
 
 class CouncilOrchestrator:
@@ -96,7 +98,7 @@ class CouncilOrchestrator:
         self.bus = ThoughtBus(
             ctx,
             [
-                OverseerAgent(m.actor, m.provider, m.model, m.system_prompt, m.fallbacks)
+                OverseerAgent(m.actor, m.provider, m.model, m.system_prompt, m.fallbacks, m.sampling)
                 for m in self.overseers
             ],
         )
@@ -266,13 +268,15 @@ class CouncilOrchestrator:
         records the chars this avoids. Off: the raw outputs, as before (the last 24k chars).
         """
         deps = [d for d in self.steps if d.id in step.depends_on and d.output]
+        include("messages", *(d.thought_event_id for d in deps))
         raw = "\n\n".join(f"## {d.title} ({d.assignee.name})\n{d.output}" for d in deps)[-UPSTREAM_CHARS:]
         graph = graph_for(self.ctx, self.tools)
         if graph is None:
             return raw
         await graph.ready()
         sent = graph.upstream_digest(deps)
-        board_raw, board_sent = self.council.board_text_raw(), self.council.board_text()
+        with collecting(self.ctx):  # measured here, not shown: its notes are not in this text
+            board_raw, board_sent = self.council.board_text_raw(), self.council.board_text()
         await graph.context_saved(
             step.assignee, step.title, len(raw) + len(board_raw), len(sent) + len(board_sent)
         )
@@ -297,13 +301,15 @@ class CouncilOrchestrator:
                 raise
 
     async def _work_step(self, step: Step) -> None:
-        upstream = await self._upstream(step)
+        with collecting(self.ctx) as sources:
+            upstream = await self._upstream(step)
         try:
             outcome: AgentOutcome = await self.runner(step.assignee).run_task(
                 step.instructions,
                 step_id=step.id,
                 step_title=step.title,
                 context=upstream,
+                sources=sources,
             )
         except (ProviderError, NotFound) as exc:
             # A provider that keeps failing (after retries and fallbacks) or was removed fails
@@ -317,7 +323,7 @@ class CouncilOrchestrator:
                 {"member_id": step.assignee.id, "status": "idle"},
                 actor=step.assignee.actor,
             )
-        step.output = outcome.text
+        step.output, step.thought_event_id = outcome.text, outcome.thought_event_id
         if outcome.ok and outcome.text:
             # On the board, so members working in parallel see it at their next turn.
             await self.council.post_board(
@@ -510,6 +516,7 @@ class CouncilOrchestrator:
 
     # ------------------------------------------------------------ synthesise & vote
     def _work_so_far(self) -> str:
+        include("messages", *(s.thought_event_id for s in self.steps if s.output))
         work = "\n\n".join(
             f"## {s.title} — {s.assignee.name} [{s.status}]\n{s.output}" for s in self.steps if s.output
         )
@@ -524,10 +531,11 @@ class CouncilOrchestrator:
             "Return ONLY the deliverable."
             + (f"\n\nAddress these review critiques:\n{critiques}" if critiques else "")
         )
-        work = self._work_so_far()
+        with collecting(self.ctx) as sources:
+            work = self._work_so_far()
         try:
             outcome = await self.runner(self.writer).run_task(
-                task, step_title="Final deliverable", context=work, phase="synthesize"
+                task, step_title="Final deliverable", context=work, phase="synthesize", sources=sources
             )
         except (ProviderError, NotFound) as exc:
             # The writer's provider is down: deliver the council's work as it stands rather than

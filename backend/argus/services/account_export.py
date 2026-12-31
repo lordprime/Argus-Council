@@ -26,6 +26,7 @@ import asyncio
 import tempfile
 import uuid
 import zipfile
+import zlib
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -55,6 +56,11 @@ _SPECIAL = {
     "audit_events",
     "council_members",
     "feature_switches",  # instance-wide admin settings, not a user's data
+    "lab_blobs",  # named by hash, not by owner (argus.research.ownership)
+    "lab_branches",
+    "lab_datasets",  # benchmarks and workers of the whole installation
+    "lab_items",
+    "lab_workers",
 }
 # cli_credentials is exported like provider_configs: which CLI has a key and its masked hint, never
 # the encrypted key (``_secret`` drops ``*_enc``). Vendor CLI logins live only in the runner volume
@@ -191,11 +197,10 @@ async def _owned_tables(s: AsyncSession) -> tuple[list[tuple[Table, str, str | N
             out.append((table, col, None))
             exported.add(table.name)
             continue
-        fk = next(
-            (f for f in table.foreign_keys if f.column.table.name in exported and f.column.name == "id"),
-            None,
-        )
-        if fk is not None:
+        fks = [f for f in table.foreign_keys if f.column.table.name in exported and f.column.name == "id"]
+        if fks:
+            # A link that is always set first: following an optional one would miss the rows without it.
+            fk = min(fks, key=lambda f: (bool(f.parent.nullable), f.parent.name))
             out.append((table, fk.parent.name, fk.column.table.name))
             exported.add(table.name)
     return out, missing
@@ -249,6 +254,8 @@ async def _fill(s: AsyncSession, z: _CappedZip, user: User, blob_root: Path) -> 
                 r["members"] = sorted(by_council.get(r["id"], []), key=lambda m: m.get("position", 0))
         counts[table.name] = len(rows)
         z.write(f"{table.name}.json", _dumps(rows))
+
+    counts.update(await _fill_lab(s, z, uid))
 
     # Audit trail of the user's own actions.
     audit_rows = await _rows(
@@ -327,6 +334,27 @@ async def _fill(s: AsyncSession, z: _CappedZip, user: User, blob_root: Path) -> 
     }
 
 
+async def _fill_lab(s: AsyncSession, z: _CappedZip, uid: uuid.UUID) -> dict[str, int]:
+    """The Lab's rows that carry no owner of their own: branch points, and the exact prompts and
+    outputs of the user's trials, one file per content hash."""
+    from argus.research.ownership import owned_blobs
+
+    t = Base.metadata.tables
+    studies = select(t["lab_studies"].c.id).where(t["lab_studies"].c.owner_id == uid)
+    trials = select(t["lab_trials"].c.id).where(t["lab_trials"].c.study_id.in_(studies))
+    runs = select(Run.id).where(Run.owner_id == uid)
+    branches = t["lab_branches"]
+    rows = await _rows(
+        s, select(branches).where(or_(branches.c.trial_id.in_(trials), branches.c.run_id.in_(runs)))
+    )
+    z.write("lab_branches.json", _dumps(rows))
+    keys = await owned_blobs(s, uid)
+    for key in keys:
+        data = await s.scalar(select(t["lab_blobs"].c.data).where(t["lab_blobs"].c.sha256 == key))
+        z.write(f"lab/blobs/{key}", zlib.decompress(data) if data else b"")
+    return {"lab_branches": len(rows), "lab_blobs": len(keys)}
+
+
 async def iter_file(f: IO[bytes]) -> AsyncIterator[bytes]:
     try:
         while True:
@@ -360,13 +388,19 @@ async def other_active_admins(s: AsyncSession, user_id: uuid.UUID) -> int:
 
 
 async def delete_account(s: AsyncSession, user: User, blob_root: Path) -> dict[str, int]:
-    """Delete the user and everything they own (FK cascades), then their artifact blobs.
+    """Delete the user and everything they own (FK cascades), then their artifact blobs. That
+    includes the Lab's locked records: nothing else may delete those (argus.research.guards).
 
     Commits the transaction itself so blobs are only removed once the rows are gone.
     """
+    from argus.research.guards import allow_account_erasure
+    from argus.research.ownership import erase_blobs
+
     roots = list((await s.execute(select(Run.id).where(Run.owner_id == user.id))).scalars())
     run_ids = await descendant_run_ids(s, roots)
     await _scrub_references(s, user)
+    await erase_blobs(s, user.id)
+    await allow_account_erasure(s)
     # Sub-runs of the user's runs are owned by the same user; anything else stays.
     await s.execute(delete(User).where(User.id == user.id))
     await s.commit()

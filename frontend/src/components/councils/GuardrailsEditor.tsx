@@ -1,7 +1,7 @@
 // Guardrails form (ui-spec §3.9). Edits a *partial* guardrails dict: fields show the backend
 // default until changed, and setting a field back to its default drops the override.
 
-import { Eye, Hand, ShieldX } from "lucide-react";
+import { Eye, Hand, ScanEye, ShieldX } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { NumberField, TagInput } from "@/components/councils/fields";
@@ -17,6 +17,7 @@ export const APPROVAL_KEYS: { key: string; label: string; hint: string }[] = [
 ];
 
 const INTERCEPT: Record<string, { label: string; text: string; icon: typeof Eye }> = {
+  observe: { label: "Observe", text: "Overseers only log their verdicts; the agent never sees them.", icon: ScanEye },
   annotate: { label: "Annotate", text: "Overseers comment only; the agent keeps going.", icon: Eye },
   hold: { label: "Hold", text: "The agent pauses until the correction lands.", icon: Hand },
   block: { label: "Block", text: "The flagged step is discarded.", icon: ShieldX },

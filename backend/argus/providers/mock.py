@@ -17,7 +17,8 @@ class MockProvider(Provider):
     """Replies from a script, a responder function, or a deterministic echo.
 
     A script entry may be a string (text reply) or a dict with ``content`` and
-    optional ``tool_calls`` (``[{"name": ..., "arguments": {...}}]``).
+    optional ``tool_calls`` (``[{"name": ..., "arguments": {...}}]``). ``served_model`` and
+    ``fingerprint`` in it script a provider that answers with another model than asked.
     """
 
     kind = "mock"
@@ -56,6 +57,9 @@ class MockProvider(Provider):
             tool_calls=calls,
             finish_reason=item.get("finish_reason") or ("tool_calls" if calls else "stop"),
             usage=Usage(input_tokens=max(prompt_chars // 4, 1), output_tokens=max(len(content) // 4, 1)),
+            served_model=item.get("served_model", req.model),
+            fingerprint=item.get("fingerprint"),
+            seed_applied=None if req.seed is None else True,
         )
 
     async def complete(self, request: CompletionRequest) -> CompletionResponse:

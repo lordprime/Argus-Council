@@ -82,6 +82,11 @@ class Settings(BaseSettings):
     sandbox_token: SecretStr | None = None
     sandbox_local: bool = False
 
+    # Argus Lab: registered experiments, run by a worker process of their own (argus.research). Off
+    # unless the operator installs it; running one costs model calls.
+    lab_enabled: bool = False
+    lab_concurrency: int = Field(default=1, ge=1, le=64)  # trials one worker runs at a time
+
     # Live browser (separate container behind an egress proxy); unset: agents have no browse tool
     browser_url: str | None = None
     browser_token: SecretStr | None = None
