@@ -164,7 +164,7 @@ def test_commands_call_the_parts_that_are_installed(lab, monkeypatch, tmp_path):
         row |= {"ci_high": None, "p_value": None, "p_adjusted": None, "n": 3, "data_class": "scripted"}
         return [SimpleNamespace(**row)]
 
-    def run_checks(ids, study):
+    def run_checks(ids, study, **where):
         called["checks"] = (ids, study.key)
         return [SimpleNamespace(id="C12", status="fail", summary="scripted")]
 

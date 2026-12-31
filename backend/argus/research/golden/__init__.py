@@ -1,13 +1,18 @@
-"""Golden traces: a run's event log with everything that changes from run to run taken out.
+"""Golden traces: the event logs of three scripted runs at the thesis's base commit, 2a9c35b, and the
+comparison that takes out what changes from run to run. Check C1 and the test suite both use them.
 
-Pure standard library on purpose, so the Lab's own checks can use the same function.
+Pure standard library. ``council`` holds the scripted model the traces were recorded with.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
+
+BASE_COMMIT = "2a9c35b"
+MODES = ("general", "research", "coding")
 
 # Envelope fields that name or date an event. Order is the list itself.
 _ENVELOPE = frozenset({"id", "run_id", "council_id", "seq", "ts", "causation_id", "v"})
@@ -104,5 +109,18 @@ def first_difference(got: list[dict[str, Any]], want: list[dict[str, Any]]) -> s
             )
     if len(got) != len(want):
         longer, side = (got, "extra") if len(got) > len(want) else (want, "missing")
-        return f"{abs(len(got) - len(want))} {side} event(s) from {min(len(got), len(want))}: {longer[min(len(got), len(want))]['type']}"
+        shared = min(len(got), len(want))
+        return f"{len(longer) - shared} {side} event(s) from {shared}: {longer[shared]['type']}"
     return ""
+
+
+def path(mode: str) -> Path:
+    return Path(__file__).parent / f"scripted_{mode}.json"
+
+
+def stored(mode: str) -> list[dict[str, Any]]:
+    """The normalised trace of one mode, as recorded at the base commit."""
+    data = json.loads(path(mode).read_text(encoding="utf-8"))
+    if data["data_class"] != "scripted":
+        raise ValueError(f"{path(mode).name} is not marked as scripted")
+    return data["events"]
