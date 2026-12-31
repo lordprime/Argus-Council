@@ -210,7 +210,7 @@ repository. `deploy.sh --smoke` runs C1, C3 and C12 on an installation that has 
 
 Each benchmark is pinned to a revision and a SHA-256, compared before anything reads the file. The
 correct answers are stored in a column of their own that no prompt is built from. No benchmark comes
-with Argus: files are fetched from their source when they are first needed, and kept in `lab/datasets`
+with Argus: `argus-lab datasets pin <name>` fetches one from its source and keeps it in `lab/datasets`
 under `ARGUS_DATA_DIR` (the `argusdata` volume in Docker).
 
 | Dataset | Used by | Licence | Access | Checksum |
