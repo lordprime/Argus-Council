@@ -302,11 +302,8 @@ async def test_without_a_sandbox_the_stage_stops_before_it_uses_up_trials(lab):
 
 # ---------------------------------------------------------------- one parent, however many workers
 async def test_workers_side_by_side_make_one_parent_per_unit(lab):
-    async def wait(seconds):  # the test clock's own sleep moves the time past the leases still running
-        await asyncio.sleep(0.01)
-
     provider = ScriptedPair(lambda text: WRONG)
-    worker = lab.worker(concurrency=6, sleep=wait)
+    worker = lab.worker(concurrency=6)
     _, trials = await finished(lab, provider, musique(3), units=3, worker=worker)
     parents = [r for r in await lab.rows(Run) if r.error == "branch"]
     assert len(parents) == 3 and len(trials) == 12

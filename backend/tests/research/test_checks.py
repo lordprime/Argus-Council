@@ -191,7 +191,7 @@ async def test_c2_reads_every_stored_item_of_a_benchmark(lab, tmp_path):
     m = manifest(params={"datasets": {"mmlu_pro": {}}})
     ctx = Context(lab.sessionmaker, study, m, Benchmark())
     found = await answers.oracle_self_test(ctx)
-    assert (found.status, found.summary) == ("not_run", "Not loaded yet: mmlu_pro")
+    assert found.status == "not_run" and found.evidence["absent"] == ["mmlu_pro"]
     async with lab.sessionmaker() as s:
         await store_dataset(s, made.scripted(tmp_path, "mmlu_pro"))
         await s.commit()
@@ -202,6 +202,37 @@ async def test_c2_reads_every_stored_item_of_a_benchmark(lab, tmp_path):
         await s.commit()
     found = await answers.oracle_self_test(ctx)
     assert found.status == "fail" and len(found.evidence["datasets"]["mmlu_pro"]["failed"]) == 1
+
+
+async def test_c2_loads_the_benchmark_the_protocol_pins_from_its_file(lab, tmp_path):
+    from argus.research.datasets import registry
+    from tests.research import scripted_datasets as made
+
+    class Benchmark:
+        name = "scripted_benchmark"
+
+    content = made.musique_file()
+    pinned = {"revision": made.REVISION, "sha256": made.sha(content), "over_limit": "files"}
+    settings = lab.rt.settings.model_copy(update={"data_dir": str(tmp_path / "data")})
+
+    def context_for(**changes):
+        m = manifest(params={"datasets": {"musique_ans": pinned | changes}})
+        return Context(lab.sessionmaker, None, m, Benchmark(), settings)
+
+    assert (await answers.oracle_self_test(context_for())).status == "not_run"  # no file yet
+    path = registry.cached_path("musique_ans", made.REVISION, settings.data_dir)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    assert (await answers.oracle_self_test(context_for(sha256="PILOT"))).status == "not_run"  # not pinned
+    found = await answers.oracle_self_test(context_for())
+    assert (found.status, found.evidence["datasets"]["musique_ans"]["checked"]) == ("pass", 2)
+    (stored,) = await lab.all(select(answers.LabDataset))
+    assert (stored.name, stored.sha256, stored.item_count) == ("musique_ans", pinned["sha256"], 2)
+    assert (await answers.oracle_self_test(context_for())).status == "pass"  # and once more, stored once
+    assert len(await lab.all(select(answers.LabDataset))) == 1
+    path.write_bytes(content + b"x")
+    with pytest.raises(DatasetError):
+        await answers.oracle_self_test(context_for())
 
 
 # ---------------------------------------------------------------- C3

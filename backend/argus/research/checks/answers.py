@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections import defaultdict
 from typing import Any
@@ -10,8 +11,9 @@ from sqlalchemy import select
 
 from argus.research.assign import expand
 from argus.research.checks.base import Context, Found, plural, some
-from argus.research.datasets import Dataset, Item
-from argus.research.datasets.registry import ENTRIES
+from argus.research.datasets import Dataset, Item, SizeRule, load, store_dataset
+from argus.research.datasets.registry import ENTRIES, cached_path
+from argus.research.manifest import PILOT
 from argus.research.oracles import SelfTest, self_test
 from argus.research.packs.base import STAGES, Raw, TrialSpec
 from argus.research.tables import LabAttempt, LabDataset, LabItem, LabScore, LabStage, LabTrial
@@ -29,7 +31,7 @@ async def oracle_self_test(ctx: Context) -> Found:
         tests.append(_generated(ctx))
     else:
         for name in _dataset_names(ctx):
-            dataset = await _stored(ctx, name)
+            dataset = await _from_file(ctx, name) or await _stored(ctx, name)
             if dataset is None:
                 absent.append(name)
                 continue
@@ -50,7 +52,8 @@ async def oracle_self_test(ctx: Context) -> Found:
             "fail", f"{sum(len(t.failed) for t in failed)} of {checked} items wrong. {text}", evidence
         )
     if absent:
-        return Found("not_run", f"Not loaded yet: {', '.join(absent)}", evidence | {"absent": absent})
+        text = f"Not on this machine, or not pinned by the protocol: {', '.join(absent)}"
+        return Found("not_run", text, evidence | {"absent": absent})
     return Found("pass", f"{plural(checked, 'item')}: gold answers right, corrupted copies wrong", evidence)
 
 
@@ -77,6 +80,30 @@ def _generated(ctx: Context) -> SelfTest:
 def _dataset_names(ctx: Context) -> list[str]:
     named = ctx.manifest.params.get("datasets") or {}
     return sorted(named) or [e.name for e in ENTRIES.values() if ctx.manifest.study in e.studies]
+
+
+async def _from_file(ctx: Context, name: str) -> Dataset | None:
+    """The benchmark as the protocol pins it, read from the file on this machine and stored, so that
+    what is tested here is what the study draws from. None: no file, or no checksum to hold it to."""
+    from argus.core.config import get_settings
+
+    if (entry := ENTRIES.get(name)) is None or entry.parse is None:
+        return None
+    plan = (ctx.manifest.params.get("datasets") or {}).get(name) or {}
+    revision, sha256 = plan.get("revision") or entry.revision, plan.get("sha256")
+    sha256 = None if sha256 == PILOT else sha256
+    if not revision or not (sha256 or entry.sha256):
+        return None
+    path = cached_path(name, revision, (ctx.settings or get_settings()).data_dir)
+    if not path.exists():
+        return None
+    dataset = await asyncio.to_thread(load, name, revision, sha256=sha256, path=path)
+    if "over_limit" in plan:
+        dataset = dataset.apply(SizeRule.from_manifest(ctx.manifest, name))
+    async with ctx.sessionmaker() as s:
+        await store_dataset(s, dataset)
+        await s.commit()
+    return dataset
 
 
 async def _stored(ctx: Context, name: str) -> Dataset | None:

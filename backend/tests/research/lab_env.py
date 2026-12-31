@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -42,6 +43,10 @@ class Clock:
 
     async def sleep(self, seconds: float) -> None:
         self.tick(seconds)
+
+    async def stand_still(self, seconds: float) -> None:
+        """For workers with several slots: one that waits must not run down the leases of the others."""
+        await asyncio.sleep(0.01)
 
 
 @dataclass
@@ -101,7 +106,8 @@ class Lab:
             assert owner_id == self.owner_id
             self.events.append((event, data))
 
-        return Worker(self, **{"now": self.clock, "sleep": self.clock.sleep, "hook": hook, **kw})
+        sleep = self.clock.stand_still if kw.get("concurrency", 1) > 1 else self.clock.sleep
+        return Worker(self, **{"now": self.clock, "sleep": sleep, "hook": hook, **kw})
 
     async def rows(self, table: Any, *where: Any, order: Any = None) -> Sequence[Any]:
         async with self.sessionmaker() as s:

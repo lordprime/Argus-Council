@@ -17,6 +17,7 @@ from argus.runtime.guardrails import GuardrailBreach, GuardrailEngine, Guardrail
 from argus.runtime.history import CONDENSED_HEADER, condense_split
 from argus.runtime.oversight import ThoughtBus
 from argus.tools.base import Tool, ToolCallContext, ToolRegistry, ToolResult
+from tests.conftest import drop_tables
 
 
 @pytest.fixture
@@ -24,6 +25,7 @@ async def db(settings):
     database = Database(settings)
     await database.create_all()
     yield database
+    await drop_tables(database)
     await database.dispose()
 
 
