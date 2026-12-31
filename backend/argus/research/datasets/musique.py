@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import zipfile
-import zlib
 from typing import Any, BinaryIO
 
 from argus.research.datasets import (
@@ -16,6 +14,7 @@ from argus.research.datasets import (
     need,
     need_texts,
 )
+from argus.research.datasets.archives import read_all, zip_member
 
 MEMBER = "musique_ans_v1.0_dev.jsonl"
 MAX_UNPACKED = 256 * 1024 * 1024
@@ -26,9 +25,10 @@ def parse(files: dict[str, BinaryIO]) -> Collector:
     (handle,) = files.values()
     packed = handle.read(4) == b"PK\x03\x04"
     handle.seek(0)
-    data = _member(handle) if packed else handle.read(MAX_UNPACKED + 1)
-    if len(data) > MAX_UNPACKED:
-        raise DatasetFormatError(f"musique: {MEMBER} is over {MAX_UNPACKED} bytes")
+    if packed:
+        data = zip_member(handle, MEMBER, "musique", MAX_UNPACKED)
+    else:
+        data = read_all(handle, "musique", MAX_UNPACKED)
     out = Collector()
     for number, row in enumerate(json_lines(data, "musique"), 1):
         key = str(row.get("id") or f"musique line {number}")
@@ -37,20 +37,6 @@ def parse(files: dict[str, BinaryIO]) -> Collector:
         except DatasetError as exc:
             out.exclude(key, str(exc))
     return out
-
-
-def _member(handle: BinaryIO) -> bytes:
-    try:
-        with zipfile.ZipFile(handle) as archive:
-            names = [
-                n for n in archive.namelist() if n.split("/")[-1] == MEMBER and not n.startswith("__MACOSX")
-            ]
-            if len(names) != 1:
-                raise DatasetFormatError(f"musique: the archive has {len(names)} files named {MEMBER}")
-            with archive.open(names[0]) as f:
-                return f.read(MAX_UNPACKED + 1)
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError) as exc:
-        raise DatasetFormatError("musique: not a readable zip archive") from exc
 
 
 def _add(out: Collector, key: str, row: dict[str, Any]) -> None:

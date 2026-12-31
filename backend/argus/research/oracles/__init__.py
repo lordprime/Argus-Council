@@ -48,7 +48,7 @@ class UnknownOracle(KeyError):
 
 
 # Loaded when first asked for: a module exposes its oracle as ORACLE.
-ORACLES: tuple[str, ...] = ("choice", "span", "hidden_tests", "effect_set")
+ORACLES: tuple[str, ...] = ("choice", "span", "hidden_tests", "effect_set", "number", "literal")
 
 
 def get_oracle(name: str) -> Any:
