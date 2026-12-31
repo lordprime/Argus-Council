@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   Ellipsis,
+  FlaskConical,
   Home,
   KeyRound,
   LayoutTemplate,
@@ -31,6 +32,7 @@ import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { IconButton, Kbd, Toaster, touchSquare } from "@/components/ui";
 import { Drawer } from "@/components/ui/Drawer";
+import { useLabEnabled } from "@/features/lab/enabled";
 import { cn } from "@/lib/cn";
 import { useRunsList } from "@/lib/queries";
 import { BREAKPOINT, useMediaQuery } from "@/lib/useMediaQuery";
@@ -59,9 +61,16 @@ const NAV: NavItem[] = [
   { to: "/insights", label: "Insights", icon: BarChart3, match: "/insights" },
   { to: "/settings/profile", label: "Settings", icon: Settings, match: "/settings" },
 ];
+const LAB: NavItem = { to: "/lab", label: "Lab", icon: FlaskConical, match: "/lab" };
+
+/** The main navigation. The Lab follows Insights, and only where it is installed and switched on. */
+function useNav(): NavItem[] {
+  const lab = useLabEnabled();
+  return lab ? NAV.flatMap((n) => (n.label === "Insights" ? [n, LAB] : [n])) : NAV;
+}
+
 /** Mobile bottom tab bar (spec §2): the first three sections, then "More" for the rest. */
 const TABS = NAV.slice(0, 3);
-const MORE = NAV.slice(3);
 
 export function isActive(n: NavItem, pathname: string): boolean {
   const base = n.match ?? n.to;
@@ -181,6 +190,7 @@ export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const { setTheme, setPalette } = useUi();
+  const nav = useNav();
   const runs = useRunsList({ limit: 20 });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -213,7 +223,7 @@ export function CommandPalette() {
       <Command.List className="max-h-80 overflow-auto p-1">
         <Command.Empty className="p-4 text-sm text-fg-muted">No results.</Command.Empty>
         <Command.Group heading="Navigate" className="text-2xs text-fg-subtle px-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1">
-          {[...NAV, { to: "/connections/cli-agents", label: "CLI agents", icon: Plug }, { to: "/connections/mcp", label: "MCP servers", icon: Plug }, { to: "/connections/agents", label: "Remote agents", icon: LayoutGrid },
+          {[...nav, { to: "/connections/cli-agents", label: "CLI agents", icon: Plug }, { to: "/connections/mcp", label: "MCP servers", icon: Plug }, { to: "/connections/agents", label: "Remote agents", icon: LayoutGrid },
             { to: "/connections/ledger", label: "Protocol ledger", icon: ScrollText }, { to: "/settings/api-keys", label: "API keys", icon: KeyRound }].map((n) => (
             <Command.Item key={n.to} value={`go ${n.label}`} onSelect={() => go(n.to)} className={item}>
               <n.icon className="size-4" aria-hidden /> {n.label}
@@ -278,6 +288,7 @@ function LogoMark({ className }: { className?: string }) {
 
 function SideNav() {
   const { navCollapsed, toggleNav } = useUi();
+  const nav = useNav();
   const { pathname } = useLocation();
   return (
     <nav aria-label="Primary"
@@ -288,7 +299,7 @@ function SideNav() {
         {!navCollapsed && <span className="font-display text-[0.9375rem] tracking-[-0.01em]">Argus Council</span>}
       </div>
       <ul className="flex flex-col gap-0.5 p-2">
-        {NAV.map((n) => {
+        {nav.map((n) => {
           const active = isActive(n, pathname);
           return (
             <li key={n.to}>
@@ -322,7 +333,8 @@ const TabBar = ({ active }: { active: boolean }) =>
 function TabNav() {
   const { pathname } = useLocation();
   const [more, setMore] = useState(false);
-  const moreActive = MORE.some((n) => isActive(n, pathname));
+  const rest = useNav().slice(TABS.length);
+  const moreActive = rest.some((n) => isActive(n, pathname));
   useEffect(() => setMore(false), [pathname]);
   return (
     <>
@@ -353,7 +365,7 @@ function TabNav() {
       <Drawer open={more} onOpenChange={setMore} side="bottom" title="More">
         <nav aria-label="More sections">
           <ul className="p-2 flex flex-col gap-0.5">
-            {MORE.map((n) => {
+            {rest.map((n) => {
               const active = isActive(n, pathname);
               return (
                 <li key={n.to}>

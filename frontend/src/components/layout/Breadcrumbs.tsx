@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation, useMatches, type Params } from "react-router";
 
+import { useLabStudyName } from "@/features/lab/enabled";
 import { cn } from "@/lib/cn";
 import { useCouncil, useRunDetail } from "@/lib/queries";
 
@@ -29,6 +30,11 @@ export function RunTopicCrumb({ runId }: { runId: string }) {
 export function CouncilNameCrumb({ councilId }: { councilId: string }) {
   const council = useCouncil(councilId);
   return <>{council.data?.name ?? "Council"}</>;
+}
+
+export function LabStudyCrumb({ studyId }: { studyId: string }) {
+  const study = useLabStudyName(studyId);
+  return <>{study ?? "Study"}</>;
 }
 
 /** The trail of the deepest matched route that declares one. */
