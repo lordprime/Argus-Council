@@ -15,6 +15,11 @@ The Lab is optional and off by default. Without it nothing about Argus changes: 
     number says which kind of data it came from. Anything a scripted team produced is labelled
     `scripted`: it shows what arithmetic predicts, and says nothing about a language model.
 
+!!! tip "Where to start"
+    [One full study, from install to results](lab-study-guide.md) goes through a study step by step, first
+    without a model and without cost. [The plan file](lab-plan-file.md) is the reference of the one YAML
+    file that plans it.
+
 ## What a study is made of
 
 | Word | Meaning |
