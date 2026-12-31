@@ -47,6 +47,16 @@ async def _call(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await result if inspect.isawaitable(result) else result
 
 
+async def _of_stage(work: Any) -> Any:
+    """What ``work`` gives for a stage. One that was not started, or is still closed, is an answer for
+    the person at the shell and not a crash."""
+    results = _part("results", "read results")
+    try:
+        return await work
+    except (results.NoSuchStage, results.StageBlinded) as exc:
+        raise ArgusError(str(exc)) from exc
+
+
 async def _study(rt: LabRuntime, args: argparse.Namespace, *, create: bool = False) -> LabStudy:
     async with rt.sessionmaker() as s:
         if not args.owner:
@@ -230,7 +240,7 @@ async def cmd_results(rt: LabRuntime, args: argparse.Namespace) -> int:
     results = _part("results", "compute results")
     study = await _study(rt, args)
     async with rt.sessionmaker() as s:
-        rows = await _call(results.compute, s, study, args.stage, args.repeat)
+        rows = await _of_stage(_call(results.compute, s, study, args.stage, args.repeat))
         await s.commit()
     for r in rows:
         interval = f"[{_number(r.ci_low)}, {_number(r.ci_high)}]"
@@ -246,13 +256,11 @@ def _number(value: float | None) -> str:
 async def cmd_export(rt: LabRuntime, args: argparse.Namespace) -> int:
     bundle = _part("bundle", "export a bundle")
     study = await _study(rt, args)
+    out = Path(args.out or f"{study.key}-{args.stage}-r{args.repeat}.zip")
     async with rt.sessionmaker() as s:
-        data = await _call(bundle.build, s, study, args.stage, args.repeat)
-    if isinstance(data, bytes):
-        out = Path(args.out or f"{study.key}-{args.stage}-r{args.repeat}.zip")
-        await asyncio.to_thread(out.write_bytes, data)
-        data = out
-    say(f"Written: {data}")
+        path = await _of_stage(bundle.build(s, study, args.stage, out, args.repeat, settings=rt.settings))
+    say(f"Written: {path}")
+    say("Check it: unzip it and run python3 -I verify.py in its folder")
     return OK
 
 
