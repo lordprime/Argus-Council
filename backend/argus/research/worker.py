@@ -317,6 +317,7 @@ class Worker:
             trial_cap_usd=trial.reserved_usd,
             prompts=sink if sink.inner is not None else None,
             cancelled=lambda: self._abort or lost.is_set(),
+            now=self.now,
         )
         token = METER.set(meter)  # the task below copies the context, and its own tasks copy that
         try:

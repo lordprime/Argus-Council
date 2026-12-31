@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from argus.db.base import utcnow
 from argus.research import stats
 from argus.research.manifest import Contrast, Manifest, Outcome
+from argus.research.packs.base import DerivedArm, RunRow, UnknownPack, load_pack
 from argus.research.tables import (
     LabAttempt,
     LabDeviation,
@@ -73,6 +74,8 @@ class _Data:
     manifest: Manifest
     trials: list[LabTrial]
     scores: dict[uuid.UUID, list[LabScore]]
+    pack: Any = None
+    derived: dict[str, DerivedArm] = field(default_factory=dict)  # conditions without trials of their own
 
     @property
     def pending(self) -> int:
@@ -126,7 +129,13 @@ async def _load(db: AsyncSession, stage: LabStage) -> _Data:
     classes = {t.data_class for t in trials} - {stage.data_class}
     if classes:
         raise ValueError(f"the stage is {stage.data_class} but holds {', '.join(sorted(classes))} trials")
-    return _Data(stage, protocol, Manifest.model_validate(protocol.manifest), trials, scores)
+    m = Manifest.model_validate(protocol.manifest)
+    try:
+        pack = load_pack(m.pack.name)
+    except UnknownPack:
+        pack = None
+    arms = getattr(pack, "derived_arms", None)  # packs.base.PackHooks
+    return _Data(stage, protocol, m, trials, scores, pack, arms(m) if arms is not None else {})
 
 
 def trial_set_hash(trials: Iterable[LabTrial], scores: Iterable[LabScore]) -> str:
@@ -165,24 +174,36 @@ def _select(d: _Data, query: dict[str, Any]) -> list[LabTrial]:
     ]
 
 
-def _query(d: _Data, metric: str, arms: Sequence[str], model: str) -> dict[str, Any]:
+def _query(
+    d: _Data, metric: str, arms: Sequence[str], model: str, world: str | None = None
+) -> dict[str, Any]:
     outcome = d.manifest.outcomes[metric]
-    return {
+    derived = [d.derived[a] for a in arms if a in d.derived]
+    if derived:
+        # The trials behind a derived condition are those it picks from, and the metrics that pick
+        # are part of what the number rests on.
+        named = [a for arm in arms for a in (d.derived[arm].sources if arm in d.derived else (arm,))]
+        arms = list(dict.fromkeys(named))
+    query = {
         "study_id": str(d.stage.study_id),
         "protocol_id": str(d.stage.protocol_id),
         "stage": d.stage.stage,
         "repeat": d.stage.repeat,
         "metric": metric,
         "oracle": outcome.oracle,
-        "world": outcome.world,
+        "world": world or outcome.world,
         "arms": list(arms),
         "model_key": model,
     }
+    if derived:
+        query["decided_by"] = sorted({m for rule in derived for m in rule.decided_by})
+    return query
 
 
 def _set_hash(d: _Data, query: dict[str, Any]) -> str:
     trials = _select(d, query)
-    wanted = [s for t in trials for s in d.scores.get(t.id, ()) if s.metric == query["metric"]]
+    metrics = {query["metric"], *query.get("decided_by", ())}
+    wanted = [s for t in trials for s in d.scores.get(t.id, ()) if s.metric in metrics]
     return trial_set_hash(trials, wanted)
 
 
@@ -237,11 +258,34 @@ def _value(d: _Data, t: LabTrial, metric: str, oracle: str) -> float | None:
     return value
 
 
+def _run_row(d: _Data, t: LabTrial, arm: str | None = None) -> RunRow:
+    values = {s.metric: s.value for s in d.scores.get(t.id, ())}
+    values |= {name: _value(d, t, name, o.oracle) for name, o in d.manifest.outcomes.items()}
+    return RunRow(t.unit, t.world, arm or t.arm, t.model_key, t.replicate, bool(t.failure), values)
+
+
+def _arm_trials(d: _Data, trials: Iterable[LabTrial], arm: str) -> list[LabTrial]:
+    """The trials of one condition; for a derived one, the trial it picks for each unit and repeat."""
+    rule = d.derived.get(arm)
+    if rule is None:
+        return [t for t in trials if t.arm == arm]
+    cells: dict[tuple[str, str, int], dict[str, LabTrial]] = {}
+    for t in trials:
+        if t.arm in rule.sources:
+            cells.setdefault((t.unit, t.model_key, t.replicate), {})[t.arm] = t
+    out = []
+    for by_arm in cells.values():
+        chosen = rule.choose({a: _run_row(d, t) for a, t in by_arm.items() if t.state == "done"})
+        if chosen in by_arm:
+            out.append(by_arm[chosen])
+    return out
+
+
 def _cell(d: _Data, metric: str, arm: str, model: str) -> _Cell:
     outcome = d.manifest.outcomes[metric]
     out = _Cell()
     runs: dict[str, dict[str, list[tuple[float, bool]]]] = defaultdict(lambda: defaultdict(list))
-    for t in _select(d, _query(d, metric, [arm], model)):
+    for t in _arm_trials(d, _select(d, _query(d, metric, [arm], model)), arm):
         if t.state != "done":
             continue  # void and pending trials never enter
         out.done += 1
@@ -445,10 +489,20 @@ def _label(c: Contrast) -> str:
     return f"{c.greater} {'above' if c.sided == 'one' else 'against'} {c.than} on {c.outcome}"
 
 
-def _row(d: _Data, e: _Estimate, kind: str, label: str, at: datetime, p_adjusted: float | None) -> LabResult:
+def _row(
+    d: _Data,
+    e: _Estimate,
+    kind: str,
+    label: str,
+    at: datetime,
+    p_adjusted: float | None,
+    *,
+    arms: Sequence[str] = (),
+    world: str | None = None,
+) -> LabResult:
     c = e.contrast
-    arms = [c.greater] if kind == "descriptive" else [c.greater, c.than]
-    query = _query(d, c.outcome, arms, e.model)
+    arms = list(arms) or ([c.greater] if kind == "descriptive" else [c.greater, c.than])
+    query = _query(d, c.outcome, arms, e.model, world)
     voids = void_shares(_select(d, query))
     detail = {
         **e.detail,
@@ -495,12 +549,33 @@ def is_blinded(stage: LabStage, pending: int) -> bool:
     return stage.data_class in BLINDED_CLASSES and pending > 0 and stage.unblinded_at is None
 
 
+def _findings(d: _Data, model: str, at: datetime) -> list[LabResult]:
+    """The pack's own estimates for one model, kept with the trials of the conditions they name."""
+    estimates = getattr(d.pack, "estimates", None)  # packs.base.PackHooks
+    if estimates is None:
+        return []
+    trials = [t for t in d.trials if t.model_key == model]
+    rows = [
+        _run_row(d, t, arm)
+        for arm in [*d.manifest.conditions, *d.derived]
+        for t in _arm_trials(d, trials, arm)
+        if t.state == "done"
+    ]
+    out = []
+    for f in estimates(d.manifest, rows, lambda name: _seed(d, name, model)):
+        c = Contrast(id=f.id, outcome=f.metric, greater=f.arms[0], than=f.arms[-1], test="mcnemar_exact")
+        e = _Estimate(c, model, f.estimate, f.low, f.high, None, f.n, dict(f.detail))
+        out.append(_row(d, e, "descriptive", f.label, at, None, arms=f.arms, world=f.world))
+    return out
+
+
 async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0) -> list[LabResult]:
     """Everything the protocol registers for a stage, as new rows (older ones stay as they were).
 
     Per model family: the primary contrasts with Holm's adjustment, the secondary ones with
-    Benjamini-Hochberg's, and each condition's rates and shares. Raises :class:`StageBlinded` for a
-    confirmatory stage with trials still to run, unless :func:`unblind` was called.
+    Benjamini-Hochberg's, each condition's rates and shares, and what the study's pack adds. Raises
+    :class:`StageBlinded` for a confirmatory stage with trials still to run, unless :func:`unblind`
+    was called.
     """
     d = await _open(db, study, stage, repeat)
     primary, at = d.manifest.primary, utcnow()
@@ -528,9 +603,10 @@ async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0
         family(d.manifest.secondary, "secondary", model)
     for model in models:
         for metric, outcome in d.manifest.outcomes.items():
-            for arm in d.manifest.conditions:
+            for arm in [*d.manifest.conditions, *d.derived]:
                 e = _rate(d, metric, outcome, arm, model)
                 out.append(_row(d, e, "descriptive", f"{metric} in {arm}", at, None))
+        out += _findings(d, model, at)
     db.add_all(out)
     await db.flush()
     return out
@@ -543,7 +619,7 @@ async def exploratory(
     values are not adjusted because nobody knows how many others were looked at (evidence rule 8)."""
     d = await _open(db, study, stage, repeat)
     unknown = {c.outcome for c in contrasts} - set(d.manifest.outcomes)
-    unknown |= {a for c in contrasts for a in (c.greater, c.than)} - set(d.manifest.conditions)
+    unknown |= {a for c in contrasts for a in (c.greater, c.than)} - {*d.manifest.conditions, *d.derived}
     if unknown:
         raise ValueError(f"not in the protocol: {', '.join(sorted(unknown))}")
     at, out = utcnow(), []
