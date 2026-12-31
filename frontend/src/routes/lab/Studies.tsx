@@ -8,7 +8,7 @@ import { Async, DataTable, Panel, StatCard, Val } from "@/components/lab/parts";
 import { Badge, Button, Callout, Card, EmptyState, ErrorState, FormActions, SelectField, Skeleton, StatusPill, TextField } from "@/components/ui";
 import { useLabStatus } from "@/features/lab/enabled";
 import { count, money, nextStepHref, STAGE_LABEL } from "@/features/lab/logic";
-import { useCreateStudy, usePacks, useStudies } from "@/features/lab/queries";
+import { useCanWriteLab, useCreateStudy, usePacks, useStudies } from "@/features/lab/queries";
 import type { LabStatus, StudySummary } from "@/features/lab/types";
 import { errorMessage } from "@/lib/api";
 import { relTime } from "@/lib/format";
@@ -114,7 +114,8 @@ export default function Studies() {
   const q = useStudies();
   const status = useLabStatus();
   const [adding, setAdding] = useState(false);
-  const add = <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>New study</Button>;
+  const canWrite = useCanWriteLab();
+  const add = canWrite && <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>New study</Button>;
   return (
     <LabPage title="Studies" description="Experiments with a protocol, a budget and a record."
       badge={status.data?.dirty ? <Badge tone="warning">uncommitted code</Badge> : undefined}

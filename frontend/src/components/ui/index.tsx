@@ -386,6 +386,7 @@ export const STATUS: Record<string, { tone: Tone; icon: LucideIcon; label?: stri
   draft: { tone: "neutral", icon: CircleDashed },
   blocked: { tone: "warning", icon: AlertTriangle },
   stopped: { tone: "neutral", icon: PauseCircle },
+  stopping: { tone: "warning", icon: PauseCircle, label: "stopping after this round" },
   complete: { tone: "success", icon: CheckCircle2 },
   pass: { tone: "success", icon: CheckCircle2 },
   fail: { tone: "danger", icon: XCircle },

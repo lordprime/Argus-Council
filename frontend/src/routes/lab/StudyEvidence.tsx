@@ -8,7 +8,7 @@ import { Anchors, Deviations } from "@/components/lab/records";
 import { StudyPage } from "@/components/lab/StudyPage";
 import { ButtonLink, SelectField } from "@/components/ui";
 import { latestStage, stageKey, stageTitle } from "@/features/lab/logic";
-import { useChecks, useProtocol } from "@/features/lab/queries";
+import { useCanWriteLab, useChecks, useProtocol } from "@/features/lab/queries";
 import type { Study } from "@/features/lab/types";
 
 function ExportCard({ study }: { study: Study }) {
@@ -34,6 +34,7 @@ function ExportCard({ study }: { study: Study }) {
 function EvidenceTab({ study }: { study: Study }) {
   const protocol = useProtocol(study.id);
   const checks = useChecks(study.id);
+  const canWrite = useCanWriteLab();
   return (
     <>
       <ExportCard study={study} />
@@ -46,7 +47,7 @@ function EvidenceTab({ study }: { study: Study }) {
         )}
       </Async>
       <Async q={protocol} what="the anchors and deviations">
-        {(p) => <><Anchors protocol={p} studyId={study.id} editable /><Deviations protocol={p} studyId={study.id} /></>}
+        {(p) => <><Anchors protocol={p} studyId={study.id} editable={canWrite} /><Deviations protocol={p} studyId={study.id} /></>}
       </Async>
     </>
   );

@@ -8,11 +8,12 @@ import { auth, refreshOnce, V1 } from "@/lib/api";
 import { parseSse } from "@/lib/stream";
 
 import { labKeys } from "./queries";
-import type { StageInfo, Study } from "./types";
+import type { Series, StageInfo, Study } from "./types";
 
 const MATRIX_EVERY_MS = 3000;
 
-export function useStageProgress(studyId: string, running: boolean) {
+/** `running` names the running stage: when a round ends and the next one starts, the stream is opened again. */
+export function useStageProgress(studyId: string, running: string | null) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!running) return;
@@ -22,6 +23,9 @@ export function useStageProgress(studyId: string, running: boolean) {
       qc.setQueryData<Study>(labKeys.study(studyId), (s) => s && {
         ...s, stages: s.stages.map((x) => (x.stage === info.stage && x.repeat === info.repeat ? { ...x, ...info } : x)),
       });
+      qc.setQueryData<Series[]>(labKeys.rounds(studyId), (list) => list?.map((r) => ({
+        ...r, members: r.members.map((x) => (x.stage === info.stage && x.repeat === info.repeat ? { ...x, ...info } : x)),
+      })));
       const over = info.state !== "running";
       if (over || Date.now() - lastMatrix > MATRIX_EVERY_MS) {
         lastMatrix = Date.now();

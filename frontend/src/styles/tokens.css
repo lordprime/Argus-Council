@@ -32,6 +32,14 @@
   --info-subtle: 225 237 241;
   --neutral: 90 82 70;
   --neutral-subtle: 241 237 228;
+  /* Correlations: two hues that stay apart for colour-blind readers, the same in every palette. A cell
+     mixes one of them into the surface, and --text is readable on either at full strength. */
+  --corr-pos: 92 160 226;
+  --corr-neg: 236 146 82;
+  /* Groups in a scatter plot: at most three, each with its own marker shape as well. */
+  --group-1: 37 125 224;
+  --group-2: 244 114 48;
+  --group-3: 0 184 148;
   --shadow-1: 0 1px 2px rgb(32 26 18 / 0.05);
   --shadow-2: 0 6px 16px rgb(32 26 18 / 0.08);
   --shadow-3: 0 16px 40px rgb(32 26 18 / 0.16);
@@ -69,6 +77,11 @@
   --info-subtle: 24 36 41;
   --neutral: 189 180 166;
   --neutral-subtle: 37 32 27;
+  --corr-pos: 30 92 152;
+  --corr-neg: 156 78 20;
+  --group-1: 51 140 237;
+  --group-2: 231 102 36;
+  --group-3: 0 168 136;
   --shadow-1: 0 1px 2px rgb(0 0 0 / 0.35);
   --shadow-2: 0 6px 16px rgb(0 0 0 / 0.45);
   --shadow-3: 0 16px 40px rgb(0 0 0 / 0.55);

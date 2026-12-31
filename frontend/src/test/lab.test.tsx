@@ -2,81 +2,38 @@
 // commitment, closed results, one warning in place, the matrix keyboard, and the data class wherever
 // a number is shown or exported.
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
-import { createMemoryRouter, RouterProvider, useLocation, type RouteObject } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { appRoutes } from "@/app/router";
 import { chartSvg } from "@/components/lab/exportSvg";
 import { spread } from "@/components/lab/SimulationChart";
-import { AppShell } from "@/components/layout/AppShell";
 import { downloadText } from "@/features/insights/logic";
 import { coverage, groupResults, nextStage, parseAgents, repeatFor, seedText, startLabel } from "@/features/lab/logic";
-import type { ResultRow, StageInfo } from "@/features/lab/types";
-import { useSession } from "@/stores/session";
+import type { ResultRow } from "@/features/lab/types";
 import { useToasts } from "@/stores/toast";
 
+import { calls, fail, mockApi, renderLab, resetScreen, screenWidth, signIn, study, where } from "./labPage";
 import {
-  scriptedClosedGate, scriptedConfirmResults, scriptedConfirmRunning, scriptedFrozen, scriptedFrozenProtocol, scriptedGate, scriptedLabApi, scriptedMatrix, scriptedPilotGate,
-  scriptedProtocol, scriptedResults, scriptedStage, scriptedStatus, scriptedStudy, scriptedTrial,
+  scriptedClosedGate, scriptedConfirmResults, scriptedConfirmRunning, scriptedFrozen, scriptedFrozenProtocol, scriptedGate, scriptedMatrix, scriptedPilotGate,
+  scriptedProtocol, scriptedResults, scriptedStage, scriptedStatus, scriptedTrial,
 } from "./scriptedLab";
 
 vi.setConfig({ testTimeout: 20_000 });
 vi.mock("@/features/insights/logic", async (orig) => ({ ...(await orig<typeof import("@/features/insights/logic")>()), downloadText: vi.fn() }));
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const fail = (status: number, code: string, message: string, details: object = {}) => json({ error: { code, message, details } }, status);
-
-function mockApi(over: Parameters<typeof scriptedLabApi>[0] = {}) {
-  const answer = scriptedLabApi(over);
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (!url.includes("/api/v1/research")) return url.includes("/runs") ? json([]) : fail(404, "not_found", url);
-    const body = answer((init?.method ?? "GET").toUpperCase(), url, init ?? {});
-    return body instanceof Response ? body.clone() : body === undefined ? fail(404, "not_found", url) : json(body);
-  });
-}
-const calls = (spy: ReturnType<typeof mockApi>, method: string, part: string) =>
-  spy.mock.calls.filter(([u, i]) => String(u).includes(part) && (i?.method ?? "GET").toUpperCase() === method);
-
-const realMatchMedia = window.matchMedia;
-/** Desktop unless a test asks for a phone. */
-function screenWidth(px: number) {
-  window.matchMedia = ((q: string) => ({
-    ...realMatchMedia(q), media: q, matches: px >= Number(/min-width:\s*(\d+)px/.exec(q)?.[1] ?? Infinity),
-    addEventListener() {}, removeEventListener() {},
-  })) as typeof window.matchMedia;
-}
-
-const Where = () => { const l = useLocation(); return <output data-testid="where">{l.pathname + l.search + l.hash}</output>; };
-const where = () => screen.getByTestId("where").textContent;
-
-/** The app's own Lab routes, with a stand-in for the run workspace. */
-function renderLab(path: string, shell = false) {
-  const lab = appRoutes.filter((r) => String(r.path).startsWith("lab"));
-  const children = [...lab, { path: "*", element: <h1>Elsewhere</h1> }] as RouteObject[];
-  const wrap = shell ? <AppShell /> : undefined;
-  const routes: RouteObject[] = wrap ? [{ element: wrap, children }] : children;
-  const router = createMemoryRouter(routes.map((r) => (shell ? r : { ...r, element: <main>{r.element}<Where /></main> }) as RouteObject), { initialEntries: [path] });
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  return { ...render(<QueryClientProvider client={qc}><RouterProvider router={router} /></QueryClientProvider>), router };
-}
-
 beforeEach(() => {
   screenWidth(1440);
   vi.mocked(downloadText).mockClear();
-  useSession.setState({ user: { id: "u1", email: "ada@example.com", display_name: "Ada", is_admin: true, created_at: "2026-01-01T00:00:00Z" }, status: "authenticated", bootError: null });
+  signIn();
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  window.matchMedia = realMatchMedia;
+  resetScreen();
   delete document.documentElement.dataset.theme;
 });
 
-const study = (stages: StageInfo[], over = {}) => ({ "GET /studies/s1": scriptedStudy(stages, over) });
 const smokeDone = scriptedStage({ stage: "smoke", data_class: "pilot", planned: 10, done: 10, cost_usd: 0.1, cap_usd: 1 });
 
 describe("Lab menu item", () => {
@@ -592,6 +549,8 @@ describe("Every Lab route", () => {
     ["trials, none", "/lab/studies/s1/trials", /No trials yet/, study([])],
     ["results", "/lab/studies/s1/results", /H1\. B above A/, {}],
     ["results, closed", "/lab/studies/s1/results", /Results are closed/, confirm],
+    ["correlations", "/lab/studies/s1/correlations", /Correlations: exploratory/, {}],
+    ["correlations, closed", "/lab/studies/s1/correlations", /Results are closed/, confirm],
     ["evidence", "/lab/studies/s1/evidence", /Outside anchors/, { ...confirm, "GET /studies/s1/protocol": scriptedFrozenProtocol }],
     ["simulations", "/lab/simulations", /Agents sharing 160 tests/, {}],
     ["benchmarks", "/lab/benchmarks", /ReaLMistake/, {}],
