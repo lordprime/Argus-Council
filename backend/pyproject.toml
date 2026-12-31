@@ -39,6 +39,9 @@ dependencies = [
     "websockets>=15.0",
 ]
 
+[project.scripts]
+argus-lab = "argus.research.cli:main"
+
 [project.optional-dependencies]
 # Headless Chromium for web_fetch on script-rendered pages (ARGUS_WEB_FETCH_RENDER_JS). After
 # installing the extra, run `playwright install chromium` once.
