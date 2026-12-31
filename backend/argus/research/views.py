@@ -544,6 +544,8 @@ def _row(t: LabTrial, scores: dict[str, float | None] | None) -> dict[str, Any]:
         "id": t.id,
         "unit": t.unit,
         "world": t.world,
+        "dataset": t.dataset,
+        "stratum": t.stratum,
         "arm": t.arm,
         "model_key": t.model_key,
         "replicate": t.replicate,

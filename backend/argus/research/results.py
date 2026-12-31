@@ -172,6 +172,7 @@ def _select(d: _Data, query: dict[str, Any]) -> list[LabTrial]:
         if t.arm in query["arms"]
         and (model == ALL_MODELS or t.model_key == model)
         and (world is None or t.world == world)
+        and query.get("dataset") in (None, t.dataset)
     ]
 
 

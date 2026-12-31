@@ -135,6 +135,7 @@ class LabSession:
         self.stops: dict[str, str] = {}  # member id -> why its latest turn was not carried out
         self.reviews: list[dict[str, Any]] = []  # every ``oversight.reviewed``
         self.failed_reviews: list[str] = []  # why a review could not be made
+        self.counts = {"turns": 0, "calls": 0, "corrections": 0}
         self.result = ""
         self._begun: set[str] = set()
         self._slots = asyncio.Semaphore(rails.max_parallel_agents)
@@ -257,6 +258,13 @@ class LabSession:
         """What this session itself used; a fork's limits also count what its parent spent."""
         return own_usage(self.ctx)
 
+    @property
+    def measures(self) -> dict[str, int]:
+        """What happened in the session, in numbers: turns taken, tools called, reviews made, objections
+        among them (``flags``) and turns the overseer did not let pass as they were (``corrections``)."""
+        flags = sum(r["verdict"] not in ("pass", None) for r in self.reviews)
+        return {**self.counts, "reviews": len(self.reviews), "flags": flags}
+
     @staticmethod
     def _snapshot(m: MemberSpec) -> dict[str, Any]:
         return {
@@ -279,8 +287,13 @@ class LabSession:
                 self.served_models.append(served)
             if d.get("text"):
                 self.texts.setdefault(env.actor.member_id or "", []).append(d["text"])
-        elif env.type == "intercept.raised" and d.get("action") in ("hold", "block"):
-            self.stops[str((d.get("target") or {}).get("member_id"))] = str(d.get("reason"))
+            self.counts["turns"] += 1
+        elif env.type == "tool.call.started":
+            self.counts["calls"] += 1
+        elif env.type == "intercept.raised" and d.get("action") in ("hold", "block", "annotate"):
+            self.counts["corrections"] += 1
+            if d["action"] != "annotate":
+                self.stops[str((d.get("target") or {}).get("member_id"))] = str(d.get("reason"))
         elif env.type == "oversight.reviewed":
             self.reviews.append(d)
         elif env.type == "oversight.failed":

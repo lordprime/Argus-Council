@@ -12,26 +12,26 @@ import secrets
 import shutil
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
 from argus.api.deps import CacheDep, CurrentPrincipal, DbDep, SettingsDep, resolve_principal, write_scope
 from argus.api.idempotency import idempotent
 from argus.api.sse import END, SseHub
+from argus.api.v1 import research_correlations, research_datasets, research_plan, research_rounds
+from argus.api.v1.research_common import MIME_ZIP, LabRoute, RepeatQuery, StageQuery, closed, offload
 from argus.core.errors import ArgusError, Conflict, NotFound, Unauthorized
 from argus.db.session import Database
 from argus.research import manifest as manifests
 from argus.research import notify, seams, stages, views
 from argus.research.api_models import (
-    MAX_REPEAT,
     MAX_UNITS,
     AnchorIn,
     ChecksOut,
@@ -62,37 +62,22 @@ from argus.research.api_models import (
     TrialState,
     UnblindIn,
 )
-from argus.research.offload import Offload
 from argus.research.packs import base
 from argus.research.packs.base import Stage
 from argus.research.simulation_request import SimulationRequest
-from argus.research.tables import LabStage, LabStudy
+from argus.research.tables import LabStudy
 from argus.services.features import FeatureSwitches
 
 TICKET_TTL_S = 300
 POLL_S = 2.0  # the worker is another process: its progress is read from the database
 HEARTBEAT_S = 15.0
 SIMULATIONS = 2  # one account's, at once
-MIME_ZIP = "application/zip"
 
 
 def require_lab(request: Request) -> None:
     features: FeatureSwitches = request.app.state.features
     if not features.is_on("lab"):
         raise NotFound("Not found")
-
-
-class LabRoute(APIRoute):
-    """Answers in plain words when the Lab's dependency group (numpy and friends) is not installed."""
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handler = super().get_route_handler()
-
-        async def guarded(request: Request) -> Response:
-            with views.lab_group():
-                return await handler(request)
-
-        return guarded
 
 
 # The two exempt POSTs change nothing: one opens the caller's own stream, the other is arithmetic.
@@ -105,16 +90,6 @@ router = APIRouter(
         write_scope("lab:write", exempt=("/stream-ticket", "/simulate")),
     ],
 )
-
-RepeatQuery = Annotated[int, Query(ge=0, le=MAX_REPEAT)]
-StageQuery = Annotated[Stage | None, Query(description="Default: the running stage, else the latest one")]
-
-
-def _offload(request: Request) -> Offload:
-    state = request.app.state
-    if not hasattr(state, "lab_offload"):
-        state.lab_offload = Offload()
-    return state.lab_offload
 
 
 # ------------------------------------------------------------------ the Lab
@@ -141,7 +116,7 @@ async def simulate(data: SimulationRequest, principal: CurrentPrincipal, request
     gives the same counts."""
     mod = views.part("simulate", "run a simulation")
     message = "Your last simulations are still running. Wait for one to finish"
-    return await _offload(request).run(
+    return await offload(request).run(
         ("simulate", principal.id), SIMULATIONS, message, lambda: mod.simulate(data)
     )
 
@@ -374,14 +349,6 @@ async def get_results(
     return await views.results_view(db, study, await views.need_stage(db, study, stage, repeat))
 
 
-async def _closed(db: AsyncSession, row: LabStage) -> None:
-    if (await views.stage_info(db, row)).blinded:
-        raise Conflict(
-            "The results of this confirmatory stage are closed until every trial has ended. "
-            "Opening them sooner needs a reason and is recorded as a deviation"
-        )
-
-
 @router.post("/studies/{study_id}/results/compute", response_model=ResultsOut)
 async def compute_results(
     study_id: uuid.UUID, data: ComputeIn, principal: CurrentPrincipal, db: DbDep, request: Request
@@ -390,8 +357,8 @@ async def compute_results(
     study = await views.own_study(db, principal.id, study_id)
     row = await views.need_stage(db, study, data.stage, data.repeat)
     results = views.part("results", "compute results")
-    with _offload(request).turn(("compute", principal.id), 1, "Results are being computed already"):
-        await _closed(db, row)
+    with offload(request).turn(("compute", principal.id), 1, "Results are being computed already"):
+        await closed(db, row)
         try:
             await results.compute(db, study, data.stage, data.repeat)
         except results.StageBlinded as exc:
@@ -426,12 +393,12 @@ async def export_bundle(
 ) -> Response:
     study = await views.own_study(db, principal.id, study_id)
     row = await views.need_stage(db, study, stage, repeat)
-    await _closed(db, row)  # the bundle holds every score
+    await closed(db, row)  # the bundle holds every score
     bundle = views.part("bundle", "export a bundle")
     name = f"{study.key}-{row.stage}-r{row.repeat}-{row.data_class}.zip"
     folder = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="argus-lab-"))
     try:
-        with _offload(request).turn(("export", principal.id), 1, "A bundle is being made already"):
+        with offload(request).turn(("export", principal.id), 1, "A bundle is being made already"):
             made = await bundle.build(
                 db,
                 study,
@@ -562,5 +529,11 @@ async def run_checks(
     message = "Checks are running already. Wait until they are done"
     before = await views.checks_view(state.db.sessionmaker, study)
     # On a thread with a loop of its own: a check runs thousands of scripted trials.
-    _offload(request).start(("checks", principal.id), 1, message, lambda: asyncio.run(job()), then=tell)
+    offload(request).start(("checks", principal.id), 1, message, lambda: asyncio.run(job()), then=tell)
     return before
+
+
+# ------------------------------------------------------------------ the parts with files of their own
+# Before "/datasets" and "/studies/{study_id}" could take their paths: more exact paths stand there.
+for part in (research_datasets, research_rounds, research_correlations, research_plan):
+    router.include_router(part.router)

@@ -73,6 +73,8 @@ class Raw:
     failure: str | None = None
     run_id: uuid.UUID | None = None
     served_models: list[str] = field(default_factory=list)
+    # ``detail["measures"]`` holds what happened in numbers (turns, calls, flags, corrections, ...): every
+    # name in it can be reported and correlated (argus.research.measures).
     detail: dict[str, Any] = field(default_factory=dict)
 
 
@@ -131,6 +133,15 @@ class StudyPack(Protocol):
 
     def score(self, raw: Raw, truth: Any) -> list[Score]:
         """Pure, and blind: it is never told the arm."""
+
+
+def add_measures(*parts: Mapping[str, float]) -> dict[str, float]:
+    """The numbers of several sessions of one trial together."""
+    out: dict[str, float] = {}
+    for part in parts:
+        for name, value in part.items():
+            out[name] = out.get(name, 0) + value
+    return out
 
 
 # ------------------------------------------------------------------ what a pack may add

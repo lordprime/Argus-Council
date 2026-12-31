@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi.routing import iter_route_contexts
 
 from argus.api.v1 import research
 from argus.core.errors import Conflict
@@ -226,8 +227,10 @@ _OF_NOBODY |= {("GET", "/studies"), ("POST", "/studies")}
 
 
 def _routes() -> list[tuple[str, str]]:
+    """Every route, those of the parts with files of their own included."""
     prefix = research.router.prefix
-    return [(m, r.path.removeprefix(prefix)) for r in research.router.routes for m in r.methods]  # type: ignore[attr-defined]
+    found = iter_route_contexts(research.router.routes)
+    return [(m, r.path.removeprefix(prefix)) for r in found for m in r.methods]
 
 
 def _fill(path: str, study: Any, trial: Any) -> str:

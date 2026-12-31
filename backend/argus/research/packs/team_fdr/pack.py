@@ -249,6 +249,11 @@ class TeamFdr:
             run_id=session.run_id,
             served_models=session.served_models,
             detail={
+                "measures": {
+                    **session.measures,
+                    "sent": sum(len(log.filed.get(t.member.id) or ()) for t in workers),
+                    "filed": len(log.filed.get(lead_seat.id) or ()),
+                },
                 "tests_run": len(log.tests_run()),
                 "workers": [
                     {
@@ -281,7 +286,12 @@ class TeamFdr:
         return Raw(
             output=self._output([t for t, hit in zip(ids, filed[0], strict=True) if hit]),
             served_models=[spec.model_key],
-            detail={"scripted": True, "tests_run": w.tests, "sent": int(sent.sum())},
+            detail={
+                "scripted": True,
+                "tests_run": w.tests,
+                "sent": int(sent.sum()),
+                "measures": {"sent": int(sent.sum()), "filed": int(filed[0].sum())},
+            },
         )
 
     # -------------------------------------------------------- scoring

@@ -296,6 +296,8 @@ class TrialRow(BaseModel):
     id: uuid.UUID
     unit: str
     world: str
+    dataset: str  # empty for generated data
+    stratum: str
     arm: str
     model_key: str
     replicate: int

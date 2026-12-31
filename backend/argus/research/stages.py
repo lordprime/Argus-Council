@@ -26,7 +26,16 @@ from argus.providers.cli.provider import CLI_PROVIDERS
 from argus.research import budget, seams
 from argus.research.assign import expand, units_per_world, with_units
 from argus.research.blobs import sha256_text
-from argus.research.manifest import PILOT, Manifest, canonical, digest, last_paid_stage, outdated, unseen
+from argus.research.manifest import (
+    PILOT,
+    Manifest,
+    as_dict,
+    canonical,
+    digest,
+    last_paid_stage,
+    outdated,
+    unseen,
+)
 from argus.research.packs.base import STAGE_CLASS, STAGES, STUDIES, DataClass, Stage, TrialSpec, load_pack
 from argus.research.queue import unfinished
 from argus.research.record import head_hash
@@ -105,7 +114,7 @@ async def create_study(
             LabProtocol(
                 study_id=study.id,
                 version=1,
-                manifest=m.model_dump(mode="json", by_alias=True),
+                manifest=as_dict(m),
                 canonical=canonical(m).decode(),
                 sha256=digest(m),
             )
@@ -519,6 +528,8 @@ async def _add_trials(db: AsyncSession, row: LabStage, trials: list[TrialSpec]) 
                     "stage_id": row.id,
                     "unit": t.unit,
                     "world": t.world,
+                    "dataset": str(t.params.get("dataset") or ""),
+                    "stratum": str(t.params.get("stratum") or "")[:80],
                     "arm": t.arm,
                     "provider": t.provider,
                     "model": t.model,

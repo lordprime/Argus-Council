@@ -65,18 +65,20 @@ _EPOCH = (1980, 1, 1, 0, 0, 0)  # the zip's dates say nothing, so that equal con
 _KIND_ORDER = {"primary": 0, "secondary": 1, "exploratory": 2, "descriptive": 3}
 
 _TRIALS = (
-    "order_index trial_id unit world arm provider model model_key replicate seed data_seed data_class "
-    "state failure attempts cost_usd usage output_sha256 finished_at row_hash redacted"
+    "order_index trial_id unit world dataset stratum arm provider model model_key replicate seed data_seed "
+    "data_class state failure attempts cost_usd usage output_sha256 finished_at row_hash redacted"
 ).split()
 _ATTEMPTS = (
     "order_index number worker commit outcome category error cost_usd usage served_models detail "
     "output_sha256 started_at finished_at redacted"
 ).split()
 _SCORES = (
-    "order_index unit world arm model_key replicate data_class failure attempt metric value oracle "
-    "oracle_version detail scored_at in_row_hash redacted"
+    "order_index unit world dataset stratum arm model_key replicate data_class failure attempt metric value "
+    "oracle oracle_version detail scored_at in_row_hash redacted"
 ).split()
-_OUTCOMES = "order_index unit world arm model_key replicate data_class outcome type value failed".split()
+_OUTCOMES = (
+    "order_index unit world dataset stratum arm model_key replicate data_class outcome type value failed"
+).split()
 _RESULTS = (
     "kind contrast label model_key estimate ci_low ci_high p_value p_adjusted n data_class method void "
     "trial_set_hash code_version"
@@ -436,7 +438,10 @@ class _Export:
             s["detail"] = {"withheld": WITHHELD}
         row = self._fields(s, ("attempt", "metric", "value", "oracle", "oracle_version", "detail"), marks)
         ended, at = utc(t["finished_at"]), utc(s["created_at"])
-        same = ("order_index", "unit", "world", "arm", "model_key", "replicate", "data_class", "failure")
+        same = (
+            *("order_index", "unit", "world", "dataset", "stratum"),
+            *("arm", "model_key", "replicate", "data_class", "failure"),
+        )
         return {
             **{c: trial[c] for c in same},
             **row,
@@ -727,7 +732,7 @@ class _Export:
         """The value of each done trial as the analysis takes it: one row per trial and outcome."""
         out = _Rows(folder, "outcomes", _OUTCOMES)
         declared = self.manifest.params.get("failure_scores") or {}
-        shared = "order_index unit world arm model_key replicate data_class".split()
+        shared = "order_index unit world dataset stratum arm model_key replicate data_class".split()
         out.add(
             {c: t[c] for c in shared}
             | {

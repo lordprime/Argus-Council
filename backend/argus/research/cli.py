@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import inspect
 import os
 import re
@@ -26,6 +27,8 @@ from argus.research.runtime_env import LabRuntime, lab_runtime, pick_owner
 from argus.research.tables import LabStage, LabStudy
 from argus.research.worker import Worker
 
+# Commands with files of their own. They use the helpers of this one.
+PARTS = ("cli_datasets", "cli_rounds", "cli_correlate", "cli_plan")
 OK, REFUSED, USAGE, UNFINISHED, INTERRUPTED = 0, 1, 2, 3, 130
 
 
@@ -428,6 +431,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("name", nargs="?", metavar="DATASET", help="its name in the list")
     p.add_argument("--file", metavar="PATH", help="a copy you downloaded yourself; it is copied to the Lab")
     p.add_argument("--revision", metavar="R", help="tag or commit hash (default: the one in the list)")
+
+    for part in PARTS:
+        importlib.import_module(f"argus.research.{part}").register(command, which)
 
     p = command("worker", cmd_worker, "Run as a service: take trials from every running stage.", None)
     p.add_argument("--concurrency", type=_count, metavar="N", help="trials at a time")

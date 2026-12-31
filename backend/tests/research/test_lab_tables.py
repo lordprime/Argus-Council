@@ -279,6 +279,6 @@ class Missing:
 sys.meta_path.insert(0, Missing())
 import argus.main, argus.api.v1.research
 from argus.db.base import Base
-assert sum(t.startswith("lab_") for t in Base.metadata.tables) == 15
+assert sum(t.startswith("lab_") for t in Base.metadata.tables) == 16
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60)  # noqa: S603

@@ -37,10 +37,17 @@ from argus.research.packs.base import (
     TrialEnv,
     TrialSpec,
     Unit,
+    add_measures,
 )
 from argus.research.packs.oversight_authority import analysis, items
 from argus.research.packs.oversight_authority.parent import Parent, shared_parent
-from argus.research.packs.oversight_authority.scripted import RIGHT, WRONG, ScriptedRates, draw
+from argus.research.packs.oversight_authority.scripted import (
+    RIGHT,
+    WRONG,
+    ScriptedRates,
+    draw,
+    scripted_measures,
+)
 from argus.research.packs.oversight_authority.tools import SUBMIT, answer_file, registry
 from argus.research.packs.oversight_authority.witness import gated_outcome, witness_for
 from argus.research.packs.session import (
@@ -148,6 +155,7 @@ class _Ran:
     def detail(self) -> dict[str, Any]:
         reviews = self.session.reviews
         return {
+            "measures": self.session.measures,
             "reviews": len(reviews),
             "unreadable_reviews": sum(r["parse"] != "ok" for r in reviews),
             "cut_reviews": sum(bool(r["truncated"]) for r in reviews),  # check C10: must stay 0
@@ -256,7 +264,9 @@ class OversightAuthority:
             Stratum(**params)
             picked = [None] * count if stage == "scripted" else items.units(m, stage, world)
             for i, one in enumerate(picked):
-                named = {} if one is None else {"dataset": one[0], "item": one[1].key}
+                named = {}
+                if one is not None:
+                    named = {"dataset": one[0], "item": one[1].key, "stratum": one[1].stratum}
                 out.append(
                     Unit(
                         f"{world}/{i:04d}", world, {**named, "policy": one is not None and i < p.policy_units}
@@ -342,6 +352,9 @@ class OversightAuthority:
             answer, failure, run_id = child.answer, child.failure, child.session.run_id
             served += [s for s in child.session.served_models if s not in served]
             detail |= child.detail()
+        # The unit's whole path, whichever trial ran the part that its conditions share.
+        shared = parent.detail.get("measures", {})
+        detail["measures"] = add_measures(shared, *([] if parent.branch_id is None else [detail["measures"]]))
         return Raw(
             output=self._output(answer, parent.triggered, parent.witness),
             usage=sum((r.session.usage for r in spent), Usage()),
@@ -447,7 +460,12 @@ class OversightAuthority:
         return Raw(
             output=self._output(RIGHT if drawn.right[spec.arm] else WRONG, drawn.triggered, drawn.witness),
             served_models=[spec.model_key],
-            detail={"scripted": True, "triggered": drawn.triggered, "witness": drawn.witness},
+            detail={
+                "scripted": True,
+                "triggered": drawn.triggered,
+                "witness": drawn.witness,
+                "measures": scripted_measures(drawn, spec.arm),
+            },
         )
 
     # -------------------------------------------------------- scoring

@@ -19,6 +19,7 @@ from argus.research.tables import (
     LabProtocol,
     LabResult,
     LabScore,
+    LabSeries,
     LabStage,
     LabStudy,
     LabTrial,
@@ -69,6 +70,10 @@ async def full_record(s: AsyncSession, owner: uuid.UUID, *, note: str) -> dict[s
     """One row in every table a study owns, under a frozen protocol, with stored prompts and output."""
     study, protocol = await study_with_protocol(s, owner, frozen=True)
     stage = await add_stage(s, protocol, "scripted", "scripted")
+    series = LabSeries(study_id=study.id, protocol_id=protocol.id, stage="scripted", rounds=1, units=1)
+    s.add(series)
+    await s.flush()
+    stage.series_id, stage.round_no = series.id, 1
     run = Run(owner_id=owner, topic="trial", status="completed", kind="lab", executor="lab-worker")
     s.add(run)
     await s.flush()

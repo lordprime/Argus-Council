@@ -39,6 +39,7 @@ TRIAL = (
     "unit world arm provider model replicate seed data_seed order_index data_class state failure "
     "cost_usd usage output_sha256"
 ).split()
+LABELS = ("dataset", "stratum")  # covered where a trial has them
 ATTEMPT = "number outcome category commit cost_usd usage served_models detail output_sha256".split()
 SCORE = "metric value oracle oracle_version detail".split()
 
@@ -154,6 +155,7 @@ def plain(value: Any) -> Any:
 
 def row_hash(trial: Row, attempts: Iterable[Row], scores: Iterable[Row]) -> str:
     body = {f: plain(trial[f]) for f in TRIAL}
+    body.update({f: trial[f] for f in LABELS if trial.get(f)})
     body["finished_at"] = trial["finished_at"]
     body["attempts"] = sorted(
         ({f: plain(a[f]) for f in ATTEMPT} for a in attempts), key=lambda a: a["number"]
@@ -194,6 +196,7 @@ def selected(all_trials: Iterable[Row], query: Row) -> list[Row]:
         if t["arm"] in query["arms"]
         and query["model_key"] in ("all", t["model_key"])
         and query["world"] in (None, t["world"])
+        and query.get("dataset") in (None, t["dataset"])
     ]
 
 
@@ -490,8 +493,8 @@ def check_trials(root: str, stage: Row, report: Report) -> tuple[list[Row], dict
         if (t["provider"] in ("scripted", "mock")) != (t["data_class"] == "scripted"):
             problems.append(f"{name}: a scripted trial has to be labelled scripted, and no other")
         own = [s for s in t["_scores"] if s["in_row_hash"] == "true"]
-        changed = changed_fields(t, TRIAL)
-        parts = [(t, TRIAL)] + [(a, ATTEMPT) for a in t["_attempts"]] + [(s, SCORE) for s in own]
+        changed = changed_fields(t, [*TRIAL, *LABELS])
+        parts = [(t, [*TRIAL, *LABELS])] + [(a, ATTEMPT) for a in t["_attempts"]] + [(s, SCORE) for s in own]
         for row, covered in parts:
             for f in (f for f in row["redacted"].split(";") if f):
                 value = row[f] if isinstance(row[f], str) else json.dumps(row[f], ensure_ascii=False)
