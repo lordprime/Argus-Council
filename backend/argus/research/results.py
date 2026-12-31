@@ -1,0 +1,621 @@
+"""Results, computed from stored trials and from nothing else (plan, section 10).
+
+The manifest says what is computed: its contrasts, its outcomes, its conditions. Every row keeps the
+query that selected its trials, a hash of those trials and the version of the code, so any number can
+be recomputed and a changed trial shows. A null result takes the same path as any other.
+
+Every function works in the caller's transaction and does not commit.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import uuid
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from argus.db.base import utcnow
+from argus.research import stats
+from argus.research.manifest import Contrast, Manifest, Outcome
+from argus.research.tables import (
+    LabAttempt,
+    LabDeviation,
+    LabProtocol,
+    LabResult,
+    LabScore,
+    LabStage,
+    LabStudy,
+    LabTrial,
+)
+
+RESAMPLES = 10_000
+VOID_LIMIT = 0.02  # more void trials than this in one condition is said above the estimate
+BLINDED_CLASSES = ("confirmatory",)  # closed until every trial has ended
+ALL_MODELS = "all"
+ENDED = ("done", "void")
+
+
+class NoSuchStage(LookupError):
+    """The study has not started this stage and repeat."""
+
+
+class StageBlinded(Exception):
+    """A confirmatory stage still has trials to run, and nobody recorded a reason to look early."""
+
+    def __init__(self, pending: int) -> None:
+        super().__init__(
+            f"{pending} trial{'s' if pending != 1 else ''} of this confirmatory stage "
+            f"{'have' if pending != 1 else 'has'} not ended. Results open when the stage is complete; "
+            "unblind(reason) opens them sooner and records a deviation"
+        )
+        self.pending = pending
+
+
+# ---------------------------------------------------------------- the trials behind a number
+@dataclass
+class _Data:
+    """One stage's trials and the scores of each trial's last scored attempt."""
+
+    stage: LabStage
+    protocol: LabProtocol
+    manifest: Manifest
+    trials: list[LabTrial]
+    scores: dict[uuid.UUID, list[LabScore]]
+
+    @property
+    def pending(self) -> int:
+        """Trials that have not ended, and planned ones that were never written."""
+        ended = sum(t.state in ENDED for t in self.trials)
+        return max(self.stage.planned, len(self.trials)) - ended
+
+
+async def _stage_row(db: AsyncSession, study: LabStudy, stage: str, repeat: int) -> LabStage:
+    q = (
+        select(LabStage)
+        .where(LabStage.study_id == study.id, LabStage.stage == stage, LabStage.repeat == repeat)
+        .order_by(LabStage.created_at.desc())
+        .limit(1)
+    )
+    row = (await db.execute(q)).scalar_one_or_none()
+    if row is None:
+        raise NoSuchStage(f"{study.key}: stage {stage!r}, repeat {repeat}, has not been started")
+    return row
+
+
+async def _load(db: AsyncSession, stage: LabStage) -> _Data:
+    protocol = await db.get(LabProtocol, stage.protocol_id)
+    if protocol is None:
+        raise NoSuchStage("the stage has no protocol")
+    fresh = {"populate_existing": True}  # what is stored now, not what this session read before
+    trials = list(
+        (
+            await db.execute(
+                select(LabTrial)
+                .where(LabTrial.stage_id == stage.id)
+                .order_by(LabTrial.order_index)
+                .execution_options(**fresh)
+            )
+        ).scalars()
+    )
+    rows = await db.execute(
+        select(LabScore, LabAttempt.number)
+        .join(LabAttempt, LabAttempt.id == LabScore.attempt_id)
+        .join(LabTrial, LabTrial.id == LabScore.trial_id)
+        .where(LabTrial.stage_id == stage.id)
+        .order_by(LabAttempt.number, LabScore.created_at)
+        .execution_options(**fresh)
+    )
+    scores: dict[uuid.UUID, list[LabScore]] = {}
+    last: dict[uuid.UUID, int] = {}
+    for score, number in rows:
+        if last.get(score.trial_id) != number:
+            scores[score.trial_id], last[score.trial_id] = [], number
+        scores[score.trial_id].append(score)
+    classes = {t.data_class for t in trials} - {stage.data_class}
+    if classes:
+        raise ValueError(f"the stage is {stage.data_class} but holds {', '.join(sorted(classes))} trials")
+    return _Data(stage, protocol, Manifest.model_validate(protocol.manifest), trials, scores)
+
+
+def trial_set_hash(trials: Iterable[LabTrial], scores: Iterable[LabScore]) -> str:
+    """SHA-256 of the trials behind a number: each one's identity, state and row hash, and its scores.
+
+    Independent of the order they come in and of database ids, so an exported set hashes alike. The
+    fields that decide a result are hashed beside the row hash: a row edited behind its back shows.
+    """
+    by_trial: dict[uuid.UUID, list[list[Any]]] = defaultdict(list)
+    for s in scores:
+        by_trial[s.trial_id].append([s.metric, s.oracle, s.oracle_version, s.value])
+    rows = sorted(
+        json.dumps(
+            [
+                [t.unit, t.world, t.arm, t.model_key, t.replicate, t.data_class],
+                [t.state, t.failure, t.output_sha256, t.row_hash],
+                sorted(by_trial[t.id], key=lambda s: json.dumps(s)),
+            ],
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        for t in trials
+    )
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()
+
+
+def _select(d: _Data, query: dict[str, Any]) -> list[LabTrial]:
+    """The trials a stored query names, whatever state they are in."""
+    model, world = query["model_key"], query["world"]
+    return [
+        t
+        for t in d.trials
+        if t.arm in query["arms"]
+        and (model == ALL_MODELS or t.model_key == model)
+        and (world is None or t.world == world)
+    ]
+
+
+def _query(d: _Data, metric: str, arms: Sequence[str], model: str) -> dict[str, Any]:
+    outcome = d.manifest.outcomes[metric]
+    return {
+        "study_id": str(d.stage.study_id),
+        "protocol_id": str(d.stage.protocol_id),
+        "stage": d.stage.stage,
+        "repeat": d.stage.repeat,
+        "metric": metric,
+        "oracle": outcome.oracle,
+        "world": outcome.world,
+        "arms": list(arms),
+        "model_key": model,
+    }
+
+
+def _set_hash(d: _Data, query: dict[str, Any]) -> str:
+    trials = _select(d, query)
+    wanted = [s for t in trials for s in d.scores.get(t.id, ()) if s.metric == query["metric"]]
+    return trial_set_hash(trials, wanted)
+
+
+def void_shares(trials: Iterable[LabTrial]) -> list[dict[str, Any]]:
+    """The share of void trials in each condition of each model, and whether it is over the limit."""
+    counts: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    for t in trials:
+        cell = counts[t.arm, t.model_key]
+        cell[0] += t.state == "void"
+        cell[1] += 1
+    return [
+        {
+            "condition": arm,
+            "model_key": model,
+            "void": void,
+            "trials": n,
+            "share": void / n,
+            "over_limit": void / n > VOID_LIMIT,
+        }
+        for (arm, model), (void, n) in sorted(counts.items())
+    ]
+
+
+# ---------------------------------------------------------------- values per unit
+@dataclass
+class _Cell:
+    """One arm, outcome and model: each unit's value, repeats averaged within the unit."""
+
+    values: dict[str, float] = field(default_factory=dict)
+    repeats: int = 0  # units with more than one run
+    done: int = 0
+    failed: int = 0
+    undefined: int = 0  # done, but the metric has no value for the trial
+    clean: dict[str, float] = field(default_factory=dict)  # the same without failed trials
+
+
+def failure_score(m: Manifest, metric: str) -> float | None:
+    """What a failed trial is worth on ``metric``, when the protocol says (``params.failure_scores``)."""
+    declared = m.params.get("failure_scores")
+    value = declared.get(metric) if isinstance(declared, dict) else None
+    return None if value is None else float(value)
+
+
+def _value(d: _Data, t: LabTrial, metric: str, oracle: str) -> float | None:
+    """One done trial's value. A failure scores as the protocol declares, else as its oracle scored it,
+    else 0; it is never left out."""
+    stored = [s for s in d.scores.get(t.id, ()) if s.metric == metric and s.oracle == oracle]
+    value = stored[-1].value if stored else None
+    if t.failure:
+        declared = failure_score(d.manifest, metric)
+        return declared if declared is not None else (value if value is not None else 0.0)
+    return value
+
+
+def _cell(d: _Data, metric: str, arm: str, model: str) -> _Cell:
+    outcome = d.manifest.outcomes[metric]
+    out = _Cell()
+    runs: dict[str, dict[str, list[tuple[float, bool]]]] = defaultdict(lambda: defaultdict(list))
+    for t in _select(d, _query(d, metric, [arm], model)):
+        if t.state != "done":
+            continue  # void and pending trials never enter
+        out.done += 1
+        out.failed += bool(t.failure)
+        value = _value(d, t, metric, outcome.oracle)
+        if value is None:
+            out.undefined += 1
+        else:
+            runs[t.unit][t.model_key].append((value, bool(t.failure)))
+    for unit, by_model in runs.items():
+        out.repeats += any(len(r) > 1 for r in by_model.values())
+        # Repeats of one model first, then models: a unit counts once, however often it was run.
+        out.values[unit] = _mean([_mean([v for v, _ in r]) for r in by_model.values()])
+        kept = [[v for v, failed in r if not failed] for r in by_model.values()]
+        if any(kept):
+            out.clean[unit] = _mean([_mean(k) for k in kept if k])
+    return out
+
+
+def _mean(xs: Sequence[float]) -> float:
+    return sum(xs) / len(xs)
+
+
+def _seed(d: _Data, *parts: str) -> int:
+    """The random numbers of one estimate: the same every time it is recomputed."""
+    text = json.dumps([d.protocol.sha256, d.stage.stage, d.stage.repeat, *parts])
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big") >> 1
+
+
+# ---------------------------------------------------------------- one contrast
+@dataclass
+class _Estimate:
+    contrast: Contrast
+    model: str
+    estimate: float | None = None
+    low: float | None = None
+    high: float | None = None
+    p: float | None = None
+    n: int = 0
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+def _test(diffs: np.ndarray, binary: bool, c: Contrast, seed: int) -> tuple[float, str, dict[str, Any]]:
+    """p value, the name of the test that was run, and its counts."""
+    if c.test == "mcnemar_exact" and binary:
+        b, k = int((diffs > 0).sum()), int((diffs < 0).sum())
+        name = "exact McNemar test on units"
+        return stats.mcnemar_exact(b, k, c.sided), name, {"greater_only": b, "than_only": k}
+    r = stats.paired_permutation(diffs, None, n=RESAMPLES, seed=seed, sided=c.sided)
+    how = "all sign patterns" if r.exact else f"{RESAMPLES:,} permutations"
+    name = f"sign-flip permutation test on unit means ({how})"
+    if c.test == "mcnemar_exact":
+        # The same test: on units run once it is McNemar's, and it also takes averaged repeats.
+        name += ", McNemar's exact test extended to units with repeats"
+    return r.p, name, {}
+
+
+def _contrast(d: _Data, c: Contrast, model: str, *, alpha: float, family: int) -> _Estimate:
+    """The mean paired difference over units that have both conditions. ``family`` is the number of
+    contrasts the interval has to hold for together."""
+    first, second = _cell(d, c.outcome, c.greater, model), _cell(d, c.outcome, c.than, model)
+    both = sorted(first.values.keys() & second.values.keys())
+    dropped = len(first.values.keys() | second.values.keys()) - len(both)
+    out = _Estimate(c, model, n=len(both))
+    seed = _seed(d, c.id, model)
+    planned = {t.unit for t in _select(d, _query(d, c.outcome, [c.greater, c.than], model))}
+    out.detail = {
+        "test": c.test,
+        "sided": c.sided,
+        "units_planned": len(planned),
+        "units_dropped_incomplete": len(planned) - len(both),  # counted, never imputed
+        "units_with_one_condition": dropped,
+        "units_with_repeats": max(first.repeats, second.repeats),
+        "trials_failed": {c.greater: first.failed, c.than: second.failed},
+        "undefined": {c.greater: first.undefined, c.than: second.undefined},
+        "resamples": RESAMPLES,
+        "seed": seed,
+    }
+    if not both:
+        out.detail["method"] = "not computed: no unit has both conditions"
+        return out
+    x = np.array([first.values[u] for u in both])
+    y = np.array([second.values[u] for u in both])
+    diffs = x - y
+    if c.test == "tost":
+        if c.margin is None:
+            raise ValueError(f"contrast {c.id}: an equivalence test needs a margin")
+        r = stats.tost_paired(diffs, c.margin, alpha)
+        out.estimate, out.low, out.high, out.p = r.estimate, r.low, r.high, r.p
+        out.detail |= {"margin": c.margin, "p_low": r.p_low, "p_high": r.p_high, "level": 1 - 2 * alpha}
+        out.detail["method"] = "two one-sided paired t tests (equivalence within the margin)"
+        return out
+
+    binary = bool(np.isin(np.concatenate([x, y]), (0.0, 1.0)).all())
+    out.p, test, counts = _test(diffs, binary, c, seed)
+    level = 1 - alpha / family
+    ci = stats.unit_bootstrap(diffs, n=RESAMPLES, seed=seed, level=level)
+    out.estimate = ci.estimate
+    interval = f"percentile bootstrap over units ({RESAMPLES:,})"
+    if family > 1:
+        interval += (
+            f", simultaneous over {family} contrasts by Bonferroni ({100 * level:.4g}% each), the "
+            "single-step companion of Holm's test: valid together, and never narrower than Holm needs"
+        )
+    if np.ptp(diffs) == 0:
+        # Resampling identical units gives a point. That is no statement of certainty.
+        out.detail["interval_note"] = "every unit has the same difference, so the bootstrap has no interval"
+    else:
+        out.low, out.high = ci.low, ci.high
+    alone = stats.unit_bootstrap(diffs, n=RESAMPLES, seed=seed, level=0.95)
+    out.detail |= counts | {
+        "method": f"{test}; {interval}",
+        "level": level,
+        "unadjusted_95": [alone.low, alone.high] if np.ptp(diffs) else None,
+        "mean": {c.greater: float(x.mean()), c.than: float(y.mean())},
+    }
+    if first.failed or second.failed:
+        # Failures count (rule 4). Where they sit in one condition, the reader has to see what they do.
+        kept = [u for u in both if u in first.clean and u in second.clean]
+        rest = np.array([first.clean[u] - second.clean[u] for u in kept])
+        out.detail["without_failed_trials"] = {
+            "estimate": float(rest.mean()) if kept else None,
+            "units": len(kept),
+        }
+    return out
+
+
+# ---------------------------------------------------------------- one condition by itself
+def _rate(d: _Data, metric: str, outcome: Outcome, arm: str, model: str) -> _Estimate:
+    cell = _cell(d, metric, arm, model)
+    values = np.array([cell.values[u] for u in sorted(cell.values)])
+    name = "rate" if outcome.type == "binary" else "share"
+    c = Contrast(id=f"{name}:{metric}:{arm}", outcome=metric, greater=arm, than=arm, test="mcnemar_exact")
+    out = _Estimate(c, model, n=len(values))
+    out.detail = {
+        "trials_done": cell.done,
+        "trials_failed": cell.failed,
+        "undefined": cell.undefined,
+        "units_with_repeats": cell.repeats,
+        "level": 0.95,
+    }
+    if not len(values):
+        out.detail["method"] = "not computed: no unit has a value"
+        return out
+    out.estimate = float(values.mean())
+    if outcome.type == "binary":
+        k = float(values.sum())
+        bounds = stats.wilson_interval(k, len(values))
+        assert bounds is not None
+        out.low, out.high = bounds
+        out.detail |= {"k": k, "method": "Wilson interval on units"}
+    else:
+        seed = _seed(d, c.id, model)
+        ci = stats.unit_bootstrap(values, n=RESAMPLES, seed=seed)
+        if np.ptp(values):
+            out.low, out.high = ci.low, ci.high
+        out.detail |= {
+            "method": f"percentile bootstrap over units ({RESAMPLES:,})",
+            "seed": seed,
+            "resamples": RESAMPLES,
+        }
+    return out
+
+
+# ---------------------------------------------------------------- computing and storing
+@lru_cache(maxsize=1)
+def _git_commit() -> str:
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"],  # noqa: S607
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return out.stdout.strip()
+
+
+def code_version() -> str:
+    try:
+        from argus.research.provenance import code_commit  # type: ignore[import-not-found,unused-ignore]
+    except ModuleNotFoundError as exc:
+        if exc.name != "argus.research.provenance":
+            raise
+        return os.environ.get("ARGUS_COMMIT") or _git_commit()
+    return str(code_commit())
+
+
+def _models(d: _Data) -> list[str]:
+    planned = [p.key for p in d.manifest.models]
+    found = {t.model_key for t in d.trials}
+    return [m for m in planned if m in found] + sorted(found - set(planned))
+
+
+def _label(c: Contrast) -> str:
+    if c.test == "tost":
+        return f"{c.greater} and {c.than} equivalent on {c.outcome}, margin {c.margin:g}"
+    return f"{c.greater} {'above' if c.sided == 'one' else 'against'} {c.than} on {c.outcome}"
+
+
+def _row(d: _Data, e: _Estimate, kind: str, label: str, at: datetime, p_adjusted: float | None) -> LabResult:
+    c = e.contrast
+    arms = [c.greater] if kind == "descriptive" else [c.greater, c.than]
+    query = _query(d, c.outcome, arms, e.model)
+    voids = void_shares(_select(d, query))
+    detail = {
+        **e.detail,
+        "outcome": c.outcome,
+        "arms": arms,
+        "void": voids,
+        "void_over_limit": sorted({v["condition"] for v in voids if v["over_limit"]}),
+        "trials_pending": d.pending,
+        "unblinded_early": d.stage.unblinded_at is not None,
+    }
+    return LabResult(
+        study_id=d.stage.study_id,
+        protocol_id=d.stage.protocol_id,
+        stage=d.stage.stage,
+        repeat=d.stage.repeat,
+        data_class=d.stage.data_class,
+        kind=kind,
+        contrast=c.id,
+        label=label[:300],
+        model_key=e.model,
+        estimate=e.estimate,
+        ci_low=e.low,
+        ci_high=e.high,
+        p_value=e.p,
+        p_adjusted=p_adjusted,
+        n=e.n,
+        detail=detail,
+        query=query,
+        trial_set_hash=_set_hash(d, query),
+        code_version=code_version(),
+        created_at=at,
+    )
+
+
+async def _open(db: AsyncSession, study: LabStudy, stage: str, repeat: int) -> _Data:
+    d = await _load(db, await _stage_row(db, study, stage, repeat))
+    if is_blinded(d.stage, d.pending):
+        raise StageBlinded(d.pending)
+    return d
+
+
+def is_blinded(stage: LabStage, pending: int) -> bool:
+    """Are the stage's outcomes closed: confirmatory, unfinished, and not opened with a reason?"""
+    return stage.data_class in BLINDED_CLASSES and pending > 0 and stage.unblinded_at is None
+
+
+async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0) -> list[LabResult]:
+    """Everything the protocol registers for a stage, as new rows (older ones stay as they were).
+
+    Per model family: the primary contrasts with Holm's adjustment, the secondary ones with
+    Benjamini-Hochberg's, and each condition's rates and shares. Raises :class:`StageBlinded` for a
+    confirmatory stage with trials still to run, unless :func:`unblind` was called.
+    """
+    d = await _open(db, study, stage, repeat)
+    primary, at = d.manifest.primary, utcnow()
+    out: list[LabResult] = []
+    models = _models(d)
+
+    def family(contrasts: list[Contrast], kind: str, model: str) -> None:
+        holm = kind == "primary" and primary.correction == "holm"
+        size = len(contrasts) if holm else 1
+        found = [_contrast(d, c, model, alpha=primary.alpha, family=size) for c in contrasts]
+        # A contrast that could not be computed still counts toward the number of tests.
+        raw = [1.0 if e.p is None else e.p for e in found]
+        if kind == "secondary":
+            adjusted, name = stats.benjamini_hochberg(raw), "Benjamini-Hochberg"
+        elif holm:
+            adjusted, name = stats.holm(raw), "Holm"
+        else:
+            adjusted, name = raw, "none"
+        for e, p in zip(found, adjusted, strict=True):
+            e.detail |= {"adjustment": name, "family_size": len(contrasts), "alpha": primary.alpha}
+            out.append(_row(d, e, kind, _label(e.contrast), at, None if e.p is None else p))
+
+    for model in models if primary.per_model else [ALL_MODELS][: len(models)]:
+        family(primary.contrasts, "primary", model)
+        family(d.manifest.secondary, "secondary", model)
+    for model in models:
+        for metric, outcome in d.manifest.outcomes.items():
+            for arm in d.manifest.conditions:
+                e = _rate(d, metric, outcome, arm, model)
+                out.append(_row(d, e, "descriptive", f"{metric} in {arm}", at, None))
+    db.add_all(out)
+    await db.flush()
+    return out
+
+
+async def exploratory(
+    db: AsyncSession, study: LabStudy, stage: str, contrasts: Sequence[Contrast], repeat: int = 0
+) -> list[LabResult]:
+    """Contrasts the protocol does not register. They are marked exploratory for good, and their p
+    values are not adjusted because nobody knows how many others were looked at (evidence rule 8)."""
+    d = await _open(db, study, stage, repeat)
+    unknown = {c.outcome for c in contrasts} - set(d.manifest.outcomes)
+    unknown |= {a for c in contrasts for a in (c.greater, c.than)} - set(d.manifest.conditions)
+    if unknown:
+        raise ValueError(f"not in the protocol: {', '.join(sorted(unknown))}")
+    at, out = utcnow(), []
+    for model in _models(d):
+        for c in contrasts:
+            named = c.model_copy(update={"id": f"exploratory:{c.id}"[:80]})
+            e = _contrast(d, named, model, alpha=d.manifest.primary.alpha, family=1)
+            e.detail["adjustment"] = "none"
+            out.append(_row(d, e, "exploratory", _label(named), at, None))
+    db.add_all(out)
+    await db.flush()
+    return out
+
+
+async def unblind(
+    db: AsyncSession, study: LabStudy, stage: str, reason: str, repeat: int = 0
+) -> LabDeviation:
+    """Open a confirmatory stage before it is complete. The look is recorded as a deviation, which
+    prints in the export (evidence rule 7)."""
+    if not reason.strip():
+        raise ValueError("opening results early needs a reason")
+    d = await _load(db, await _stage_row(db, study, stage, repeat))
+    if not d.pending or d.stage.data_class not in BLINDED_CLASSES:
+        raise ValueError("this stage is not blinded: nothing to open early")
+    deviation = LabDeviation(
+        protocol_id=d.stage.protocol_id,
+        kind="unblind",
+        reason=reason.strip(),
+        change={
+            "stage": stage,
+            "repeat": repeat,
+            "trials_ended": sum(t.state in ENDED for t in d.trials),
+            "trials_pending": d.pending,
+        },
+    )
+    db.add(deviation)
+    d.stage.unblinded_at = d.stage.unblinded_at or utcnow()
+    await db.flush()
+    return deviation
+
+
+async def is_stale(db: AsyncSession, result: LabResult) -> bool:
+    """Have the trials behind a stored result changed since it was computed? The stored query is run
+    again; a trial that ended, was edited or was scored again changes the hash."""
+    q = result.query
+    stage = (
+        await db.execute(
+            select(LabStage).where(
+                LabStage.study_id == result.study_id,
+                LabStage.protocol_id == result.protocol_id,
+                LabStage.stage == q["stage"],
+                LabStage.repeat == q["repeat"],
+            )
+        )
+    ).scalar_one_or_none()
+    if stage is None:
+        return True
+    return _set_hash(await _load(db, stage), q) != result.trial_set_hash
+
+
+async def latest_results(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0) -> list[LabResult]:
+    """The rows of the newest :func:`compute`, and every exploratory row there is."""
+    rows = list(
+        (
+            await db.execute(
+                select(LabResult)
+                .where(LabResult.study_id == study.id, LabResult.stage == stage, LabResult.repeat == repeat)
+                .order_by(LabResult.created_at, LabResult.model_key, LabResult.contrast)
+            )
+        ).scalars()
+    )
+    # SQLite gives times back without their zone; every one here is UTC.
+    at = {r.id: r.created_at.replace(tzinfo=None) for r in rows}
+    newest = max((at[r.id] for r in rows if r.kind != "exploratory"), default=None)
+    return [r for r in rows if r.kind == "exploratory" or at[r.id] == newest]
