@@ -96,7 +96,7 @@ class CouncilOrchestrator:
         self.bus = ThoughtBus(
             ctx,
             [
-                OverseerAgent(m.actor, m.provider, m.model, m.system_prompt, m.fallbacks)
+                OverseerAgent(m.actor, m.provider, m.model, m.system_prompt, m.fallbacks, m.sampling)
                 for m in self.overseers
             ],
         )

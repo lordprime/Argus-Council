@@ -19,6 +19,7 @@ from argus.providers.types import (
     StreamEvent,
     ToolCall,
     Usage,
+    check_provider_params,
 )
 
 # Models that accept the server-side refusal fallback ("default" routing form).
@@ -203,6 +204,9 @@ class AnthropicProvider(Provider):
             params["fallbacks"] = "default"
         if drop_mismatched or self.drop_mismatched_thinking:
             self._bind_drop(params, req.model)
+        if req.provider_params:
+            # The SDK merges ``extra_body`` into the body, over what it was given by name.
+            params["extra_body"] = check_provider_params(req.provider_params)
         return params
 
     @staticmethod
@@ -225,7 +229,7 @@ class AnthropicProvider(Provider):
             and bool(_THINKS_BY_DEFAULT.match(_model_key(request.model)) or request.reasoning == "on")
         )
 
-    def _convert(self, msg: Any) -> CompletionResponse:
+    def _convert(self, msg: Any, request: CompletionRequest) -> CompletionResponse:
         text_parts: list[str] = []
         thinking_parts: list[str] = []
         calls: list[ToolCall] = []
@@ -255,6 +259,14 @@ class AnthropicProvider(Provider):
             finish_reason=_STOP_MAP.get(msg.stop_reason or "", "stop"),
             usage=usage,
             raw={"provider": "anthropic", "content": raw_blocks, "stop_reason": msg.stop_reason},
+            served_model=msg.model or "",
+            # The Messages API has no seed, and current Claude models reject sampling parameters.
+            seed_applied=None if request.seed is None else False,
+            unsupported=[
+                k
+                for k in ("temperature", "seed", "top_p")
+                if getattr(request, k) is not None and k not in request.provider_params
+            ],
         )
 
     def _wrap(self, exc: Exception) -> ProviderError:
@@ -282,7 +294,7 @@ class AnthropicProvider(Provider):
             self.drop_mismatched_thinking = True
             log.info("anthropic.thinking_binding_enforced", provider=self.name, model=request.model)
             return await self.complete(request)
-        return self._convert(msg)
+        return self._convert(msg, request)
 
     async def stream(self, request: CompletionRequest) -> AsyncIterator[StreamEvent]:
         params = self._params(request)
@@ -308,7 +320,7 @@ class AnthropicProvider(Provider):
             async for event in self.stream(request):
                 yield event
             return
-        response = self._convert(msg)
+        response = self._convert(msg, request)
         for call in response.tool_calls:
             yield StreamEvent(type="tool_call", tool_call=call)
         yield StreamEvent(type="done", response=response)

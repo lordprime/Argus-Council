@@ -250,6 +250,10 @@ class HelperPool:
             fallbacks=[f for f in fallbacks if (f.provider, f.model) != (route.provider, route.model)],
             effort=parent.effort,
             temperature=parent.temperature,
+            seed=parent.seed,
+            top_p=parent.top_p,
+            # These belong to one provider's API: another one could refuse them.
+            provider_params=parent.provider_params if route.provider == parent.provider else {},
             ephemeral=True,
             parent_id=parent.id,
         )
