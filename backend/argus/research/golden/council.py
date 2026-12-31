@@ -1,10 +1,9 @@
-"""Scripted councils for the Lab's tests. Nothing here is model output: every reply is written below."""
+"""The scripted council behind the golden traces. Nothing here is model output: every reply is written
+below."""
 
 from __future__ import annotations
 
 import json
-import random
-from types import SimpleNamespace
 from typing import Any
 
 from argus.providers.mock import council_responder
@@ -13,7 +12,6 @@ from argus.providers.types import CompletionRequest
 # One agent at a time: work then starts and ends in a fixed order, and so does its trace.
 SCRIPTED_GUARDRAILS: dict[str, Any] = {"max_parallel_agents": 1}
 SCRIPTED_TOPIC = "Grid storage economics"
-MODES = ("general", "research", "coding")
 
 HOLD = {
     "action": "hold",
@@ -56,10 +54,3 @@ def scripted_responder(req: CompletionRequest) -> dict[str, Any]:
     if phase == "execute" and any("NOT executed" in m.content for m in req.messages):
         reply["content"] += f" {REVISED}"
     return reply
-
-
-def seeded_advocate(monkeypatch: Any, seed: int = 1) -> None:
-    """Make the advocate pick repeatable. The base commit has no seed setting, only system randomness."""
-    from argus.runtime import debate
-
-    monkeypatch.setattr(debate, "secrets", SimpleNamespace(SystemRandom=lambda: random.Random(seed)))  # noqa: S311

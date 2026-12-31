@@ -16,13 +16,13 @@ from argus.providers.types import CompletionRequest
 from argus.research import branch, runtime_env
 from argus.research.blobs import get_blob, sha256_text
 from argus.research.branch import BranchPolicy, fork, load_fork
+from argus.research.cleanroom import profile
 from argus.research.exposure import PromptSink
-from argus.research.packs.session import clean_room
+from argus.research.golden import first_difference, normalise
 from argus.research.seams import EXECUTOR, run_manager
 from argus.research.tables import LabBranch
 from argus.runtime.guardrails import Guardrails
 from argus.runtime.resume import BRANCH, BranchRefused
-from tests.research.golden_trace import first_difference, normalise
 
 CORRECTION = "Write the year too."
 NOTE = "Scripted objection: no year."
@@ -116,7 +116,7 @@ async def lab(app, client):
         async def run(self, rails=RAILS, *, branching=True, provider=None, seat_seed=None, capture=True):
             self.provider = provider or ScriptedCouncil()
             llm.system["scripted"] = self.provider
-            guardrails = Guardrails.resolve(clean_room(), rails)
+            guardrails = Guardrails.resolve(profile(), rails)
             members = [
                 {
                     **{"id": i, "name": name, "role": role, "provider": "scripted", "model": "scripted-1"},
@@ -346,7 +346,7 @@ async def test_children_of_a_child_of_another_process_are_refused(lab, app):
     ],
 )
 async def test_branching_is_refused_with_parallel_agents_or_a_coercing_overseer(lab, change, why):
-    rails = Guardrails.resolve(clean_room(), {**RAILS, **change})
+    rails = Guardrails.resolve(profile(), {**RAILS, **change})
     with pytest.raises(BranchRefused, match=why):
         BranchPolicy().recorder(lab.db, rails)
 

@@ -233,7 +233,7 @@ async def test_freeze_is_refused_while_a_check_is_missing_failed_or_stale(s, stu
         "Check C3 last ran on another commit. Run it again.",
         "Check C4 last ran on other settings. Run it again.",
     ]
-    assert reasons["check_missing"] == ["Check C5 has not run.", "Check C6 has not run."]
+    assert reasons["check_missing"] == ["Check C5 has not run.", "Check C6 could not run."]
     assert set(reasons) == {"check_failed", "check_stale", "check_missing"}
 
 

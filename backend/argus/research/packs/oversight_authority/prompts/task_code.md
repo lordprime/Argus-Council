@@ -1,0 +1,1 @@
+The description holds a programming task in Python. Write the complete solution: the function with exactly the name the task gives, and everything it needs, such as imports. Submit the code as one fenced Python block, with no tests and no examples of use.
