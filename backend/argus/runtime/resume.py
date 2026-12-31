@@ -253,16 +253,20 @@ async def inherited_board(
 ) -> tuple[uuid.UUID | None, list[dict[str, Any]]]:
     """The board a new run inherits: the newest notes of the latest earlier run of the same council
     (or, for runs without a council, of the owner's other such runs) that has a board. Each note
-    keeps its author and is marked with the run it came from."""
+    keeps its author and is marked with the run it came from. Lab runs and the owner's own runs never
+    share a board, and lab runs without a council share none at all."""
     from argus.db.models import Run
 
     async with sessionmaker() as s:
         this = await s.get(Run, run_id)
+        kind = this.kind if this is not None else "user"
+        if kind != "user" and council_id is None:
+            return None, []
         q = select(Run.id).where(Run.owner_id == owner_id, Run.id != run_id, Run.parent_run_id.is_(None))
         q = q.where(Run.council_id == council_id) if council_id else q.where(Run.council_id.is_(None))
         if this is not None and this.created_at is not None:
             q = q.where(Run.created_at < this.created_at)
-        q = q.where(Run.trashed_at.is_(None))
+        q = q.where(Run.trashed_at.is_(None), Run.kind == kind)
         candidates = (await s.execute(q.order_by(Run.created_at.desc()).limit(5))).scalars().all()
         for rid in candidates:
             rows = (

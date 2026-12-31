@@ -34,6 +34,7 @@ from argus.api.v1 import (
     observability,
     performance,
     providers,
+    research,
     runs,
     skills,
     templates,
@@ -327,6 +328,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(knowledge.router, prefix=api)
     app.include_router(templates.router, prefix=api)
     app.include_router(notifications.router, prefix=api)
+    app.include_router(research.router, prefix=api)
     # Agent protocols
     app.include_router(mcp_server.router)
     app.include_router(a2a.router)

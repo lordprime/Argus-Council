@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, PrivateAttr
 
 Role = Literal["system", "user", "assistant", "tool"]
 FinishReason = Literal["stop", "length", "tool_calls", "refusal", "error"]
@@ -54,6 +54,18 @@ class Message(BaseModel):
     raw: dict[str, Any] | None = None
     # System messages: the length of the stable (cacheable) prefix of ``content`` (see SystemPrompt).
     cache_prefix: int | None = None
+    # The ids of what the text shows (argus.runtime.exposure), read only when a run records its
+    # prompts: never sent, dumped or hashed.
+    _sources: dict[str, list[str]] | None = PrivateAttr(default=None)
+
+    @property
+    def sources(self) -> dict[str, list[str]] | None:
+        return self._sources
+
+    def showing(self, sources: dict[str, list[str]] | None) -> Message:
+        """This message, marked as built from ``sources``."""
+        self._sources = sources
+        return self
 
     @classmethod
     def system(cls, text: str) -> Message:

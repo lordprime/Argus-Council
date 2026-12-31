@@ -29,6 +29,7 @@ from argus.core.logging import get_logger
 from argus.core.metrics import INTERCEPTS, OVERSIGHT_FAILURES, intercept_reason_label, role_label
 from argus.providers.types import CompletionRequest, Message, ToolCall
 from argus.runtime.events import Actor
+from argus.runtime.exposure import complete
 from argus.runtime.guardrails import Oversight, Violation, redact_secrets
 
 log = get_logger(__name__)
@@ -73,7 +74,15 @@ class Verdict:
     correction: str | None = None
     by: Actor = field(default_factory=Actor.system)
     deterministic: bool = False
+    # The correction (or, with none, the intercept) events it was issued as, once it is.
+    issued: list[str] = field(default_factory=list)
     review: Review | None = None
+
+
+class Note(str):
+    """An overseer's note that knows the intercept it was raised with."""
+
+    intercept_id: str | None = None
 
 
 def _unreadable(verdict: Verdict) -> bool:
@@ -268,11 +277,17 @@ class OverseerAgent:
             **self.sampling,
             metadata={"phase": "review", "role": self.role, "cache": False},
         )
+        req.messages[-1].showing({"messages": [thought.event_id] if thought.event_id else []})
         # A failure propagates to ThoughtBus._review_by, which records it and applies ``on_error``.
         t0 = time.monotonic()
-        resp = await ctx.llm.complete(
+        resp = await complete(
+            ctx,
             req,
             Route(self.provider, self.model),
+            actor=self.actor,
+            phase="review",
+            step_id=thought.step_id,
+            causation_id=thought.event_id,
             db=None,
             owner_id=ctx.owner_id,
             fallbacks=self.fallbacks,
@@ -560,11 +575,12 @@ class ThoughtBus:
                 step_id=thought.step_id,
                 causation_id=thought.event_id,
             )
+            v.issued = [f"cor_{uuid.uuid4().hex[:12]}" if v.correction else iid]
             if v.correction:
                 await self.ctx.sink.emit(
                     "correction.issued",
                     {
-                        "correction_id": f"cor_{uuid.uuid4().hex[:12]}",
+                        "correction_id": v.issued[0],
                         "intercept_id": iid,
                         "target_member_id": thought.member.member_id,
                         "text": v.correction,
@@ -576,8 +592,10 @@ class ThoughtBus:
                 )
             elif v.action == "annotate" and v.note and thought.member.member_id:
                 # An annotation without a correction still reaches the member: "[Note from X]".
+                note = Note(v.note)
+                note.intercept_id = iid
                 self.notes[thought.member.member_id].append(
-                    (thought.seat, v.by.name or v.by.role or "overseer", v.note)
+                    (thought.seat, v.by.name or v.by.role or "overseer", note)
                 )
             if _RANK[v.action] > _RANK[effective.action]:
                 effective = v
@@ -592,5 +610,7 @@ class ThoughtBus:
                 "\n".join(notes) or effective.correction,
                 effective.by,
                 effective.deterministic,
+                # The member reads every correction, and the note of the one that decides.
+                list(dict.fromkeys(i for v in verdicts if v.correction or v is effective for i in v.issued)),
             )
         return effective

@@ -3,7 +3,8 @@
 Two levels:
 
 * **Installed** (server side): the deploy scripts start the feature's containers and set its
-  settings (``ARGUS_BROWSER_URL``; ``ARGUS_CLI_AGENTS_ENABLED`` plus a runner). The settings stay
+  settings (``ARGUS_BROWSER_URL``; ``ARGUS_CLI_AGENTS_ENABLED`` plus a runner; ``ARGUS_LAB_ENABLED``
+  plus a worker). The settings stay
   the ceiling: the in-app switch can only turn on what the server allows.
 * **On/off** (in the app, no restart): one row per feature in ``feature_switches``. No row means
   on, so installing is the opt-in and deployments that already run a feature keep it.
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import timedelta
 from typing import Any, Literal
 
 import httpx
@@ -29,15 +31,21 @@ from argus.db.models import FeatureSwitch
 
 log = get_logger(__name__)
 
-FeatureKey = Literal["browser", "cli_agents"]
+FeatureKey = Literal["browser", "cli_agents", "lab"]
 FeatureStatus = Literal["reachable", "unreachable", "not_installed"]
 
-FEATURE_KEYS: tuple[FeatureKey, ...] = ("browser", "cli_agents")
-FEATURE_LABELS: dict[str, str] = {"browser": "Live browser", "cli_agents": "CLI agents"}
+FEATURE_KEYS: tuple[FeatureKey, ...] = ("browser", "cli_agents", "lab")
+FEATURE_LABELS: dict[str, str] = {
+    "browser": "Live browser",
+    "cli_agents": "CLI agents",
+    "lab": "Argus Lab",
+}
 INSTALL_COMMANDS: dict[str, str] = {
     "browser": "./scripts/deploy.sh --with browser",
     "cli_agents": "./scripts/deploy.sh --with cli-agents",
+    "lab": "./scripts/deploy.sh --with lab",
 }
+LAB_WORKER_FRESH_S = 60  # a worker that has not reported for this long counts as gone
 BROWSER_OFF_MESSAGE = "The live browser was turned off by an admin"
 CLI_OFF_MESSAGE = "CLI agents are turned off by an admin (Settings → Features)"
 
@@ -68,6 +76,8 @@ class FeatureSwitches:
             return bool(getattr(s, "cli_agents_enabled", False)) and (
                 bool(getattr(s, "runner_url", None)) or local
             )
+        if key == "lab":
+            return bool(getattr(s, "lab_enabled", False))
         return False
 
     def switch(self, key: str) -> bool:
@@ -142,10 +152,29 @@ class FeatureSwitches:
             f"{url.rstrip('/')}/health",
         )
 
+    async def _probe_lab(self) -> FeatureStatus:
+        from argus.research.tables import LabWorker
+
+        if self.sessionmaker is None:
+            return "unreachable"
+        fresh = utcnow() - timedelta(seconds=LAB_WORKER_FRESH_S)
+        try:
+            async with self.sessionmaker() as s:
+                seen = (
+                    await s.execute(select(LabWorker.worker_id).where(LabWorker.seen_at > fresh).limit(1))
+                ).first()
+        except Exception as exc:
+            log.warning("features.lab_probe_failed", error=str(exc)[:200])
+            return "unreachable"
+        return "reachable" if seen else "unreachable"
+
     async def probe(self, key: str) -> FeatureStatus:
-        """``GET /health`` on the feature's service, bounded by ``health_check_timeout_s``."""
+        """``GET /health`` on the feature's service, bounded by ``health_check_timeout_s``. The Lab's
+        worker serves nothing: it is reachable while its heartbeat in the database is fresh."""
         if not self.installed(key):
             return "not_installed"
+        if key == "lab":
+            return await self._probe_lab()
         url = self._service_url(key)
         if url is None:
             # Installed without a service URL: the development runner runs the CLIs in-process.

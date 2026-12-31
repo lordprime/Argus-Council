@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 from typing import Any
 
@@ -98,7 +99,8 @@ async def delete_me(
     if manager is not None:
         live = await active_runs(db, user.id)
         for rid in live:
-            await manager.cancel(rid)
+            with contextlib.suppress(Conflict):  # another process drives it; its rows go all the same
+                await manager.cancel(rid)
         for rid in live:
             try:
                 await manager.wait(rid, 10)

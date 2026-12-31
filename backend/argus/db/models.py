@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -191,6 +192,12 @@ class Run(IdMixin, TimestampMixin, Base):
     resumed_from_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
     )
+    # "lab": a trial of the Argus Lab. Kept out of lists, insights, records and retention.
+    kind: Mapped[str] = mapped_column(String(16), default="user", server_default="user")
+    # The kind of process that drives the run; only that one recovers, stops or steers it.
+    executor: Mapped[str] = mapped_column(String(40), default="api", server_default="api")
+    # Fixes the run's own random choices (the devil's advocate). None: system randomness.
+    seed: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class RunEvent(Base):
@@ -733,3 +740,7 @@ class ModelPreference(Base):
     excluded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     pinned_roles: Mapped[list[Any]] = mapped_column(default=list)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+# Registers the Lab's tables: one schema for every install, whether the Lab is switched on or not.
+from argus.research import guards as _lab_guards  # noqa: E402, F401
