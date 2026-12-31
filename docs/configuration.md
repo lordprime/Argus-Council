@@ -78,21 +78,33 @@ those are. To set any other variable in the stack, add it to the `api` service's
 | `ARGUS_BROWSER_SCREENSHOTS_PER_MEMBER` | `50` | | Screenshots kept per agent per run; later ones are not kept |
 | `ARGUS_BROWSER_ACTION_TIMEOUT_S` | `30` | passed to both the API and the browser container; 1 to 300 | Seconds the browser service gives one action in all: the action itself may use up to 60% of it, and reading the page back (snapshot, URL, title, screenshot) the rest. Opening a page or clicking always gets at least 32 seconds for the action (agent-browser itself waits up to 25 seconds for a page to load) plus 10 to read the page back. An action that runs out returns a timeout error that tells the agent to read what loaded. The API waits 15 seconds longer than the longest action (57 seconds with the default) for the service's answer, and up to 65 seconds for a new session (30 for a free slot, 20 for Chrome to start, plus the same margin). The browser service refuses to start with a value outside 1 to 300 |
 
+### The Lab
+
+[The Lab](concepts/lab.md) is optional ([below](#optional-features)). In Docker these reach the API and
+the `lab-worker` container.
+
+| Variable | Default | Compose | Meaning |
+| --- | --- | --- | --- |
+| `ARGUS_LAB_ENABLED` | `false` | set by the scripts in `deploy/lab.env` from `COMPOSE_PROFILES` | The Lab's API routes and interface, and `argus-lab worker`. While it is off, every route under `/api/v1/research` answers `404`. The other `argus-lab` commands work without it. The ceiling for the admin switch |
+| `ARGUS_LAB_CONCURRENCY` | `1` | yes, for `lab-worker` | Trials one worker runs at a time (1 to 64). More finish sooner and put more load on the providers; the spending caps hold either way |
+| `ARGUS_COMMIT` | read from the image or from git | built into the image | The commit that is stored with every result. Set it only where neither the image nor a git checkout can tell |
+| `ARGUS_IMAGE_DIGEST` | unset | set by the scripts in `deploy/lab.env` | The digest of the running image, stored when a protocol is frozen |
+
 ### Optional features
 
-The live browser and [CLI agents](cli-agents.md) are optional, at two levels:
+The live browser, [CLI agents](cli-agents.md) and [the Lab](concepts/lab.md) are optional, at two levels:
 
-1. **Installed**, once, on the server: `./scripts/deploy.sh --with browser,cli-agents` (and
+1. **Installed**, once, on the server: `./scripts/deploy.sh --with browser,cli-agents,lab` (and
    `--without` to remove). The compose profile in `COMPOSE_PROFILES` is the only server-side
    switch; `deploy.sh` and `update.sh` fill in `ARGUS_BROWSER_URL`, `ARGUS_BROWSER_TOKEN`,
-   `ARGUS_CLI_AGENTS_ENABLED` and `ARGUS_RUNNER_TOKEN` from it. See
+   `ARGUS_CLI_AGENTS_ENABLED` and `ARGUS_RUNNER_TOKEN`, and write `deploy/lab.env`, from it. See
    [Deployment](deployment.md#optional-features).
 2. **On or off**, in the app, at any time: an admin uses **Settings → Features**.
 
 The settings are the ceiling: the switch in the app can only turn on what the server allows. The
 live browser counts as installed when `ARGUS_BROWSER_URL` is set; CLI agents when
 `ARGUS_CLI_AGENTS_ENABLED=true` and a runner is configured (`ARGUS_RUNNER_URL`, or
-`ARGUS_RUNNER_LOCAL` in development). Turning on a feature that is not installed is refused, with
+`ARGUS_RUNNER_LOCAL` in development); the Lab when `ARGUS_LAB_ENABLED=true`. Turning on a feature that is not installed is refused, with
 the command to run.
 
 The switch is stored in the database, so it needs no restart and survives one. It is on until an
@@ -111,6 +123,9 @@ What "off" does:
   disabled (`cli_agents_disabled`, as with `ARGUS_CLI_AGENTS_ENABLED=false`) with "CLI agents are
   turned off by an admin (Settings → Features)". Users' CLI keys and sign-ins are kept, so turning
   it back on needs no new sign-in.
+* **The Lab.** Its pages disappear and its routes answer `404`. Studies and their record stay. The
+  `lab-worker` container keeps running and finishes a stage that has started, so stop the stage first
+  if it should not.
 
 Each card on the page shows a status:
 
@@ -118,17 +133,18 @@ Each card on the page shows a status:
 | --- | --- |
 | Installed and reachable | The server allows the feature, and its service answered |
 | Installed but unreachable | The server allows the feature, but its service did not answer: the container is stopped, still starting, or failing. The switch still works |
-| Not installed | The server does not allow the feature. There is no switch; the card shows the exact command to run on the server (`./scripts/deploy.sh --with browser` or `--with cli-agents`) |
+| Not installed | The server does not allow the feature. There is no switch; the card shows the exact command to run on the server (`./scripts/deploy.sh --with browser`, `--with cli-agents` or `--with lab`) |
 
 The check is a `GET /health` to the service at `ARGUS_BROWSER_URL` or `ARGUS_RUNNER_URL` (a Unix
 socket in the Compose stack), made each time the page loads and limited to
-`ARGUS_HEALTH_CHECK_TIMEOUT_S` (default 2 seconds). Only a 200 answer counts as reachable. The
+`ARGUS_HEALTH_CHECK_TIMEOUT_S` (default 2 seconds). Only a 200 answer counts as reachable. The Lab's
+worker serves nothing: it is reachable while it has reported to the database within the last minute. The
 browser card also notes the residual risk of the browser container: Chrome runs with
 `--no-sandbox`, and isolation comes from the container and the `egress` proxy (see
 [TM-13](security/threat-model.md#tm-13-a-web-page-attacks-the-agents-browser-or-uses-it-to-reach-or-leak-data)).
 
-Over the API (admins only), `GET /api/v1/admin/features` lists both features (`browser`,
-`cli_agents`) with `installed`, `status`, `enabled` (the stored switch), `active` (installed and
+Over the API (admins only), `GET /api/v1/admin/features` lists the features (`browser`,
+`cli_agents`, `lab`) with `installed`, `status`, `enabled` (the stored switch), `active` (installed and
 enabled) and `install_command`. `PATCH /api/v1/admin/features/{key}` with `{"enabled": false}`
 turns one off; it answers 409 when enabling a feature that is not installed.
 
@@ -223,7 +239,7 @@ These are read by Docker Compose and the scripts in `scripts/`, not by the API.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `COMPOSE_PROFILES` | unset | Optional features to install: `browser`, `cli-agents`, comma-separated. `deploy.sh --with` and `--without` edit it in `deploy/.env`, and the scripts fill the matching settings from it ([above](#optional-features)). Set in the environment, it overrides `deploy/.env`, and `--with` and `--without` refuse to run |
+| `COMPOSE_PROFILES` | unset | Optional features to install: `browser`, `cli-agents`, `lab`, comma-separated. `deploy.sh --with` and `--without` edit it in `deploy/.env`, and the scripts fill the matching settings from it ([above](#optional-features)). Set in the environment, it overrides `deploy/.env`, and `--with` and `--without` refuse to run |
 | `ARGUS_API_BIND`, `ARGUS_API_PORT` | `127.0.0.1`, `8000` | Where the API port is published on the host |
 | `ARGUS_WEB_BIND`, `ARGUS_WEB_PORT` | `0.0.0.0`, `8080` | Where the web port is published on the host |
 | `ARGUS_VERSION` | `latest` with plain Compose; the scripts pass the deployed version | Image tag to start |
@@ -232,5 +248,5 @@ These are read by Docker Compose and the scripts in `scripts/`, not by the API.
 | `ARGUS_BACKUP_DIR` | `./backups` | Where `update.sh` writes backups and `restore.sh` reads them |
 | `ARGUS_BACKUP_KEEP` | `14` | Backups kept (database and artifact pairs); `0` keeps all |
 | `ARGUS_EXTRA_CA` | unset | Extra CA certificate for image builds (same as `--ca`) |
-| `ARGUS_RUN_MIGRATIONS` | `true` | Apply Alembic migrations when the API container starts (the sandbox sets `false`) |
+| `ARGUS_RUN_MIGRATIONS` | `true` | Apply Alembic migrations when the API container starts (the sandbox and the lab worker set `false`) |
 | `ARGUS_SANDBOX_WORKDIR` | `/work` | The sandbox's tmpfs work area |

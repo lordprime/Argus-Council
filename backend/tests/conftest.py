@@ -25,6 +25,15 @@ def settings(tmp_path) -> Settings:
     )
 
 
+async def drop_tables(database) -> None:
+    """On the shared Postgres database, leave nothing behind for the module that runs next."""
+    from argus.db.base import Base
+
+    if database.engine.dialect.name != "sqlite":
+        async with database.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+
+
 @pytest.fixture
 async def app(settings: Settings):
     app = create_app(settings)

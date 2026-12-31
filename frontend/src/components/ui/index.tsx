@@ -382,6 +382,21 @@ export const STATUS: Record<string, { tone: Tone; icon: LucideIcon; label?: stri
   failed: { tone: "danger", icon: XCircle },
   halted: { tone: "danger", icon: ShieldX },
   cancelled: { tone: "neutral", icon: XCircle },
+  // The Lab: studies and stages, then instrument checks and trust.
+  draft: { tone: "neutral", icon: CircleDashed },
+  blocked: { tone: "warning", icon: AlertTriangle },
+  stopped: { tone: "neutral", icon: PauseCircle },
+  complete: { tone: "success", icon: CheckCircle2 },
+  pass: { tone: "success", icon: CheckCircle2 },
+  fail: { tone: "danger", icon: XCircle },
+  measured: { tone: "info", icon: Info },
+  stale: { tone: "warning", icon: AlertTriangle, label: "out of date" },
+  not_run: { tone: "neutral", icon: CircleDashed, label: "not run" },
+  pending: { tone: "neutral", icon: CircleDashed },
+  // A finished trial is neutral: a green mark would read as "it went well".
+  done: { tone: "neutral", icon: CheckCircle2 },
+  waiting: { tone: "neutral", icon: CircleDashed },
+  void: { tone: "warning", icon: AlertTriangle },
 };
 
 type Tone = "neutral" | "info" | "success" | "warning" | "danger" | "accent";

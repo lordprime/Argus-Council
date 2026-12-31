@@ -74,7 +74,14 @@ from argus.services.webhooks import WebhookDispatcher
 log = get_logger(__name__)
 
 # High-volume or credential-exchange endpoints that need no audit row.
-_NOT_AUDITED = {"/llm/complete", "/auth/refresh", "/{run_id}/stream-ticket", "/runs/{run_id}/stream-ticket"}
+_NOT_AUDITED = {
+    "/llm/complete",
+    "/auth/refresh",
+    "/{run_id}/stream-ticket",
+    "/runs/{run_id}/stream-ticket",
+    "/research/studies/{study_id}/stream-ticket",
+    "/research/simulate",
+}
 
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",

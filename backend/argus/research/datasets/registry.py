@@ -14,7 +14,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Literal
 
@@ -440,6 +440,36 @@ def pin(
             raise DatasetError(f"{name}: no benchmark file under {local}")
     known = digest == e.sha256 if e.sha256 and revision == e.revision else None
     return Pin(name, revision, digest, size, str(local), known)
+
+
+def fetch(
+    name: str,
+    *,
+    revision: str | None = None,
+    path: str | Path | None = None,
+    data_dir: str | Path | None = None,
+    token: str | None = None,
+    client: httpx.Client | None = None,
+) -> Pin:
+    """:func:`pin`, and the file is where the studies look for it afterwards. One that is not the
+    pinned file is reported and not kept."""
+    found = pin(name, revision=revision, path=path, data_dir=data_dir, token=token, client=client)
+    target = cached_path(name, found.revision, data_dir)
+    source = Path(found.path)
+    if found.known is False or source.resolve() == target.resolve():
+        return found
+    if target.exists():
+        if pin(name, revision=found.revision, path=target).sha256 != found.sha256:
+            raise DatasetError(
+                f"{name} {found.revision}: another file is already at {target}. Remove it first"
+            )
+        return replace(found, path=str(target))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        shutil.copytree(source, target)
+    else:
+        shutil.copyfile(source, target)
+    return replace(found, path=str(target))
 
 
 # ------------------------------------------------------------------ what the interface shows

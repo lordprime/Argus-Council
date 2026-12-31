@@ -11,6 +11,7 @@ from argus.db.session import Database
 from argus.runtime.context import Workspace
 from argus.runtime.events import EventSink, MemoryBroker
 from argus.runtime.guardrails import GuardrailEngine, Guardrails
+from tests.conftest import drop_tables
 
 
 @pytest.fixture
@@ -18,6 +19,7 @@ async def db(settings):
     database = Database(settings)
     await database.create_all()
     yield database
+    await drop_tables(database)
     await database.dispose()
 
 

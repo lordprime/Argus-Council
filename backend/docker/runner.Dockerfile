@@ -20,11 +20,11 @@ WORKDIR /src
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=secret,id=extra_ca,required=false --mount=type=cache,target=/root/.cache/uv \
     if [ -f /run/secrets/extra_ca ]; then export SSL_CERT_FILE=/run/secrets/extra_ca; fi; \
-    uv sync --frozen --no-dev --no-install-project
+    uv sync --frozen --no-dev --no-group lab --no-install-project
 COPY argus ./argus
 RUN --mount=type=secret,id=extra_ca,required=false \
     if [ -f /run/secrets/extra_ca ]; then export SSL_CERT_FILE=/run/secrets/extra_ca; fi; \
-    uv sync --frozen --no-dev --no-editable --no-cache
+    uv sync --frozen --no-dev --no-group lab --no-editable --no-cache
 
 # ---------------------------------------------------------------- vendor CLIs (pinned by package-lock.json)
 FROM node:${NODE_VERSION}-bookworm-slim AS clis

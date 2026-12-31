@@ -9,7 +9,7 @@
 #   ./scripts/restore.sh --yes ...           # do not ask for confirmation (for automation)
 #
 # Each file is checked against its .sha256 and read to the end first; a truncated or changed
-# backup is refused. The api and web containers are stopped while the database is replaced (the
+# backup is refused. The api, web and lab-worker containers are stopped while the database is replaced (the
 # public schema is dropped and the dump loaded in one transaction) and started again afterwards,
 # also when the restore fails. The artifact tarball, when present, replaces the argus_argusdata volume.
 
@@ -93,13 +93,16 @@ log "making sure the database is running"
 ensure_db || die "postgres did not become ready"
 verify_dump_archive "$dump" || die "refusing to restore $dump"
 
-log "stopping api and web"
-dc stop api web
+app=(api web)
+if lab_on; then app+=(lab-worker); fi
 restart() {
-  log "starting api and web"
-  ARGUS_VERSION="$(current_version)" dc_timeout 240 up -d --no-build api web
+  log "starting ${app[*]}"
+  ARGUS_VERSION="$(current_version)" dc_timeout 240 up -d --no-build "${app[@]}"
 }
 add_exit_hook restart
+stop_lab_worker
+log "stopping api and web"
+dc stop api web
 
 restore_db "$dump" || die "the database restore failed; the database was left unchanged (single transaction)"
 log "database at revision $(db_revision || echo unknown)"

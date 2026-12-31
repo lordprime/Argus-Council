@@ -11,6 +11,9 @@ VERSION_FILE="$ROOT/deploy/.version"
 PREV_FILE="$ROOT/deploy/.previous-version"
 # What --rollback needs to undo the last update: image tag, database revision and pre-update dump.
 STATE_FILE="$ROOT/deploy/.rollback-state"
+# The Lab's settings for the api and lab-worker services. The compose file reads it when it is there,
+# so an install without the Lab runs with exactly the settings it had.
+LAB_ENV_FILE="$ROOT/deploy/lab.env"
 BACKUP_DIR="${ARGUS_BACKUP_DIR:-$ROOT/backups}"
 export DOCKER_BUILDKIT=1
 
@@ -53,7 +56,13 @@ lock_deploy() {
 
 require_docker() {
   command -v docker >/dev/null || die "docker is not installed"
-  docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required (docker compose ...)"
+  local v
+  v="$(docker compose version 2>/dev/null)" || die "Docker Compose v2 is required (docker compose ...)"
+  # The compose file has an optional env_file (lab.env), which older versions refuse to read.
+  v="$(sed -nE 's/^[^0-9]*([0-9]+)\.([0-9]+).*/\1 \2/p' <<<"$v" | head -n1)"
+  if [ -n "$v" ] && { [ "${v% *}" -lt 2 ] || { [ "${v% *}" -eq 2 ] && [ "${v#* }" -lt 24 ]; }; }; then
+    die "Docker Compose ${v/ /.} is too old: 2.24 or newer is required"
+  fi
   docker info >/dev/null 2>&1 || die "cannot reach the Docker daemon (is it running, and may this user use it?)"
 }
 
@@ -149,6 +158,18 @@ git_version() {
   fi
 }
 
+# git_commit: the full commit of this checkout, with -dirty when files differ from it (as in
+# git_version), or nothing outside a checkout. The API image keeps it: the Lab stores it with every
+# result, and refuses a confirmatory run on code that is not exactly a commit.
+git_commit() {
+  local c
+  c="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" || return 0
+  if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal 2>/dev/null || echo unknown)" ]; then
+    c="$c-dirty"
+  fi
+  printf '%s' "$c"
+}
+
 current_version() {
   if [ -f "$VERSION_FILE" ]; then cat "$VERSION_FILE"; else printf 'latest'; fi
 }
@@ -195,6 +216,9 @@ cli_agents_on() { profile_on cli-agents; }
 # browser_on: the opt-in live browser (browser and egress services) is part of this deployment.
 browser_on() { profile_on browser; }
 
+# lab_on: the opt-in Lab (the lab-worker service) is part of this deployment.
+lab_on() { profile_on lab; }
+
 BROWSER_SOCKET_URL=unix:/run/argus-browser/browser.sock
 
 # sync_feature_env: derive the settings of the opt-in features from COMPOSE_PROFILES, so the
@@ -223,6 +247,47 @@ sync_feature_env() {
     log "cli-agents not installed: setting ARGUS_CLI_AGENTS_ENABLED=false"
     set_envval ARGUS_CLI_AGENTS_ENABLED false
   fi
+  if lab_on; then
+    if ! grep -qx ARGUS_LAB_ENABLED=true "$LAB_ENV_FILE" 2>/dev/null; then
+      log "lab installed: setting ARGUS_LAB_ENABLED=true in deploy/lab.env"
+      ENV_FILE="$LAB_ENV_FILE" set_envval ARGUS_LAB_ENABLED true
+    fi
+  elif [ -e "$LAB_ENV_FILE" ]; then
+    log "lab not installed: removing deploy/lab.env"
+    rm -f "$LAB_ENV_FILE"
+  fi
+}
+
+# record_lab_image VERSION: with the Lab installed, put the digest of the API image that is about to
+# start into deploy/lab.env. A frozen protocol stores it, and an image cannot know its own.
+record_lab_image() {
+  local digest
+  lab_on || return 0
+  digest="$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}' \
+    "argus-council/api:$1" 2>/dev/null || true)"
+  ENV_FILE="$LAB_ENV_FILE" set_envval ARGUS_IMAGE_DIGEST "${digest##*@}"
+}
+
+# stop_lab_worker: before the schema or the data changes, or the API goes away for an update: the
+# worker writes to the same database. It hands an unfinished trial back to the queue. It is looked
+# for by its container, since its profile may just have been removed.
+stop_lab_worker() {
+  [ -n "$(dc --profile lab ps -a -q lab-worker 2>/dev/null || true)" ] || return 0
+  log "stopping the lab worker"
+  dc --profile lab stop lab-worker
+}
+
+# lab_checks ID...: run these instrument checks in the lab worker, on scripted models. Fails unless
+# every one of them passed, for every study there is: argus-lab itself accepts one that did not run.
+lab_checks() {
+  local out id rows bad=()
+  out="$(dc exec -T lab-worker argus-lab check --ids "$@")" || true
+  printf '%s\n' "$out"
+  for id in "$@"; do
+    rows="$(grep -E "^ *$id " <<<"$out" || true)"
+    if [ -z "$rows" ] || grep -qvE "^ *$id +pass( |\$)" <<<"$rows"; then bad+=("$id"); fi
+  done
+  [ ${#bad[@]} -eq 0 ] || { warn "Lab checks that did not pass: ${bad[*]}"; return 1; }
 }
 
 # remove_disabled_features: stop and remove the containers of an opt-in feature that is no longer
@@ -232,11 +297,12 @@ sync_feature_env() {
 # installing the feature again brings it back as it was. Best effort: never fails a deployment.
 remove_disabled_features() {
   local profile svc svcs=() present=()
-  for profile in browser cli-agents; do
+  for profile in browser cli-agents lab; do
     if profile_on "$profile"; then continue; fi
     case "$profile" in
       browser) svcs=(browser egress) ;;
       cli-agents) svcs=(runner) ;;
+      lab) svcs=(lab-worker) ;;
     esac
     present=()
     for svc in "${svcs[@]}"; do
@@ -250,8 +316,8 @@ remove_disabled_features() {
   return 0
 }
 
-# image_services: the services built from this repository: api (also runs the sandbox and the
-# browser's egress proxy), web, runner when CLI agents are enabled, and browser when the live
+# image_services: the services built from this repository: api (also runs the sandbox, the
+# browser's egress proxy and the lab worker), web, runner when CLI agents are enabled, and browser when the live
 # browser is.
 image_services() {
   printf '%s\n' api web

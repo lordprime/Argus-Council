@@ -66,7 +66,10 @@ services:
     stop_grace_period: 45s
     read_only: true
     tmpfs: ["/tmp:size=64m,noexec,nosuid"]
-    environment:
+    # ARGUS_LAB_ENABLED=true, when the Lab is installed (see lab-worker). Without the file nothing is
+    # added. ./scripts/deploy.sh --with lab writes it.
+    env_file: [{ path: ./lab.env, required: false }]
+    environment: &api-environment
       ARGUS_ENV: production
       ARGUS_SECRET_KEY: ${ARGUS_SECRET_KEY:?set ARGUS_SECRET_KEY (>=32 chars)}
       ARGUS_DATABASE_URL: postgresql+asyncpg://argus:${POSTGRES_PASSWORD}@postgres:5432/argus
@@ -294,6 +297,56 @@ services:
     deploy:
       resources:
         limits: { cpus: "1", memory: 256m, pids: 256 }
+
+  # The Lab's worker: takes the trials of running study stages from the database and runs them with
+  # the same runtime as the API, in a process and with limits of its own. Opt-in:
+  # ./scripts/deploy.sh --with lab (the lab profile and lab.env). By hand: COMPOSE_PROFILES=lab, and
+  # a file lab.env beside this one with ARGUS_LAB_ENABLED=true, which switches the API's side on.
+  lab-worker:
+    <<: *hardening
+    profiles: ["lab"]
+    image: ${ARGUS_IMAGE_REPO:-ghcr.io/lordprime/argus-council}/api:${ARGUS_VERSION:-latest}
+    command: ["argus-lab", "worker"]
+    # Told to stop, it finishes its trial within 5 s or hands it back to the queue, then disconnects.
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs: ["/tmp:size=64m,noexec,nosuid"]
+    env_file: [{ path: ./lab.env, required: false }]
+    environment:
+      # A trial runs like any other run, so it needs the API's settings: keys, limits, sandbox.
+      <<: *api-environment
+      ARGUS_LAB_ENABLED: "true"
+      ARGUS_LAB_CONCURRENCY: ${ARGUS_LAB_CONCURRENCY:-1}
+      ARGUS_RUN_MIGRATIONS: "false" # the API's job; this service waits until the API is healthy
+      # What a trial never uses, or is refused (CLI agents cannot be pinned to a version).
+      ARGUS_BOOTSTRAP_ADMIN_EMAIL: ""
+      ARGUS_BOOTSTRAP_ADMIN_PASSWORD: ""
+      ARGUS_METRICS_TOKEN: ""
+      ARGUS_CLI_AGENTS_ENABLED: "false"
+      ARGUS_RUNNER_URL: ""
+      ARGUS_RUNNER_TOKEN: ""
+      ARGUS_BROWSER_URL: ""
+      ARGUS_BROWSER_TOKEN: ""
+    volumes:
+      - "argusdata:/data" # benchmark files in /data/lab/datasets, and the artifacts of its runs
+      - "sandboxsock:/run/argus-sandbox" # hidden tests run in the sandbox
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      sandbox: { condition: service_healthy }
+      api: { condition: service_healthy }
+    # backend: database and cache. frontend: the way out to the model providers; nothing listens here.
+    networks: [backend, frontend]
+    # No port to ask, so the check looks for this container's heartbeat in the database.
+    healthcheck:
+      test: ["CMD", "python", "-m", "argus.research.alive"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 2g, pids: 256 }
 
 volumes:
   pgdata:

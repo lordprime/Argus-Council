@@ -6,6 +6,9 @@ services:
   api:
     build:
       context: ../backend
+      args:
+        # For the Lab, which stores the commit with every result: ARGUS_COMMIT="$(git rev-parse HEAD)"
+        ARGUS_COMMIT: ${ARGUS_COMMIT:-}
   web:
     build:
       context: ../frontend

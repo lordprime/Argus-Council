@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for the deploy scripts (backup, update, rollback, restore) against a stub `docker`.
-# Plain bash, no Docker needed:
+# Plain bash, no Docker needed (with the docker CLI, the rendered compose file is compared too):
 #
 #   ./scripts/tests/run.sh            # all tests
 #   ./scripts/tests/run.sh rollback   # only tests whose name contains "rollback"
@@ -875,6 +875,202 @@ if begin failed_update_keeps_the_containers_of_a_removed_feature; then
   check "update.sh fails and rolls back" fails run update.sh --no-pull
   check "nothing was removed" lacks "$STUB_STATE/calls.log" "rm -s -f"
   check "the browser container is still there" test -e "$STUB_STATE/ct/browser"
+  end
+fi
+
+# ---------------------------------------------------------------- the Lab (lab profile)
+
+# rendered FILE ARGS...: what Compose makes of a compose file (`config` needs no daemon). Without the
+# image tags, which the weekly dependency updates move.
+rendered() {
+  local f="$1"; shift
+  (cd "$(dirname "$f")" && env -u COMPOSE_PROFILES docker compose -f "$f" --env-file "$T/render.env" "$@") \
+    | sed -E 's/^( *image: .*):[^:]*$/\1/'
+}
+render_setup() {
+  printf '%s\n' POSTGRES_PASSWORD=p REDIS_PASSWORD=r ARGUS_SECRET_KEY=s ARGUS_SANDBOX_TOKEN=t >"$T/render.env"
+  mkdir -p "$T/before" && cp "$HERE/fixtures/compose-without-lab.yml" "$T/before/docker-compose.yml"
+}
+if docker compose version >/dev/null 2>&1; then
+  if begin compose_without_the_lab_profile_is_what_it_was; then
+    # fixtures/compose-without-lab.yml is deploy/docker-compose.yml of 1.0.0. A later change that is
+    # meant for every install goes into the fixture too; one made for the Lab must not show here.
+    render_setup
+    rendered "$T/before/docker-compose.yml" config >"$T/before.yml" 2>"$T/out"
+    rendered "$R/deploy/docker-compose.yml" config >"$T/after.yml" 2>>"$T/out"
+    check "Compose rendered it" test -s "$T/before.yml"
+    check "byte for byte the same" ok diff "$T/before.yml" "$T/after.yml"
+    check "also with the other features on" ok diff \
+      <(rendered "$T/before/docker-compose.yml" --profile browser --profile cli-agents config) \
+      <(rendered "$R/deploy/docker-compose.yml" --profile browser --profile cli-agents config)
+    # Nor does the example .env change it: a fresh install starts from that file.
+    grep -vE '^(ARGUS_SECRET_KEY|POSTGRES_PASSWORD|REDIS_PASSWORD|ARGUS_SANDBOX_TOKEN)=' "$REPO/deploy/.env.example" >>"$T/render.env"
+    rendered "$R/deploy/docker-compose.yml" config >"$T/after.yml" 2>>"$T/out"
+    check "no trace of the Lab with the example .env" lacks "$T/after.yml" LAB
+    check "nor of its worker" lacks "$T/after.yml" lab-worker
+    end
+  fi
+
+  if begin compose_lab_profile_adds_one_hardened_worker; then
+    render_setup
+    rendered "$R/deploy/docker-compose.yml" config --services | sort >"$T/without"
+    rendered "$R/deploy/docker-compose.yml" --profile lab config --services | sort >"$T/with"
+    check "one service more" eq "$(comm -13 "$T/without" "$T/with")" lab-worker
+    printf 'ARGUS_LAB_ENABLED=true\n' >"$R/deploy/lab.env"
+    rendered "$R/deploy/docker-compose.yml" --profile lab config --format json >"$T/lab.json" 2>"$T/out"
+    q() { python3 -c 'import json,sys; s = json.load(open(sys.argv[1]))["services"]; w, a = s["lab-worker"], s["api"]; print(eval(sys.argv[2]))' "$T/lab.json" "$1"; }
+    check "it runs the worker" eq "$(q 'w["command"]')" "['argus-lab', 'worker']"
+    check "2 CPUs and 2 GB" eq "$(q 'w["deploy"]["resources"]["limits"]["cpus"], int(w["deploy"]["resources"]["limits"]["memory"])')" "(2, 2147483648)"
+    check "no published port" eq "$(q '"ports" in w or "expose" in w')" False
+    check "hardened like the API" eq \
+      "$(q 'all(w[k] == a[k] for k in ("restart", "init", "security_opt", "cap_drop", "logging", "read_only"))')" True
+    check "no capability added, its own user kept" eq "$(q '"cap_add" in w or "user" in w or "privileged" in w')" False
+    check "one trial at a time" eq "$(q 'w["environment"]["ARGUS_LAB_CONCURRENCY"]')" 1
+    check "the API migrates, not the worker" eq "$(q 'w["environment"]["ARGUS_RUN_MIGRATIONS"]')" false
+    check "it waits for the database, the sandbox and the migrated API" eq \
+      "$(q 'sorted(k for k, v in w["depends_on"].items() if v["condition"] == "service_healthy")')" "['api', 'postgres', 'redis', 'sandbox']"
+    check "it reaches the sandbox and the data" eq "$(q 'sorted(v["target"] for v in w["volumes"])')" "['/data', '/run/argus-sandbox']"
+    check "it has a health check of its own" contains "$T/lab.json" argus.research.alive
+    check "it has time to hand a trial back" eq "$(q 'w["stop_grace_period"]')" 45s
+    check "it holds no admin password" eq "$(q 'w["environment"]["ARGUS_BOOTSTRAP_ADMIN_PASSWORD"] == ""')" True
+    check "lab.env switches the API on" eq "$(q 'a["environment"]["ARGUS_LAB_ENABLED"]')" true
+    end
+  fi
+else
+  echo "  skipped: the rendered compose file (needs docker compose)"
+fi
+
+if begin old_compose_is_refused_with_a_reason; then
+  # It cannot read the optional env_file, and says so only as "must be a string".
+  export STUB_COMPOSE_VERSION=v2.23.3
+  check "backup.sh fails" fails run backup.sh
+  check "with a clear error" contains "$T/out" "Docker Compose 2.23 is too old"
+  for v in v2.24.0 5.8.1 v2.40.3-desktop.1; do
+    export STUB_COMPOSE_VERSION="$v"
+    check "$v is fine" ok run backup.sh
+  done
+  unset STUB_COMPOSE_VERSION
+  end
+fi
+
+if begin release_pins_every_image_of_the_compose_file; then
+  n="$(grep -c 'ARGUS_IMAGE_REPO:-ghcr' "$R/deploy/docker-compose.yml")"
+  : >"$T/out"
+  check "release.yml expects $n images" eq "$(grep -cE -- "-eq $n \]" "$REPO/.github/workflows/release.yml")" 2
+  end
+fi
+
+if begin deploy_with_lab_installs_it; then
+  export STUB_BUILD_HEAD=2
+  check "deploy.sh --with lab succeeds" ok run deploy.sh --release 0.1.4 --with lab
+  check "the profile is set" eq "$(env_of COMPOSE_PROFILES)" lab
+  check "lab.env turns it on" contains "$R/deploy/lab.env" ARGUS_LAB_ENABLED=true
+  check "and names the image that runs" contains "$R/deploy/lab.env" \
+    "ARGUS_IMAGE_DIGEST=$(tag_id argus-council/api:0.1.4)"
+  check "lab.env is private" eq "$(stat -c %a "$R/deploy/lab.env")" 600
+  check "it is no change to the checkout" eq "$(git -C "$R" status --porcelain)" ""
+  check "no image of its own is pulled" eq "$(grep -c 'pull -q' "$STUB_STATE/calls.log")" 2
+  check "the migrations ran as a step before the start" ok bash -c \
+    "grep -nE 'alembic upgrade head|compose .* up -d --no-build --remove-orphans' '$STUB_STATE/calls.log' | head -n1 | grep -q alembic"
+  check "nothing was removed" lacks "$STUB_STATE/calls.log" "rm -s -f"
+  cp "$R/deploy/lab.env" "$T/lab-once"
+  check "the same again" ok run deploy.sh --no-build --with lab
+  check "changes nothing" ok cmp -s "$T/lab-once" "$R/deploy/lab.env"
+  end
+fi
+
+if begin deploy_with_lab_on_a_fresh_host; then
+  rm -f "$R/deploy/.version" "$R/deploy/.env" "$STUB_STATE/ct/api" "$STUB_STATE/ct/web"
+  cp "$REPO/deploy/.env.example" "$R/deploy/"
+  echo 0 >"$STUB_STATE/db/rev"
+  export STUB_BUILD_HEAD=3
+  check "deploy.sh --with lab succeeds" ok run deploy.sh --release 0.1.4 --with lab
+  check "lab.env turns it on" contains "$R/deploy/lab.env" ARGUS_LAB_ENABLED=true
+  check "and names the image" contains "$R/deploy/lab.env" "ARGUS_IMAGE_DIGEST=sha256:"
+  check "the other features stay off" eq "$(env_of ARGUS_BROWSER_URL):$(env_of ARGUS_CLI_AGENTS_ENABLED)" :false
+  end
+fi
+
+if begin deploy_without_lab_removes_it_and_keeps_its_data; then
+  export STUB_BUILD_HEAD=2
+  printf '%s\n' COMPOSE_PROFILES=custom,lab >>"$R/deploy/.env"
+  printf 'ARGUS_LAB_ENABLED=true\n' >"$R/deploy/lab.env"
+  echo sha256:v1-api >"$STUB_STATE/ct/lab-worker"
+  check "deploy.sh --without lab succeeds" ok run deploy.sh --release 0.1.4 --without lab
+  check "the other profile stays" eq "$(env_of COMPOSE_PROFILES)" custom
+  check "lab.env is gone, so the API is off too" fails test -e "$R/deploy/lab.env"
+  check "the worker was stopped before the migrations" ok bash -c \
+    "grep -nE 'stop lab-worker|alembic upgrade head' '$STUB_STATE/calls.log' | head -n1 | grep -q lab-worker"
+  check "its container was removed" contains "$STUB_STATE/calls.log" "--profile lab rm -s -f lab-worker"
+  check "no volume was" lacks "$STUB_STATE/calls.log" "volume rm"
+  end
+fi
+
+if begin plain_deploy_knows_nothing_of_the_lab; then
+  export STUB_BUILD_HEAD=2
+  check "deploy.sh succeeds" ok run deploy.sh --release 0.1.4
+  check "no lab.env" fails test -e "$R/deploy/lab.env"
+  check "no check runs" lacks "$STUB_STATE/calls.log" argus-lab
+  check "the worker is neither started nor stopped" lacks "$STUB_STATE/calls.log" "stop lab-worker"
+  end
+fi
+
+if begin smoke_runs_the_lab_checks_where_the_lab_is_installed; then
+  export STUB_BUILD_HEAD=2
+  printf '#!/bin/sh\necho "smoke: OK"\n' >"$R/scripts/smoke.sh"; chmod +x "$R/scripts/smoke.sh"
+  check "without the Lab: the smoke test alone" ok run deploy.sh --release 0.1.4 --smoke
+  check "no check runs" lacks "$STUB_STATE/calls.log" argus-lab
+  check "with the Lab it passes" ok run deploy.sh --release 0.1.4 --with lab --smoke
+  check "after the smoke test" contains "$T/out" "smoke: OK"
+  check "C1, C3 and C12 ran in the worker" contains "$STUB_STATE/calls.log" "exec -T lab-worker argus-lab check --ids C1 C3 C12"
+  check "their results are shown" contains "$T/out" "C12 pass"
+  export STUB_LAB_CHECK=fail
+  check "a failed check fails the deployment" fails run deploy.sh --release 0.1.4 --smoke
+  check "and is named" contains "$T/out" "did not pass: C1 C3 C12"
+  export STUB_LAB_CHECK="not run"
+  check "so does one that did not run" fails run deploy.sh --release 0.1.4 --smoke
+  unset STUB_LAB_CHECK
+  export STUB_LAB_CHECK_2="not run"
+  check "or one that passed for one study only" fails run deploy.sh --release 0.1.4 --smoke
+  check "and only that one is named" contains "$T/out" "did not pass: C12"
+  unset STUB_LAB_CHECK_2
+  end
+fi
+
+if begin update_and_restore_stop_the_worker_first; then
+  export STUB_BUILD_HEAD=2
+  echo COMPOSE_PROFILES=lab >>"$R/deploy/.env"
+  echo sha256:v1-api >"$STUB_STATE/ct/lab-worker"
+  check "update.sh succeeds" ok run update.sh --no-pull
+  check "a hand-edited profile fills lab.env" contains "$R/deploy/lab.env" ARGUS_LAB_ENABLED=true
+  check "the worker stopped before the API and the migrations" eq \
+    "$(grep -oE 'stop lab-worker|stop api|alembic upgrade head' "$STUB_STATE/calls.log" | tr '\n' ,)" \
+    "stop lab-worker,stop api,alembic upgrade head,"
+  : >"$STUB_STATE/calls.log"
+  run backup.sh
+  check "restore.sh succeeds" ok run restore.sh --yes
+  check "the worker stopped before the database was replaced" ok bash -c \
+    "grep -nE 'stop lab-worker|pg_restore --no-owner' '$STUB_STATE/calls.log' | head -n1 | grep -q lab-worker"
+  check "and started again" contains "$STUB_STATE/calls.log" "up -d --no-build api web lab-worker"
+  end
+fi
+
+if begin rollback_names_the_image_it_goes_back_to; then
+  export STUB_BUILD_HEAD=2 STUB_BUILD_HEALTHY=0
+  echo COMPOSE_PROFILES=lab >>"$R/deploy/.env"
+  check "update.sh fails and rolls back" fails run update.sh --no-pull
+  check "lab.env names the old image" contains "$R/deploy/lab.env" ARGUS_IMAGE_DIGEST=sha256:v1-api
+  end
+fi
+
+if begin build_tells_the_api_image_its_commit; then
+  sha="$(git -C "$R" rev-parse HEAD)"
+  check "build.sh succeeds" ok run build.sh --version v2
+  check "the API image gets the commit" contains "$STUB_STATE/calls.log" "--build-arg ARGUS_COMMIT=$sha -t argus-council/api:v2"
+  check "no other image does" eq "$(grep -c 'build-arg' "$STUB_STATE/calls.log")" 1
+  echo "# edit" >>"$R/scripts/smoke.sh"
+  check "build.sh succeeds" ok run build.sh --version v3
+  check "changed files are never passed off as the commit" contains "$STUB_STATE/calls.log" "ARGUS_COMMIT=$sha-dirty"
   end
 fi
 

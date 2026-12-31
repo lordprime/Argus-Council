@@ -2,7 +2,7 @@ import { lazy, Suspense, type ComponentType } from "react";
 import { createBrowserRouter, Navigate, Outlet, useLocation, type RouteObject } from "react-router";
 
 import { AppShell } from "@/components/layout/AppShell";
-import { CouncilNameCrumb, RunTopicCrumb, type Crumb, type RouteHandle } from "@/components/layout/Breadcrumbs";
+import { CouncilNameCrumb, LabStudyCrumb, RunTopicCrumb, type Crumb, type RouteHandle } from "@/components/layout/Breadcrumbs";
 import { Button, Card, ErrorState, Skeleton } from "@/components/ui";
 import { LoginPage, RegisterPage } from "@/routes/Auth";
 import { useSession } from "@/stores/session";
@@ -55,6 +55,7 @@ const RUNS: Crumb = { label: "Runs", to: "/runs" };
 const COUNCILS: Crumb = { label: "Councils", to: "/councils" };
 const SKILLS: Crumb = { label: "Skills", to: "/skills" };
 const INSIGHTS: Crumb = { label: "Insights", to: "/insights" };
+const LAB: Crumb = { label: "Lab", to: "/lab" };
 const CONNECTIONS: Crumb = { label: "Connections", to: "/connections/providers" };
 const SETTINGS: Crumb = { label: "Settings", to: "/settings/profile" };
 
@@ -77,6 +78,9 @@ const skillEditorCrumbs: RouteHandle = {
     return [SKILLS, { label: source, to: `/skills/${encodeURIComponent(source)}` }, { label: edit ? "Edit" : "Customize" }];
   },
 };
+
+/** A study's tabs all sit under the study's name; the tab itself is named by the page. */
+const studyCrumbs: RouteHandle = { crumbs: ({ params }) => [LAB, { label: <LabStudyCrumb studyId={params.studyId ?? ""} /> }] };
 
 /** The signed-in app's routes (exported so tests can mount them in a memory router). */
 export const appRoutes: RouteObject[] = [
@@ -109,6 +113,15 @@ export const appRoutes: RouteObject[] = [
   { path: "insights", element: page(() => import("@/routes/insights/Insights")), handle: trail(INSIGHTS, { label: "Overview" }) },
   { path: "insights/performance", element: page(() => import("@/routes/insights/Performance")), handle: trail(INSIGHTS, { label: "Performance" }) },
   { path: "insights/audit",element: page(() => import("@/routes/insights/Audit")), handle: trail(INSIGHTS, { label: "Audit log" }) },
+  { path: "lab", element: page(() => import("@/routes/lab/Studies")), handle: trail(LAB, { label: "Studies" }) },
+  { path: "lab/studies/:studyId", element: <Navigate to="protocol" replace /> },
+  { path: "lab/studies/:studyId/protocol", element: page(() => import("@/routes/lab/StudyProtocol")), handle: studyCrumbs },
+  { path: "lab/studies/:studyId/trials", element: page(() => import("@/routes/lab/StudyTrials")), handle: studyCrumbs },
+  { path: "lab/studies/:studyId/results", element: page(() => import("@/routes/lab/StudyResults")), handle: studyCrumbs },
+  { path: "lab/studies/:studyId/evidence", element: page(() => import("@/routes/lab/StudyEvidence")), handle: studyCrumbs },
+  { path: "lab/simulations", element: page(() => import("@/routes/lab/Simulations")), handle: trail(LAB, { label: "Simulations" }) },
+  { path: "lab/benchmarks", element: page(() => import("@/routes/lab/Benchmarks")), handle: trail(LAB, { label: "Benchmarks" }) },
+  { path: "lab/checks", element: page(() => import("@/routes/lab/Checks")), handle: trail(LAB, { label: "Checks" }) },
   { path: "settings", element: <Navigate to="/settings/profile" replace /> },
   { path: "settings/profile", element: page(() => import("@/routes/settings/Profile")), handle: trail(SETTINGS, { label: "Profile" }) },
   { path: "settings/api-keys", element: page(() => import("@/routes/settings/ApiKeys")), handle: trail(SETTINGS, { label: "API keys" }) },

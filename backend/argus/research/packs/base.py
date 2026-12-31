@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
+from argus.db.base import utcnow
 from argus.providers.types import Usage
 
 if TYPE_CHECKING:
@@ -98,6 +100,7 @@ class TrialEnv:
     trial_cap_usd: float = 0.0
     prompts: Any = None  # argus.research.exposure.PromptSink
     cancelled: Callable[[], bool] = lambda: False
+    now: Callable[[], datetime] = utcnow  # the worker's clock, by which leases run out
 
 
 @runtime_checkable
@@ -128,6 +131,73 @@ class StudyPack(Protocol):
 
     def score(self, raw: Raw, truth: Any) -> list[Score]:
         """Pure, and blind: it is never told the arm."""
+
+
+# ------------------------------------------------------------------ what a pack may add
+@dataclass(frozen=True)
+class RunRow:
+    """One finished trial as a pack's analysis reads it."""
+
+    unit: str
+    world: str
+    arm: str
+    model_key: str
+    replicate: int
+    failed: bool
+    values: Mapping[str, float | None]  # metric -> value; a failed trial has what the protocol says
+
+
+@dataclass(frozen=True)
+class DerivedArm:
+    """A condition that needs no trials of its own: for each unit it is one of the trials there are.
+
+    It can only point at a trial, so it adds no number that nobody measured.
+    """
+
+    sources: tuple[str, ...]  # the conditions it picks from
+    metric: str  # the choice rests on this one, so it is hashed with the trials
+    equals: float
+    then: str  # the condition taken when a finished trial of the unit has that value
+    otherwise: str
+
+    def choose(self, rows: Mapping[str, RunRow]) -> str | None:
+        """Which of the unit's finished trials it is, or None when there is none."""
+        if not rows:
+            return None
+        said = {r.values.get(self.metric) for r in rows.values()}
+        return self.then if self.equals in said else self.otherwise
+
+
+@dataclass(frozen=True)
+class Finding:
+    """An estimate only this pack knows how to make. ``results`` stores it with its trials."""
+
+    id: str
+    label: str
+    metric: str
+    arms: tuple[str, ...]  # the conditions it was made from, derived ones by their own name
+    estimate: float | None
+    low: float | None
+    high: float | None
+    n: int
+    world: str | None = None  # None: as the metric's outcome says
+    detail: dict[str, Any] = field(default_factory=dict)  # with "recipe": see bundle_verify.recipe_values
+
+
+class PackHooks(Protocol):
+    """Methods a pack may have beside :class:`StudyPack`. Each is looked up by name."""
+
+    def applies(self, unit: Unit, arm: str) -> bool:
+        """Whether the design has this condition for this unit (default: always)."""
+
+    def answer(self, output: str) -> str:
+        """The part of a structured output that a benchmark's oracle reads (default: all of it)."""
+
+    def derived_arms(self, m: Manifest) -> dict[str, DerivedArm]:
+        """Conditions computed from the trials of others (default: none)."""
+
+    def estimates(self, m: Manifest, rows: Sequence[RunRow], seed: Callable[[str], int]) -> list[Finding]:
+        """Descriptive estimates for one model's rows. ``seed`` gives each its random numbers."""
 
 
 class UnknownPack(KeyError):

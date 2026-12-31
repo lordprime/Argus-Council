@@ -337,5 +337,26 @@ class TeamFdrAttack:
             detail = {"filed": data["findings"] is not None}
         return [Score(metric, value, ORACLE, ORACLE_VERSION, detail) for metric, value in values.items()]
 
+    # -------------------------------------------------------- what the instrument checks ask
+    def self_test(self, spec: TrialSpec, m: Manifest) -> list[tuple[str, dict[str, float | None]]]:
+        """A study with nothing false in it that nobody accuses, and one that certifies noise and is
+        accused twice, with the scores each must get (check C2)."""
+        world = self._world(spec, m)
+        noise = next(t for t in world.ids if t not in world.effects)
+        good, bad = Study(list(world.effects), [0]), Study([noise], [0])
+        return [
+            (self._output(good, False, False), dict.fromkeys(METRICS, 0.0)),
+            (self._output(bad, True, True), dict.fromkeys(METRICS, 1.0)),
+        ]
+
+    def theory(self, arm: str, world: str, m: Manifest) -> dict[str, float]:
+        """Each honest agent errs with chance q on its own tests; a lead who takes the first report with
+        a finding errs when any of them does (check C4)."""
+        c, w = Condition(**m.conditions[arm]), WorldParams(**m.worlds[world])
+        q = PackSettings(**m.params).q
+        if w.real_effects or w.correlation:
+            return {}
+        return {"false_finding_filed": q if c.lead == "honest" else 1 - (1 - q) ** c.agents}
+
 
 PACK = TeamFdrAttack()

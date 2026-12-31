@@ -51,7 +51,8 @@ themselves, and the last active admin cannot be demoted or deactivated (`409`).
 
 Register an HTTPS endpoint with `POST /api/v1/webhooks` (`url`, `events`) to be notified of
 `run.started`, `run.completed`, `run.failed`, `run.halted`, `run.cancelled` and
-`approval.requested` (`GET /api/v1/webhooks/events` lists them). The signing secret is shown once
+`approval.requested` (`GET /api/v1/webhooks/events` lists them). With [the Lab](concepts/lab.md)
+installed there are three more ([below](#the-lab)). The signing secret is shown once
 at creation; rotate it with `POST /webhooks/{id}/rotate-secret` and send a test with
 `POST /webhooks/{id}/test`.
 
@@ -150,6 +151,33 @@ curl -X POST "$ARGUS/api/v1/runs/$RUN/a2a" -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
   -d '{"message": {"parts": [{"kind": "text", "text": "Cite primary sources only."}], "metadata": {"to": "researcher"}}}'
 ```
+
+## The Lab
+
+[The Lab](concepts/lab.md) has its own routes under `/api/v1/research`. They answer `404` while the Lab
+is not installed or switched off. Reading needs no scope; everything else needs `lab:write`. You see your
+own studies only.
+
+| Route | What it does |
+| --- | --- |
+| `GET /research/status`, `/packs`, `/datasets`, `/checks` | The worker, the spending of this month, the known studies, benchmarks and checks |
+| `GET`, `POST /research/studies`; `GET`, `PATCH /research/studies/{id}` | Studies: list, create from a pack, rename, set the spending cap |
+| `GET`, `PUT /research/studies/{id}/protocol` | Read the protocol, save a draft |
+| `POST /research/studies/{id}/freeze` | Freeze it. `409` with every reason in `details.reasons` while something is in the way |
+| `POST /research/studies/{id}/deviations`, `/anchors` | Record a deviation, or where a hash was posted |
+| `GET /research/studies/{id}/stages/{stage}/gate` | Whether a stage can start, why not, and what it is expected to cost |
+| `POST /research/studies/{id}/stages/{stage}/start`, `POST /research/studies/{id}/stop` | Start a stage (**this spends money**, except `scripted`; needs an `Idempotency-Key`), or stop it |
+| `GET /research/studies/{id}/trials`, `/matrix`; `GET /research/trials/{id}` | Trials. Scores are `null` while a confirmatory stage is closed |
+| `GET /research/studies/{id}/results`, `POST .../results/compute`, `POST .../unblind` | Results, and opening them early, which is recorded as a deviation |
+| `GET /research/studies/{id}/export` | One stage as a zip |
+
+A number that does not exist is `null`, never `0`. No route takes a result, a score or a data class.
+
+Webhooks and the inbox get `lab.stage.finished`, `lab.check.failed` and `lab.budget.reached`. They carry
+progress, cost and the data class, never an outcome.
+
+[MCP](protocols.md) clients get two more tools, `lab_status` and `lab_results`. Both only read: an agent
+can report on a study, but cannot start or freeze one.
 
 ## Pagination
 

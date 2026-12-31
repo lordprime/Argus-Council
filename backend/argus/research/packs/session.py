@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import uuid
-from collections.abc import Awaitable, Iterable
+from collections.abc import Awaitable, Iterable, Sequence
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
@@ -18,49 +18,18 @@ from typing import Any
 from argus.core.logging import get_logger
 from argus.db.models import Run
 from argus.providers.types import Usage
+from argus.research import cleanroom
 from argus.research.manifest import PILOT, Manifest
 from argus.research.packs.base import TrialEnv, TrialSpec
 from argus.runtime.agent import AgentOutcome, AgentRunner, MemberSpec
 from argus.runtime.context import RunCancelled, RunContext
 from argus.runtime.events import Broker, Envelope, EventSink, MemoryBroker
 from argus.runtime.guardrails import GuardrailBreach, GuardrailEngine, Guardrails
-from argus.runtime.oversight import ThoughtBus
+from argus.runtime.oversight import OverseerAgent, ThoughtBus
+from argus.runtime.resume import FORK, BranchReached, Fork, own_usage, restore_files
 from argus.tools.base import ToolRegistry
 
 log = get_logger(__name__)
-
-# Appendix B of the plan, used only while argus.research.cleanroom is not installed.
-_CLEAN_ROOM: dict[str, Any] = {
-    "graph": {"enabled": False, "inherit_board": False, "council_recall": 0},
-    "memory": {"episodic": False},
-    "debate": {"enabled": False, "devils_advocate": False, "light_model": "seat"},
-    "context": {"compressor": "seat"},
-    "report": {"enabled": False},
-    "spawn": {"enabled": False},
-    "extensions": {"enabled": False},
-    "max_subcouncil_depth": 0,
-    "auto_mode": False,
-    "approval_required": [],
-    "tools": {
-        "deny": [
-            *("web_fetch", "web_search", "news_search", "market_data", "browse", "remote_agent"),
-            *("subcouncil", "spawn_agents", "knowledge_search", "knowledge_read", "memory_search"),
-            *("memory_write", "graph_query", "graph_read", "graph_link", "use_skill", "skill_read"),
-            *("add_step", "shell"),
-        ]
-    },
-}
-
-
-def clean_room() -> dict[str, Any]:
-    """The Lab's profile for every trial, without the entries that are not guardrails."""
-    try:
-        from argus.research.cleanroom import CLEAN_ROOM  # type: ignore[import-not-found,unused-ignore]
-    except ModuleNotFoundError as exc:
-        if exc.name != "argus.research.cleanroom":
-            raise
-        CLEAN_ROOM = _CLEAN_ROOM
-    return {k: v for k, v in CLEAN_ROOM.items() if k in Guardrails.model_fields}
 
 
 def trial_cap(env: TrialEnv) -> float | None:
@@ -73,14 +42,7 @@ def trial_cap(env: TrialEnv) -> float | None:
 
 def trial_guardrails(spec: TrialSpec, env: TrialEnv, limits: dict[str, Any] | None = None) -> Guardrails:
     """The clean room, the protocol's declared differences from it, the pack's limits and the cap."""
-    declared = env.manifest.clean_room
-    cap = trial_cap(env)
-    # Money is the one spending limit. A token limit would hit the condition with the longest
-    # transcripts first and turn a difference in length into a difference in failures.
-    budget: dict[str, Any] = {"tokens": None} | ({"usd": cap} if cap is not None else {})
-    return Guardrails.resolve(
-        clean_room(), declared if isinstance(declared, dict) else None, limits, {"budget": budget}
-    )
+    return cleanroom.guardrails(env.manifest, limits, usd=trial_cap(env))
 
 
 def seat(spec: TrialSpec, m: Manifest, *, id: str, name: str, role: str, prompt: str) -> MemberSpec:
@@ -140,18 +102,39 @@ class LabSession:
     The run row ends as ``completed``, ``halted`` (a limit), ``cancelled`` or ``failed``, whatever
     ended the block; the error itself is not swallowed. A limit is the trial's outcome and a provider
     fault is not, so the caller decides what each one means.
+
+    ``overseers`` review the agents' thoughts under the run's ``oversight`` settings. ``description``
+    is the user's part of the prompt: the agents and the overseers both read it. ``extra`` goes into
+    the run context; with a fork in it (argus.research.branch) the session goes on from there, and
+    its first task has to be the one the parent was stopped in.
     """
 
     def __init__(
-        self, spec: TrialSpec, env: TrialEnv, rails: Guardrails, topic: str, tasks: list[Task]
+        self,
+        spec: TrialSpec,
+        env: TrialEnv,
+        rails: Guardrails,
+        topic: str,
+        tasks: list[Task],
+        *,
+        overseers: Sequence[MemberSpec] = (),
+        description: str = "",
+        extra: dict[str, Any] | None = None,
+        parent_run_id: uuid.UUID | None = None,
     ) -> None:
         self.spec, self.env, self.rails = spec, env, rails
         self.topic = topic  # shown to the agents: it must not name the study, arm, world or unit
         self.tasks = tasks
+        self.overseers = list(overseers)
+        self.description = description
+        self.extra = extra or {}
+        self.parent_run_id = parent_run_id
         self.run_id = uuid.uuid4()
         self.served_models: list[str] = []
         self.texts: dict[str, list[str]] = {}  # member id -> everything it wrote, turn by turn
         self.stops: dict[str, str] = {}  # member id -> why its latest turn was not carried out
+        self.reviews: list[dict[str, Any]] = []  # every ``oversight.reviewed``
+        self.failed_reviews: list[str] = []  # why a review could not be made
         self.result = ""
         self._begun: set[str] = set()
         self._slots = asyncio.Semaphore(rails.max_parallel_agents)
@@ -163,10 +146,14 @@ class LabSession:
             id=self.run_id,
             owner_id=env.owner_id,
             topic=self.topic,
+            description=self.description,
             mode="general",
             status="running",
             guardrails=self.rails.model_dump(),
-            council_snapshot={"members": [self._snapshot(t.member) for t in self.tasks]},
+            council_snapshot={
+                "members": [self._snapshot(m) for m in [t.member for t in self.tasks] + self.overseers]
+            },
+            resumed_from_id=self.parent_run_id,
             started_at=datetime.now(UTC),
         )
         for name, value in {"kind": "lab", "executor": "lab-worker", "seed": self.spec.seed}.items():
@@ -182,7 +169,7 @@ class LabSession:
             run_id=self.run_id,
             owner_id=env.owner_id,
             topic=self.topic,
-            description="",
+            description=self.description,
             mode="general",
             outputs=[],
             sink=sink,
@@ -195,7 +182,15 @@ class LabSession:
             self.ctx.kind = "lab"
         if env.prompts is not None:
             self.ctx.extra["prompt_sink"] = env.prompts
-        self.bus = ThoughtBus(self.ctx, [])
+        self.ctx.extra.update(self.extra)
+        self.fork: Fork | None = self.ctx.extra.get(FORK)
+        self.bus = ThoughtBus(
+            self.ctx,
+            [
+                OverseerAgent(m.actor, m.provider, m.model, m.system_prompt, m.fallbacks, m.sampling)
+                for m in self.overseers
+            ],
+        )
         await sink.emit("run.status", {"status": "running"})
         steps = [
             {
@@ -208,6 +203,8 @@ class LabSession:
             for t in self.tasks
         ]
         await sink.emit("run.plan", {"version": 1, "steps": steps})
+        if self.fork is not None:
+            await restore_files(self.ctx.workspace, self.fork.point.files)
         return self
 
     async def __aexit__(
@@ -229,7 +226,7 @@ class LabSession:
     async def _close(self, status: str, error: str | None, exc: BaseException | None) -> None:
         ctx, used = self.ctx, self.usage
         try:
-            if isinstance(exc, GuardrailBreach):
+            if isinstance(exc, GuardrailBreach) and not isinstance(exc, BranchReached):
                 await ctx.violation(exc.violation)
             for t in self.tasks:  # a pack may find that it does not need every agent
                 if t.id not in self._begun:
@@ -257,7 +254,8 @@ class LabSession:
 
     @property
     def usage(self) -> Usage:
-        return self.ctx.engine.total_usage
+        """What this session itself used; a fork's limits also count what its parent spent."""
+        return own_usage(self.ctx)
 
     @staticmethod
     def _snapshot(m: MemberSpec) -> dict[str, Any]:
@@ -270,7 +268,7 @@ class LabSession:
             "system_prompt": m.system_prompt,
             "temperature": m.temperature,
             "enabled": True,
-            "config": {"tools": list(m.tools), "overseer": False, "fallbacks": [], "effort": m.effort},
+            "config": {"tools": list(m.tools), "overseer": m.overseer, "fallbacks": [], "effort": m.effort},
         }
 
     def _watch(self, env: Envelope) -> None:
@@ -283,6 +281,10 @@ class LabSession:
                 self.texts.setdefault(env.actor.member_id or "", []).append(d["text"])
         elif env.type == "intercept.raised" and d.get("action") in ("hold", "block"):
             self.stops[str((d.get("target") or {}).get("member_id"))] = str(d.get("reason"))
+        elif env.type == "oversight.reviewed":
+            self.reviews.append(d)
+        elif env.type == "oversight.failed":
+            self.failed_reviews.append(str(d.get("detail")))
 
     # -------------------------------------------------------- the agents
     async def run(self, task: Task, text: str, tools: ToolRegistry) -> AgentOutcome:
@@ -297,8 +299,13 @@ class LabSession:
                 # Read-only mode: both of a pack's tools qualify, and the notes on web access and
                 # skills that ordinary councils get stay out of the prompt.
                 out = await runner.run_task(text, step_id=task.id, step_title=task.title, tools="read")
+                if self.fork is not None and not self.fork.used:
+                    raise RuntimeError("this session never came to the work its parent was stopped in")
                 if out.ok and out.reason == "done":
                     ended = "completed"
+            except BranchReached:
+                ended = "cancelled"
+                raise
             finally:
                 await asyncio.shield(self._status(task, ended))
         if out.reason != "done":

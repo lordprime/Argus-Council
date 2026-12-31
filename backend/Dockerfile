@@ -10,6 +10,8 @@ RUN --mount=type=secret,id=extra_ca,required=false --mount=type=cache,target=/ro
     pip install "uv==0.11.32"
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
+# Without the dev group. The lab group (numpy, scipy, pyarrow) stays in, for the lab-worker service and
+# the API's /research routes: one image for both, at the price of about 400 MB on disk (130 MB to pull).
 RUN --mount=type=secret,id=extra_ca,required=false --mount=type=cache,target=/root/.cache/uv \
     if [ -f /run/secrets/extra_ca ]; then export SSL_CERT_FILE=/run/secrets/extra_ca; fi; \
     uv sync --frozen --no-dev --no-install-project
@@ -56,6 +58,7 @@ RUN mkdir -p /data /run/argus-sandbox /run/argus-runner /run/argus-browser && ch
  && chmod 0755 /run/argus-sandbox && chmod 1777 /run/argus-runner /run/argus-browser
 
 # What the Lab records with every result (argus.research.provenance): the commit, and the lock above.
+# scripts/build.sh and the release workflow pass it. By hand:
 # docker build --build-arg ARGUS_COMMIT="$(git describe --always --abbrev=40 --match= --dirty)"
 ARG ARGUS_COMMIT=""
 RUN printf '%s' "$ARGUS_COMMIT" > /app/COMMIT
