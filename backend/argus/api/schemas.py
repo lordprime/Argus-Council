@@ -14,11 +14,13 @@ from pydantic import (
     EmailStr,
     Field,
     StrictBool,
+    ValidationError,
     field_validator,
     model_validator,
 )
 
 from argus.core.security import WRITE_SCOPES
+from argus.providers.types import SAMPLING_FIELDS, Seed, TopP, check_provider_params
 
 CouncilMode = Literal["general", "research", "coding", "chat"]
 
@@ -127,6 +129,35 @@ class ApiKeyCreated(ApiKeyOut):
 _NAME = Field(min_length=1, max_length=80, pattern=r"^[\w .\-]+$")
 
 
+class Sampling(BaseModel):
+    """Sampling controls of one seat; each is sent only when set (see ``CompletionRequest``)."""
+
+    seed: Seed | None = Field(default=None, description="Sent where the provider takes a seed")
+    top_p: TopP | None = None
+    provider_params: Annotated[SmallJson, AfterValidator(check_provider_params)] = Field(
+        default_factory=dict, description="Extra body fields for the provider, e.g. chat_template_kwargs"
+    )
+
+    def seat_config(self) -> dict[str, Any]:
+        """The fields that are set, as a seat's ``config`` keeps them."""
+        return {k: v for k in SAMPLING_FIELDS if (v := getattr(self, k)) not in (None, {})}
+
+
+def _seat_config(v: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Reject bad sampling settings when a seat is saved, not when its first turn is sent."""
+    if v:
+        given = {k: v[k] for k in SAMPLING_FIELDS if v.get(k) is not None}
+        try:
+            Sampling.model_validate(given)
+        except ValidationError as exc:
+            problems = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())
+            raise ValueError(f"Invalid seat config: {problems}") from None
+    return v
+
+
+SeatConfig = Annotated[SmallJson, AfterValidator(_seat_config)]
+
+
 class MemberIn(BaseModel):
     name: str = _NAME
     role: str = Field(min_length=1, max_length=40, pattern=r"^[a-z][a-z0-9_]*$")
@@ -135,7 +166,7 @@ class MemberIn(BaseModel):
     system_prompt: str = Field(default="", max_length=20_000)
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     enabled: bool = True
-    config: SmallJson = Field(default_factory=dict)
+    config: SeatConfig = Field(default_factory=dict)
 
 
 class MemberPatch(BaseModel):
@@ -147,7 +178,7 @@ class MemberPatch(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     enabled: bool | None = None
     position: int | None = Field(default=None, ge=0)
-    config: SmallJson | None = None
+    config: SeatConfig | None = None
 
 
 class MemberOut(ORM):
@@ -298,7 +329,7 @@ class CompleteIn(BaseModel):
 OutputFormat = Literal["txt", "md", "latex", "pdf", "html", "docx", "json"]
 
 
-class SeatIn(BaseModel):
+class SeatIn(Sampling):
     role: str = Field(min_length=1, max_length=40)
     name: str | None = Field(default=None, max_length=120)
     focus: str = Field(default="", max_length=300)
@@ -403,6 +434,8 @@ class ResumeIn(BaseModel):
 
 
 class RunDetail(RunOut):
+    kind: str = "user"  # user | lab
+    executor: str = "api"
     result: str
     council_snapshot: dict[str, Any]
 

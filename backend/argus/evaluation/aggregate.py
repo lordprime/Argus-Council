@@ -186,6 +186,7 @@ async def load_records(
             a.metrics_version == METRICS_VERSION,
             a.run_at >= since,
             Run.trashed_at.is_(None),
+            Run.kind == "user",
         )
     )
     if until is not None:
@@ -407,6 +408,7 @@ async def load_outcomes(
             o.metrics_version == METRICS_VERSION,
             o.run_at >= since,
             Run.trashed_at.is_(None),
+            Run.kind == "user",
         )
     )
     if council_id is not None:

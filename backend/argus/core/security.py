@@ -27,6 +27,7 @@ WRITE_SCOPES = (
     "connections:write",
     "webhooks:write",
     "knowledge:write",
+    "lab:write",
 )
 API_KEY_PREFIX = "argus_"
 API_KEY_SALT = b"argus-council/api-key"

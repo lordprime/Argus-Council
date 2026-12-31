@@ -28,6 +28,7 @@ from argus.db.base import Base, IdMixin, TimestampMixin, utcnow
 
 SCRIPTED_PROVIDERS = ("scripted", "mock")
 DATA_CLASSES = ("scripted", "pilot", "confirmatory", "replication")
+_DATA_CLASS_KNOWN = "data_class IN ('scripted', 'pilot', 'confirmatory', 'replication')"
 
 
 class LabStudy(IdMixin, TimestampMixin, Base):
@@ -48,8 +49,8 @@ class LabStudy(IdMixin, TimestampMixin, Base):
 
 
 class LabProtocol(IdMixin, TimestampMixin, Base):
-    """A version of a study's manifest. Immutable once ``frozen_at`` is set: a trigger on Postgres,
-    a guard in code elsewhere."""
+    """A version of a study's manifest. Immutable once ``frozen_at`` is set, and with it the study:
+    a trigger on Postgres, a guard in code everywhere (argus.research.guards)."""
 
     __tablename__ = "lab_protocols"
     __table_args__ = (UniqueConstraint("study_id", "version"),)
@@ -102,7 +103,11 @@ class LabStage(IdMixin, TimestampMixin, Base):
     """One started stage: its trials, cap and state. Stages only move forward."""
 
     __tablename__ = "lab_stages"
-    __table_args__ = (UniqueConstraint("study_id", "protocol_id", "stage", "repeat"),)
+    __table_args__ = (
+        UniqueConstraint("study_id", "protocol_id", "stage", "repeat"),
+        CheckConstraint("(stage = 'scripted') = (data_class = 'scripted')", name="scripted_is_scripted"),
+        CheckConstraint(_DATA_CLASS_KNOWN, name="data_class_known"),
+    )
 
     study_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("lab_studies.id", ondelete="CASCADE"))
     protocol_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("lab_protocols.id", ondelete="CASCADE"))
@@ -161,9 +166,8 @@ class LabTrial(IdMixin, TimestampMixin, Base):
         CheckConstraint(
             "(provider IN ('scripted', 'mock')) = (data_class = 'scripted')", name="scripted_is_scripted"
         ),
-        CheckConstraint(
-            "data_class IN ('scripted', 'pilot', 'confirmatory', 'replication')", name="data_class_known"
-        ),
+        CheckConstraint(_DATA_CLASS_KNOWN, name="data_class_known"),
+        CheckConstraint("state IN ('pending', 'leased', 'done', 'void')", name="state_known"),
     )
 
     study_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("lab_studies.id", ondelete="CASCADE"))
@@ -189,8 +193,9 @@ class LabTrial(IdMixin, TimestampMixin, Base):
     reserved_usd: Mapped[float] = mapped_column(Float, default=0.0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     usage: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    # The trial outlives its run: deleting the run only clears the link.
     run_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+        Uuid, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True, index=True
     )
     output_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     row_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # set when the trial ends
@@ -215,8 +220,9 @@ class LabAttempt(IdMixin, Base):
     served_models: Mapped[list[Any]] = mapped_column(default=list)
     detail: Mapped[dict[str, Any]] = mapped_column(default=dict)  # seed_applied, prompt hashes, truncations
     output_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The trial outlives its run: deleting the run only clears the link.
     run_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+        Uuid, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True, index=True
     )
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -272,6 +278,7 @@ class LabResult(IdMixin, Base):
     """A computed estimate and what it was computed from."""
 
     __tablename__ = "lab_results"
+    __table_args__ = (CheckConstraint(_DATA_CLASS_KNOWN, name="data_class_known"),)
 
     study_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("lab_studies.id", ondelete="CASCADE"), index=True
@@ -302,9 +309,12 @@ class LabBranch(IdMixin, Base):
 
     __tablename__ = "lab_branches"
 
-    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("runs.id", ondelete="CASCADE"), index=True)
+    # Both arms of a pair rest on this row, so it outlives the parent run and goes with its trial.
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     trial_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("lab_trials.id", ondelete="SET NULL"), nullable=True
+        Uuid, ForeignKey("lab_trials.id", ondelete="CASCADE"), nullable=True, index=True
     )
     member_id: Mapped[str] = mapped_column(String(80))
     step_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
