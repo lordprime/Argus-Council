@@ -15,7 +15,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 from urllib.parse import urlparse
 
 import httpx
@@ -44,6 +44,7 @@ from argus.runtime.exposure import (
     collecting,
     complete,
     include,
+    prompt_bytes,
     record_prompt,
     record_served,
     served_identity,
@@ -62,8 +63,22 @@ from argus.runtime.history import (
     render_for_summary,
 )
 from argus.runtime.models import cheapest_strong
-from argus.runtime.oversight import Thought, ThoughtBus, lapses
-from argus.runtime.resume import TASK_EVENT, task_key
+from argus.runtime.oversight import Thought, ThoughtBus, Verdict, lapses
+from argus.runtime.resume import (
+    BRANCH,
+    FORK,
+    TASK_EVENT,
+    BranchPoint,
+    BranchReached,
+    BranchRefused,
+    Fork,
+    branch_state,
+    check_branching,
+    flagged_turn,
+    restore_state,
+    task_key,
+    workspace_files,
+)
 from argus.services.llm import Route
 from argus.tools.base import Tool, ToolCallContext, ToolRegistry, ToolResult
 
@@ -1388,6 +1403,107 @@ class AgentRunner:
                 texts.append(result.content)
         return "\n\n".join(texts)
 
+    def _as_sent(self, messages: list[Message]) -> bytes:
+        """The one text of the prompt this member gets with ``messages`` (argus.runtime.exposure)."""
+        tools = self.tools.specs_for(self._allowed)
+        return prompt_bytes(CompletionRequest(model=self.member.model, messages=messages, tools=tools))
+
+    async def _branch(
+        self,
+        recorder: Any,
+        key: str,
+        iteration: int,
+        messages: list[Message],
+        thought: Thought,
+        resp: CompletionResponse,
+        verdict: Verdict,
+        task_state: dict[str, Any],
+    ) -> NoReturn:
+        """An overseer objected in a run that is to stop there: hand over the moment, then halt."""
+        if self.seat is not None:
+            raise BranchRefused("the objection is about an answer to a teammate, inside other work")
+        state = await branch_state(self.ctx, self.bus)
+        point = BranchPoint(
+            key=key,
+            member_id=self.member.id,
+            step_id=thought.step_id,
+            iteration=iteration,
+            prompt=self._as_sent(messages),
+            thought_id=thought.thought_id,
+            response=resp.model_dump(mode="json"),
+            objections=[
+                {
+                    "action": v.action,
+                    "reason": v.reason,
+                    "severity": v.severity,
+                    "note": v.note,
+                    "correction": v.correction,
+                    "by": v.by.model_dump(mode="json"),
+                }
+                for v in verdict.observed
+            ],
+            files=await workspace_files(self.ctx.workspace),
+            state={**state, "task": task_state, "sources": [m.sources for m in messages]},
+        )
+        branch_id = await recorder.record(self.ctx, point)
+        await self.ctx.sink.emit(
+            "lab.branch_point",
+            {
+                "branch_id": branch_id,
+                "member_id": self.member.id,
+                "thought_id": thought.thought_id,
+                "iteration": iteration,
+                "prompt_sha256": hashlib.sha256(point.prompt).hexdigest(),
+                "files": {f["path"]: f["sha256"] for f in point.files if not f["deleted"]},
+            },
+            actor=self.member.actor,
+            step_id=thought.step_id,
+            causation_id=thought.event_id,
+        )
+        raise BranchReached(branch_id)
+
+    async def _decide(
+        self, fork: Fork, point: BranchPoint, thought: Thought, resp: CompletionResponse
+    ) -> Verdict:
+        """The flagged thought in a child: shown again without a model call, then acted on as the
+        child's arm says. A hold or a note goes through the bus, so it reads and is logged like any."""
+        shown = await self.ctx.sink.emit(
+            "thought.completed",
+            {
+                "thought_id": thought.thought_id,
+                "text": resp.content,
+                "reasoning": "",
+                "reasoning_tokens": None,
+                "text_sha256": hashlib.sha256(resp.content.encode()).hexdigest(),
+                "tokens": {"in": 0, "out": 0},  # its parent paid for it
+                "cost_usd": 0.0,
+                "latency_ms": 0,
+                "finish": "length" if resp.finish_reason == "length" else "stop",
+                "model": resp.model,
+                "provider": resp.provider,
+                "tool_calls": [{"id": c.id, "name": c.name} for c in resp.tool_calls],
+                "replayed": True,
+                "of_thought_id": point.thought_id,
+                **served_identity(resp),
+            },
+            actor=self.member.actor,
+            step_id=thought.step_id,
+        )
+        thought.event_id = shown.id
+        self.ctx.note_thought(thought.thought_id, self.member.id, self.delivery)
+        await self.ctx.sink.emit(
+            "lab.branch_forked",
+            {
+                "branch_id": fork.branch_id,
+                "action": fork.action,
+                "prompt_sha256": hashlib.sha256(point.prompt).hexdigest(),
+                "files": {f["path"]: f["sha256"] for f in point.files if not f["deleted"]},
+            },
+            actor=self.member.actor,
+            step_id=thought.step_id,
+        )
+        return await self.bus.issue(thought, fork.verdicts())
+
     async def _run_task(
         self,
         task: str,
@@ -1419,41 +1535,86 @@ class AgentRunner:
         tool_calls = 0
         corrections_this_thought = 0
         iteration = 0
+        key = task_key(phase, step_id, step_title, self.member.id)
+        recorder = self.ctx.extra.get(BRANCH)
+        if recorder is not None:
+            check_branching(rails)
+        fork: Fork | None = self.ctx.extra.get(FORK)
+        point = fork.take(key) if fork is not None else None
+        if point is not None:
+            # A child of a branch (argus.runtime.resume): everything up to the flagged thought is its
+            # parent's, and the first turn below is that thought with the child's own decision.
+            restore_state(self.ctx, self.bus, point.state)
+            messages, flagged = flagged_turn(point)
+            if self._as_sent(messages) != point.prompt:
+                raise BranchRefused("this run does not offer the member the tools its parent had")
+            task_state = point.state["task"]
+            task_message, self._summary = task_state["message"], task_state["summary"]
+            last_text, tool_calls = task_state["last_text"], task_state["tool_calls"]
+            corrections_this_thought = task_state["corrections"]
+            iteration = point.iteration
+        as_stored = point is not None  # the first prompt after a fork keeps the stored prefix
         while True:
-            iteration += 1
-            # Read the limit each turn: the user may raise it (for every agent) mid-run.
-            if iteration > rails.max_agent_iterations and not await self.ctx.extend_limit(
-                "max_agent_iterations",
-                self.member.actor,
-                still_exceeded=lambda n=iteration: n > rails.max_agent_iterations,
-            ):
-                break
-            await self.ctx.checkpoint(self.member.id)
-            messages[0] = self._system_message()  # picks up new standing orders
-            applied = self._apply_corrections(messages)
-            for c in applied:
-                await self.ctx.sink.emit(
-                    "correction.resolved",
-                    {"correction_id": c.id, "outcome": "applied"},
-                    actor=self.member.actor,
+            if point is not None:
+                thought = Thought(
+                    f"th_{uuid.uuid4().hex[:12]}",
+                    self.member.actor,
+                    flagged.content,
+                    flagged.tool_calls,
+                    step_id,
+                    step_title or task[:120],
+                    final=not flagged.tool_calls,
+                    seat=self.delivery,
                 )
-            await self._fit_context(messages, task_message, step_id)  # see runtime/history.py
-            thought_id, event_id, resp = await self._think_fitted(messages, task_message, step_id, phase)
-            if resp.content:
-                last_text, last_event = resp.content, event_id
-            thought = Thought(
-                thought_id,
-                self.member.actor,
-                resp.content,
-                resp.tool_calls,
-                step_id,
-                step_title or task[:120],
-                final=not resp.tool_calls,
-                event_id=event_id,
-                seat=self.delivery,
-            )
-            last_try = corrections_this_thought >= rails.oversight.max_corrections_per_thought
-            verdict = await self.bus.review(thought, last_try=last_try)
+                verdict = await self._decide(fork, point, thought, flagged)
+                resp, event_id, last_try, point = flagged, thought.event_id, False, None
+                last_event = event_id if resp.content else None
+            else:
+                iteration += 1
+                # Read the limit each turn: the user may raise it (for every agent) mid-run.
+                if iteration > rails.max_agent_iterations and not await self.ctx.extend_limit(
+                    "max_agent_iterations",
+                    self.member.actor,
+                    still_exceeded=lambda n=iteration: n > rails.max_agent_iterations,
+                ):
+                    break
+                await self.ctx.checkpoint(self.member.id)
+                if not as_stored:
+                    messages[0] = self._system_message()  # picks up new standing orders
+                as_stored = False
+                applied = self._apply_corrections(messages)
+                for c in applied:
+                    await self.ctx.sink.emit(
+                        "correction.resolved",
+                        {"correction_id": c.id, "outcome": "applied"},
+                        actor=self.member.actor,
+                    )
+                await self._fit_context(messages, task_message, step_id)  # see runtime/history.py
+                thought_id, event_id, resp = await self._think_fitted(messages, task_message, step_id, phase)
+                if resp.content:
+                    last_text, last_event = resp.content, event_id
+                thought = Thought(
+                    thought_id,
+                    self.member.actor,
+                    resp.content,
+                    resp.tool_calls,
+                    step_id,
+                    step_title or task[:120],
+                    final=not resp.tool_calls,
+                    event_id=event_id,
+                    seat=self.delivery,
+                )
+                last_try = corrections_this_thought >= rails.oversight.max_corrections_per_thought
+                verdict = await self.bus.review(thought, last_try=last_try)
+                if recorder is not None and verdict.observed:
+                    task_state = {
+                        "message": task_message,
+                        "summary": self._summary,
+                        "last_text": last_text,
+                        "tool_calls": tool_calls,
+                        "corrections": corrections_this_thought,
+                    }
+                    await self._branch(recorder, key, iteration, messages, thought, resp, verdict, task_state)
             if verdict.action in ("hold", "block"):
                 corrections_this_thought += 1
                 if not last_try:
