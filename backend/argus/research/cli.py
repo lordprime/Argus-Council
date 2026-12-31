@@ -16,7 +16,7 @@ from sqlalchemy import select
 from argus.core.config import Settings, get_settings
 from argus.core.errors import ArgusError
 from argus.core.logging import configure_logging
-from argus.research import seams, stages
+from argus.research import notify, seams, stages
 from argus.research.manifest import Manifest
 from argus.research.packs.base import STAGES, STUDIES, UnknownPack
 from argus.research.runtime_env import LabRuntime, lab_runtime, pick_owner
@@ -45,6 +45,16 @@ def _part(name: str, what: str) -> Any:
 async def _call(fn: Any, *args: Any, **kwargs: Any) -> Any:
     result = fn(*args, **kwargs)
     return await result if inspect.isawaitable(result) else result
+
+
+async def _of_stage(work: Any) -> Any:
+    """What ``work`` gives for a stage. One that was not started, or is still closed, is an answer for
+    the person at the shell and not a crash."""
+    results = _part("results", "read results")
+    try:
+        return await work
+    except (results.NoSuchStage, results.StageBlinded) as exc:
+        raise ArgusError(str(exc)) from exc
 
 
 async def _study(rt: LabRuntime, args: argparse.Namespace, *, create: bool = False) -> LabStudy:
@@ -91,7 +101,8 @@ async def cmd_run(rt: LabRuntime, args: argparse.Namespace) -> int:
             raise ArgusError("The study has no protocol yet")
         settings_hash = seams.settings_hash(Manifest.model_validate(protocol.manifest))
         repeats = await stages.pick_repeats(s, protocol, args.stage, args.repeat, settings_hash)
-    worker = Worker(rt, on_progress=None, concurrency=args.concurrency)
+    hook = notify.sender(rt.settings, rt.sessionmaker)
+    worker = Worker(rt, on_progress=None, concurrency=args.concurrency, hook=hook)
     done: list[Any] = []
     with worker.signals(say=say):
         for repeat in repeats:
@@ -210,6 +221,9 @@ async def cmd_check(rt: LabRuntime, args: argparse.Namespace) -> int:
     results = await _call(checks.run_checks, args.ids or None, study)
     for r in results:
         say(f"{r.id}  {r.status}  {r.summary}")
+    if study is not None:
+        send = notify.sender(rt.settings, rt.sessionmaker)
+        await notify.report_failed_checks(send, study.owner_id, study, results)
     return REFUSED if any(r.status == "fail" for r in results) else OK
 
 
@@ -230,7 +244,7 @@ async def cmd_results(rt: LabRuntime, args: argparse.Namespace) -> int:
     results = _part("results", "compute results")
     study = await _study(rt, args)
     async with rt.sessionmaker() as s:
-        rows = await _call(results.compute, s, study, args.stage, args.repeat)
+        rows = await _of_stage(_call(results.compute, s, study, args.stage, args.repeat))
         await s.commit()
     for r in rows:
         interval = f"[{_number(r.ci_low)}, {_number(r.ci_high)}]"
@@ -246,20 +260,19 @@ def _number(value: float | None) -> str:
 async def cmd_export(rt: LabRuntime, args: argparse.Namespace) -> int:
     bundle = _part("bundle", "export a bundle")
     study = await _study(rt, args)
+    out = Path(args.out or f"{study.key}-{args.stage}-r{args.repeat}.zip")
     async with rt.sessionmaker() as s:
-        data = await _call(bundle.build, s, study, args.stage, args.repeat)
-    if isinstance(data, bytes):
-        out = Path(args.out or f"{study.key}-{args.stage}-r{args.repeat}.zip")
-        await asyncio.to_thread(out.write_bytes, data)
-        data = out
-    say(f"Written: {data}")
+        path = await _of_stage(bundle.build(s, study, args.stage, out, args.repeat, settings=rt.settings))
+    say(f"Written: {path}")
+    say("Check it: unzip it and run python3 -I verify.py in its folder")
     return OK
 
 
 async def cmd_worker(rt: LabRuntime, args: argparse.Namespace) -> int:
     if getattr(rt.settings, "lab_enabled", True) is False:
         raise ArgusError("The Lab is off. Set ARGUS_LAB_ENABLED=true to run its worker")
-    worker = Worker(rt, concurrency=args.concurrency)
+    hook = notify.sender(rt.settings, rt.sessionmaker)
+    worker = Worker(rt, concurrency=args.concurrency, hook=hook)
     say(f"Worker {worker.worker_id} on commit {worker.commit[:12]}, {worker.slots} trials at a time")
     with worker.signals(say=say):
         await worker.run_forever()

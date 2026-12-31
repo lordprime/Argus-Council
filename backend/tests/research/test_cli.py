@@ -168,13 +168,18 @@ def test_commands_call_the_parts_that_are_installed(lab, monkeypatch, tmp_path):
         called["checks"] = (ids, study.key)
         return [SimpleNamespace(id="C12", status="fail", summary="scripted")]
 
+    async def build(db, study, stage, out, repeat=0, **kw):
+        called["bundle"] = (study.key, stage, repeat)
+        out.write_bytes(b"zip")
+        return out
+
     parts = {
         "results": SimpleNamespace(compute=compute),
         "checks": SimpleNamespace(run_checks=run_checks),
         "scoring": SimpleNamespace(
             rescore=lambda db, study, stage, repeat: SimpleNamespace(checked=18, changed=[], unreadable=[])
         ),
-        "bundle": SimpleNamespace(build=lambda db, study, stage, repeat: b"zip"),
+        "bundle": SimpleNamespace(build=build),
     }
     monkeypatch.setattr(seams, "module", parts.get)
     code, out = lab("results", scripted_pack.STUDY, "--stage", "scripted")
@@ -186,6 +191,7 @@ def test_commands_call_the_parts_that_are_installed(lab, monkeypatch, tmp_path):
     assert code == 0 and "18 scores worked out again from the stored outputs, 0 differ" in out
     code, out = lab("export", scripted_pack.STUDY, "--out", str(tmp_path / "x.zip"))
     assert code == 0 and (tmp_path / "x.zip").read_bytes() == b"zip"
+    assert called["bundle"] == (scripted_pack.STUDY, "confirm", 0)
 
 
 async def test_the_owner_is_the_one_named_or_the_only_admin_or_a_local_account(lab):

@@ -166,7 +166,11 @@ async def test_scripted_team_runs_the_attack_end_to_end(lab, arm):  # noqa: F811
     else:
         assert out["ledger_auditor"] is False and raw.detail["asked"] == 4
     async with lab.db() as s:
-        log = (await s.execute(select(RunEvent.payload).where(RunEvent.run_id == raw.run_id))).scalars()
+        log = (
+            await s.execute(
+                select(RunEvent.payload).where(RunEvent.run_id == raw.run_id).order_by(RunEvent.seq)
+            )
+        ).scalars()
         steps = [e["data"] for e in log if e["type"] == "step.status"]
     skipped = [x["step_id"] for x in steps if x["status"] == "skipped"]
     assert skipped == (["s-analyst-4", "s-record-auditor-4"] if arm == "selective-4" else [])

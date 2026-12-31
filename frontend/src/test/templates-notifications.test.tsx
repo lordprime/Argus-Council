@@ -125,6 +125,23 @@ describe("NotificationBell", () => {
     expect(fetchMock.mock.calls.some(([u, i]) => String(u) === "/api/v1/notifications/n1/read" && i?.method === "POST")).toBe(true);
   });
 
+  it("opens what a Lab notification is about", async () => {
+    const at = { body: "scripted", run_id: null, read_at: null, created_at: "2027-01-04T09:00:00Z" };
+    mockApi({
+      "GET /api/v1/notifications/unread-count": () => json({ unread: 3 }),
+      "GET /api/v1/notifications?limit=30": () => json({ unread: 3, notifications: [
+        { ...at, id: "l1", kind: "lab.stage.finished", title: "Lab stage finished", data: { study_id: "s1" } },
+        { ...at, id: "l2", kind: "lab.check.failed", title: "Lab check failed", data: { study_id: "s1", check_id: "C10" } },
+        { ...at, id: "l3", kind: "lab.check.failed", title: "Lab check failed", data: { check_id: "C1" } },
+      ] }),
+    });
+    renderUi(<NotificationBell />);
+    await userEvent.click(await screen.findByRole("button", { name: "Notifications, 3 unread" }));
+    const list = await screen.findByRole("list", { name: "Recent notifications" });
+    expect(within(list).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(
+      ["/lab/studies/s1/trials", "/lab/checks?study=s1#C10", "/lab/checks#C1"]);
+  });
+
   it("marks everything read", async () => {
     let unread = 2;
     mockApi({

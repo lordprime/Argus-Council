@@ -28,7 +28,17 @@ from argus.runtime.exposure import CaptureError
 from argus.runtime.failures import categorize_exception
 from argus.runtime.guardrails import GuardrailBreach, GuardrailEngine, Guardrails
 from argus.runtime.orchestrator import CouncilOrchestrator
-from argus.runtime.resume import ResumeState, copy_workspace, load_resume_state
+from argus.runtime.resume import (
+    FORK,
+    BranchReached,
+    BranchRefused,
+    Fork,
+    ResumeState,
+    copy_workspace,
+    load_resume_state,
+    own_usage,
+    restore_files,
+)
 from argus.sandbox.client import build_sandbox
 from argus.services.connections import attach_connections
 from argus.services.llm import LLMRouter
@@ -357,7 +367,11 @@ class RunManager:
                 {**entry, "snippet": src.get("snippet", ""), "claim_refs": src.get("claim_refs", [])},
             )
         ctx.notes.extend(state.notes)
-        files = await copy_workspace(self.sessionmaker, state.from_run_id, ctx.workspace)
+        fork: Fork | None = ctx.extra.get(FORK)
+        if fork is not None:
+            files = await restore_files(ctx.workspace, fork.point.files)
+        else:
+            files = await copy_workspace(self.sessionmaker, state.from_run_id, ctx.workspace)
         await ctx.sink.emit(
             "run.resumed",
             {
@@ -445,12 +459,15 @@ class RunManager:
                     helpers = getattr(live.orchestrator, "helpers", None)
                     if helpers is not None:
                         await helpers.cancel_all()
+                if (fork := ctx.extra.get(FORK)) is not None and not fork.used:
+                    raise BranchRefused("this run never came to the work its parent was stopped in")
                 await self._auto_export(ctx, result)
             except RunCancelled:
                 status = "cancelled"
             except GuardrailBreach as exc:
                 status, error = "halted", exc.violation.message
-                await _best_effort(ctx.violation(exc.violation), "run.violation_unrecorded")
+                if not isinstance(exc, BranchReached):  # stopped where it was meant to, not at a limit
+                    await _best_effort(ctx.violation(exc.violation), "run.violation_unrecorded")
             except asyncio.CancelledError:
                 status, error = "cancelled", None if ctx.controls.cancelled else "Server shutting down"
             except (Exception, CaptureError) as exc:
@@ -489,7 +506,7 @@ class RunManager:
         for close in ctx.extra.get("closers", []):
             await _best_effort(close(), "run.closer_failed")
         ctx.expire_approvals("run ended")
-        used = ctx.engine.total_usage
+        used = own_usage(ctx)
         usage = {
             "usd": round(used.cost_usd, 6),
             "tokens_in": used.input_tokens,

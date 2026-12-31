@@ -9,6 +9,7 @@ import { Link } from "react-router";
 
 import { Badge, Button, EmptyState, ErrorState, Skeleton, touchSquare } from "@/components/ui";
 import {
+  notificationHref,
   notificationKeys,
   useMarkAllRead,
   useMarkRead,
@@ -24,12 +25,16 @@ const ICONS = {
   "run.failed": { icon: XCircle, cls: "text-danger" },
   "run.halted": { icon: ShieldAlert, cls: "text-danger" },
   "approval.requested": { icon: AlertTriangle, cls: "text-warning" },
+  "lab.stage.finished": { icon: CheckCircle2, cls: "text-success" },
+  "lab.check.failed": { icon: XCircle, cls: "text-danger" },
+  "lab.budget.reached": { icon: AlertTriangle, cls: "text-warning" },
 } as const;
 
 function Item({ n, onOpen }: { n: AppNotification; onOpen: () => void }) {
   const markRead = useMarkRead();
   const approval = n.kind === "approval.requested";
   const meta = ICONS[n.kind as keyof typeof ICONS] ?? ICONS["run.completed"];
+  const href = notificationHref(n);
   const unread = !n.read_at;
   const open = () => {
     if (unread) markRead.mutate(n.id);
@@ -50,8 +55,8 @@ function Item({ n, onOpen }: { n: AppNotification; onOpen: () => void }) {
       <meta.icon className={cn("size-4 mt-0.5 shrink-0", meta.cls)} aria-hidden />
       <div className="min-w-0 flex-1">
         {approval && <Badge tone="warning" className="mb-1">Approval needed</Badge>}
-        {n.run_id ? (
-          <Link to={`/runs/${n.run_id}`} onClick={open} className="block rounded hover:underline focus-visible:outline-2 focus-visible:outline-accent">
+        {href ? (
+          <Link to={href} onClick={open} className="block rounded hover:underline focus-visible:outline-2 focus-visible:outline-accent">
             {content}
           </Link>
         ) : <div>{content}</div>}

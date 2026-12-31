@@ -9,20 +9,33 @@ Each finished task leaves a durable ``task.completed`` event naming the task (ph
 member) and the ``thought.completed`` event holding its answer. Runs from before those events
 existed are recovered from their plan and step events instead: the plan and every finished step are
 replayed, and the report is built again.
+
+A run can also stop at, and start from, a single thought (the Lab's branch on trigger, off unless a
+run is given one of the two). ``ctx.extra["branch"]``, a :class:`BranchRecorder`, stops the run at an
+overseer's first objection and is handed everything a :class:`BranchPoint` holds.
+``ctx.extra["fork"]``, a :class:`Fork`, starts a run there: same prompt, same files, same counters,
+and one decision about the thought that is given and not taken by an overseer.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from argus.db.models import Artifact, RunEvent
-from argus.runtime.oversight import parse_json_object
+from argus.providers.types import CompletionResponse, Message, Usage
+from argus.runtime.events import Actor
+from argus.runtime.guardrails import GuardrailBreach, Guardrails, Violation
+from argus.runtime.oversight import ThoughtBus, Verdict, parse_json_object
+
+if TYPE_CHECKING:
+    from argus.runtime.context import RunContext, Workspace
 
 TASK_EVENT = "task.completed"
 RESUMABLE_STATUSES = frozenset({"halted", "failed", "cancelled"})
@@ -284,3 +297,174 @@ async def inherited_board(
                 kept = notes[-INHERITED_NOTES:]
                 return rid, [{**n, "inherited_from": str(n.get("inherited_from") or rid)} for n in kept]
     return None, []
+
+
+# ---------------------------------------------------------------- one thought: branch and fork
+BRANCH = "branch"  # RunContext.extra: a BranchRecorder
+FORK = "fork"  # RunContext.extra: a Fork
+_CARRIED = "carried_usage"  # RunContext.extra: what the parent had spent before the fork
+ForkAction = Literal["placebo", "annotate", "hold"]
+
+
+class BranchReached(GuardrailBreach):
+    """The run stops on purpose: it has reached the thought its children start from."""
+
+    def __init__(self, branch_id: str) -> None:
+        super().__init__(Violation("branch", None, branch_id, "halted", "branch"))
+        self.branch_id = branch_id
+
+
+class BranchRefused(GuardrailBreach):
+    """A child could not start from exactly this state, so there is no branch and no fork."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(Violation("branch", None, None, "halted", f"Branching refused: {why}"))
+
+
+@dataclass
+class BranchPoint:
+    """The moment an overseer objected: all that a child needs to go on from there."""
+
+    key: str  # the task it happened in (``task_key``)
+    member_id: str
+    step_id: str | None
+    iteration: int
+    prompt: bytes  # messages and tools as the member was sent them (exposure.prompt_bytes)
+    thought_id: str
+    response: dict[str, Any]  # the flagged turn (a CompletionResponse)
+    objections: list[dict[str, Any]]  # the overseers' verdicts, as given
+    files: list[dict[str, Any]]  # the newest version of each workspace file, deleted ones too
+    state: dict[str, Any]  # the task's counters and the run's
+
+
+class BranchRecorder(Protocol):
+    """Where branch points are kept (``argus.research.branch``)."""
+
+    async def record(self, ctx: RunContext, point: BranchPoint) -> str:
+        """Store ``point`` and return its id. The run stops right after."""
+        ...
+
+
+@dataclass
+class Fork:
+    """Where a child starts, and what is done about the flagged thought."""
+
+    branch_id: str
+    action: ForkAction
+    point: BranchPoint
+    used: bool = False
+
+    def take(self, key: str) -> BranchPoint | None:
+        """The branch point, once, for the task it happened in."""
+        if self.used or key != self.point.key:
+            return None
+        self.used = True
+        return self.point
+
+    def verdicts(self) -> list[Verdict]:
+        """The objections as this child's overseers would have raised them; none for a placebo."""
+        if self.action == "placebo":
+            return []
+        return [
+            Verdict(
+                self.action,
+                o["reason"],
+                o["severity"],
+                o["note"],
+                o["correction"],
+                Actor.model_validate(o["by"]),
+            )
+            for o in self.point.objections
+        ]
+
+
+def check_branching(rails: Guardrails) -> None:
+    """Refuse a branching run whose settings cannot give an exact branch."""
+    if rails.max_parallel_agents > 1:
+        raise BranchRefused(
+            f"max_parallel_agents is {rails.max_parallel_agents}. A thought is an exact place to start "
+            "from only while one agent works, so it has to be 1"
+        )
+    if rails.oversight.intercept_mode != "observe":
+        raise BranchRefused(
+            f"intercept_mode is {rails.oversight.intercept_mode}. The parent and, after the first action, "
+            "its children run with observe"
+        )
+
+
+def _only_in_memory(ctx: RunContext) -> str | None:
+    """What this run holds that is written down nowhere, so that a child would have to do without it."""
+    if len(ctx.active_seats) > 1:
+        return "another piece of work was under way"
+    if any(ctx.scratchpads.values()):
+        return "a member has scratchpad notes"
+    if ctx.extensions:
+        return "a limit was raised while it ran"
+    if ctx.extra.get("active_skills"):
+        return "a skill was loaded"
+    bus = ctx.extra.get("council_bus")
+    if bus is not None and any(m.stance for m in bus.members.values()):
+        return "a member has a secret stance"
+    return None
+
+
+async def branch_state(ctx: RunContext, bus: ThoughtBus) -> dict[str, Any]:
+    """The run's own counters, which decide its limits and its loop detector."""
+    if why := _only_in_memory(ctx):
+        raise BranchRefused(why)
+    return {
+        "steps": ctx.engine.steps,
+        "usage": ctx.engine.total_usage.model_dump(),
+        "by_member": {k: dict(v) for k, v in ctx.by_member.items()},
+        "loops": {k: list(v) for k, v in bus.loops.history.items()},
+        "pressure_tiers": sorted(ctx.extra.get("pressure_tiers", ())),
+    }
+
+
+def restore_state(ctx: RunContext, bus: ThoughtBus, state: dict[str, Any]) -> None:
+    carried = Usage.model_validate(state["usage"])
+    ctx.engine.steps, ctx.engine.usage = state["steps"], carried
+    ctx.extra[_CARRIED] = carried
+    for member_id, spent in state["by_member"].items():
+        ctx.by_member[member_id].update(spent)
+    for key, signatures in state["loops"].items():
+        bus.loops.history[key].extend(signatures)
+    ctx.extra["pressure_tiers"] = set(state["pressure_tiers"])
+
+
+def own_usage(ctx: RunContext) -> Usage:
+    """What this run itself used. Its limits also count what its parent had spent before the fork."""
+    total, carried = ctx.engine.total_usage, ctx.extra.get(_CARRIED)
+    if carried is None:
+        return total
+    left = {k: getattr(total, k) - getattr(carried, k) for k in Usage.model_fields}
+    return Usage(**{**left, "cost_usd": round(left["cost_usd"], 8)})
+
+
+async def workspace_files(workspace: Workspace) -> list[dict[str, Any]]:
+    """The newest version of every file of a run, for ``restore_files``."""
+    async with workspace.sessionmaker() as s:
+        query = select(Artifact).where(Artifact.run_id == workspace.run_id)
+        rows = (await s.execute(query.order_by(Artifact.path, Artifact.version))).scalars()
+        newest = {a.path: a for a in rows}
+    if binary := [p for p, a in newest.items() if a.content is None and not a.deleted]:
+        raise BranchRefused(f"{binary[0]} is a binary file")
+    names = ("path", "version", "kind", "mime", "sha256", "content", "created_by", "deleted")
+    return [{n: getattr(a, n) for n in names} for a in newest.values()]
+
+
+async def restore_files(workspace: Workspace, files: list[dict[str, Any]]) -> int:
+    """Give a child its parent's files, with the version numbers they had."""
+    async with workspace.sessionmaker() as s:
+        for f in files:
+            s.add(Artifact(run_id=workspace.run_id, size=len(f["content"].encode()), **f))
+        await s.commit()
+    return sum(not f["deleted"] for f in files)
+
+
+def flagged_turn(point: BranchPoint) -> tuple[list[Message], CompletionResponse]:
+    """The conversation before the flagged thought, and that thought."""
+    messages = [Message.model_validate(m) for m in json.loads(point.prompt)["messages"]]
+    for message, sources in zip(messages, point.state["sources"], strict=True):
+        message.showing(sources)
+    return messages, CompletionResponse.model_validate(point.response)
