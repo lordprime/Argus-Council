@@ -35,8 +35,8 @@ db, run_row = limits.db, limits.run_row  # the same fixtures
 # --------------------------------------------------------------------------------------------------
 # Facts that a later Lab task changes on purpose. Change the value here and nowhere else.
 #
-# Task 2 (H3) adds the passive mode: add "observe" to this set.
-ACCEPTED_INTERCEPT_MODES = {"annotate", "hold", "block"}
+# "observe" is refused at the base commit; Task 2 (H3) added it.
+ACCEPTED_INTERCEPT_MODES = {"annotate", "hold", "block", "observe"}
 # Task 4 (H8) limits recovery to a process's own runs. A run without an ``executor`` stays the API's,
 # so this value should survive it; the lab-worker's runs get their own test there.
 RESTART_FAILS_AN_ORDINARY_RUN_THIS_PROCESS_DOES_NOT_HOLD = True
@@ -83,13 +83,27 @@ class Act(Tool):
         return ToolResult("done")
 
 
-async def _oversee(db, run_row, verdict, *, mode, reword=True, args=None, description="", oversight=None):
-    """One member proposes ``act`` until it has run or it is stopped; the overseer answers ``verdict``."""
+async def _oversee(
+    db,
+    run_row,
+    verdict,
+    *,
+    mode,
+    reword=True,
+    args=None,
+    description="",
+    oversight=None,
+    rails=None,
+    before=None,
+):
+    """One member proposes ``act`` until it has run or it is stopped; the overseer answers ``verdict``
+    (a text, an exception or a function giving either)."""
     act, tries = Act(), [0]
 
     def script(req):
         if req.metadata.get("phase") == "review":
-            return verdict if isinstance(verdict, Exception) else reply(verdict)
+            said = verdict() if callable(verdict) else verdict
+            return said if isinstance(said, Exception) else reply(said)
         if any(m.role == "tool" for m in req.messages):
             return reply("Finished.")
         tries[0] += 1
@@ -99,12 +113,15 @@ async def _oversee(db, run_row, verdict, *, mode, reword=True, args=None, descri
     rails = {
         "oversight": {"intercept_mode": mode, "monitor_sensitivity": "low", **(oversight or {})},
         "approval_required": [],
+        **(rails or {}),
     }
     llm = FakeLLM(script)
     ctx, events = make_ctx(db, run_row, rails, llm)
     ctx.description = description
     worker, watcher = _member("m1", "Ada", "researcher"), _member("m3", "Mo", "monitor", overseer=True)
     orch = CouncilOrchestrator(ctx, [worker, watcher], ToolRegistry([*builtin_tools(), act]))
+    if before:
+        before(orch)
     out = await orch.runner(worker).run_task("Do it", step_id="s1", step_title="Do it")
     return act.ran, out, events, llm
 
