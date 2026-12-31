@@ -642,7 +642,10 @@ async def _own_manifest(db: AsyncSession, series: LabSeries) -> Manifest:
 
 async def _change(db: AsyncSession, series: LabSeries, values: dict[str, Any]) -> None:
     """Write into the series if nobody changed it since, in a transaction the caller ends."""
-    seen = (series.state, series.rounds)
+    seen, spent = (series.state, series.rounds), await stages.spent_elsewhere(db, series.id, None)
+    if values.get("cap_usd") is not None and values["cap_usd"] + budget.EPSILON < spent:
+        text = f"These rounds have cost ${spent:.2f} already, more than a cap of ${values['cap_usd']:.2f}"
+        raise StageRefused([Reason("cap_below_spent", text)])
     try:
         res = await db.execute(
             update(LabSeries)

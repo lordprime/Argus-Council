@@ -229,11 +229,34 @@ async def test_nothing_else_of_the_study_starts_between_two_rounds(lab):
     series = await begin(lab, study, "scripted", 2)
     await lab.worker().run_stage((await members(lab, series))[0].id)  # done, and the next not started
     for stage, repeat in (("smoke", 0), ("scripted", 1)):
-        with pytest.raises(StageRefused, match="2 rounds of this study are running") as err:
+        with pytest.raises(StageRefused, match="Rounds of this study are running") as err:
             await lab.start(study, stage, repeat=repeat)
         assert codes(err.value.reasons) == ["rounds_running"]
-    with pytest.raises(StageRefused, match="rounds of this study are running"):
+    with pytest.raises(StageRefused, match="Rounds of this study are running"):
         await begin(lab, study, "scripted", 2)
+
+
+@both
+async def test_stopping_from_everywhere_at_once_ends_in_one_place(lab):
+    """The button of the series, the one of the stage and a worker at its cap, with a resume in between.
+    Whoever comes too late is told so, and nobody waits for the other for ever."""
+    study = await lab.study()
+    for _ in range(5):
+        series = await begin(lab, study, "scripted", 2)
+        [first] = await members(lab, series)
+        got = await asyncio.gather(
+            call(lab, stages.halt, first.id),
+            call(lab, rounds.stop, series, after_round=False),
+            call(lab, stages.stop_stage, study),
+            call(lab, rounds.resume, series),
+            call(lab, stages.halt, first.id),
+            return_exceptions=True,
+        )
+        assert all(isinstance(g, Conflict) for g in got if isinstance(g, BaseException)), got
+        if (await state(lab, series)).state in stages.SERIES_OPEN:  # the resume was the last to come
+            await call(lab, rounds.stop, series, after_round=False)
+        assert (await state(lab, series)).state == "stopped"
+        assert [r.state for r in await members(lab, series)] == ["stopped"]
 
 
 # ------------------------------------------------------------------ money
@@ -260,6 +283,8 @@ async def test_the_cap_of_all_rounds_is_never_passed(lab):
         await lab.start(study, "pilot", repeat=0, units=3)
     assert (await state(lab, series)).state == "stopped"
     assert sum(r.spent_usd for r in await members(lab, series)) == pytest.approx(2.0)
+    with pytest.raises(StageRefused, match=r"have cost \$2.00 already, more than a cap of \$1.50"):
+        await call(lab, rounds.resume, series, max_usd=1.5)
     # With more to spend it goes on where it was, and stops at the new cap.
     series = await call(lab, rounds.resume, series, max_usd=3.0)
     assert (series.state, series.cap_usd, series.note) == ("running", 3.0, "")

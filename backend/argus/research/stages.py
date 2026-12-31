@@ -397,7 +397,7 @@ async def _series_reasons(
     if existing is None:
         busy = await open_series(db, study.id)
         if busy is not None and (series is None or busy.id != series.id):
-            text = f"{busy.rounds} rounds of this study are running. Stop them or let them finish first"
+            text = "Rounds of this study are running. Stop them or let them finish first"
             out.append(Reason("rounds_running", text))
     elif series is None and existing.series_id is not None:
         series = await db.get(LabSeries, existing.series_id, populate_existing=True)
@@ -666,10 +666,19 @@ async def stop_stage(
         query = query.where(LabStage.repeat == repeat)
     rows = (await db.execute(query.order_by(LabStage.created_at))).scalars().all()
     for row in rows:
+        await _lock_series(db, row.series_id)
+    for row in rows:
         row.state = "stopped"
         await _stop_series(db, row, "was stopped by hand")
     await db.commit()
     return rows[-1] if rows else None
+
+
+async def _lock_series(db: AsyncSession, series_id: uuid.UUID | None) -> None:
+    """Whoever changes a series and its stage takes the series first, so that two of them never wait for
+    each other. SQLite has one writer and no row locks."""
+    if series_id is not None:
+        await db.execute(select(LabSeries.id).where(LabSeries.id == series_id).with_for_update())
 
 
 async def _stop_series(db: AsyncSession, row: LabStage, why: str) -> None:
@@ -691,6 +700,7 @@ async def running_ids(db: AsyncSession) -> list[uuid.UUID]:
 
 async def halt(db: AsyncSession, stage_id: uuid.UUID, why: str = "was stopped") -> bool:
     """Stop one running stage, and the rounds it belongs to. True for the caller that stopped it."""
+    await _lock_series(db, (await db.get_one(LabStage, stage_id)).series_id)
     res = await db.execute(
         update(LabStage)
         .where(LabStage.id == stage_id, LabStage.state == "running")
