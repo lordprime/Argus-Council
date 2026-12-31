@@ -391,7 +391,7 @@ export interface LedgerEntry {
 
 // ------------------------------------------------------------------ Feature switches (admin)
 // GET /api/v1/admin/features, PATCH /api/v1/admin/features/{key} (docs/superpowers/specs/2026-11-10-feature-switches-design.md).
-export type FeatureKey = "browser" | "cli_agents";
+export type FeatureKey = "browser" | "cli_agents" | "lab";
 /** Installed (server side, once) and reachable over its health check, installed but not answering, or not installed. */
 export type FeatureStatus = "reachable" | "unreachable" | "not_installed";
 

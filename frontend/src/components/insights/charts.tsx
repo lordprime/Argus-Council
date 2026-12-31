@@ -97,7 +97,7 @@ export function ChartCard({ title, summary, table, actions, children, className 
   return (
     <Card className={cn("p-4 flex flex-col gap-3 min-w-0", className)} aria-labelledby={`${id}-t`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-60">
           <CardTitle as="h2" id={`${id}-t`}>{title}</CardTitle>
           <p className="text-xs text-fg-subtle">{summary}</p>
         </div>

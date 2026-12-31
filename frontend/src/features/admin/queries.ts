@@ -59,7 +59,7 @@ export function useUpdateAdminUser() {
   });
 }
 
-/** Installed features and their in-app switches (always both keys, browser first). */
+/** Installed features and their in-app switches (every known key, browser first). */
 export const useAdminFeatures = (enabled = true) =>
   useQuery({ queryKey: adminKeys.features, queryFn: () => api.get<FeatureOut[]>(`${V1}/admin/features`), enabled });
 
@@ -69,6 +69,9 @@ export function useSetFeature() {
   return useMutation({
     mutationFn: ({ key, enabled }: { key: FeatureKey; enabled: boolean }) =>
       api.patch<FeatureOut>(`${V1}/admin/features/${encodeURIComponent(key)}`, { enabled }),
-    onSuccess: (f) => qc.setQueryData<FeatureOut[]>(adminKeys.features, (list) => list?.map((x) => (x.key === f.key ? f : x))),
+    onSuccess: (f) => {
+      qc.setQueryData<FeatureOut[]>(adminKeys.features, (list) => list?.map((x) => (x.key === f.key ? f : x)));
+      if (f.key === "lab") void qc.resetQueries({ queryKey: ["lab"] }); // the Lab's menu item follows the switch
+    },
   });
 }
