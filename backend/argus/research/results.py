@@ -594,7 +594,10 @@ async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0
 
 async def compute_stage(db: AsyncSession, row: LabStage) -> list[LabResult]:
     """:func:`compute` for one stage by its row: a stage of an earlier version of the protocol too."""
-    d = await _open(db, row)
+    return await _compute(db, await _open(db, row))
+
+
+async def _compute(db: AsyncSession, d: _Data) -> list[LabResult]:
     # Seconds of arithmetic: in a thread, so that a server doing it still answers.
     out = await asyncio.to_thread(_registered, d)
     db.add_all(out)

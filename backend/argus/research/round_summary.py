@@ -12,10 +12,12 @@ Works in the caller's transaction and does not commit, as the results of one sta
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
@@ -27,7 +29,16 @@ from argus.research import results, rounds, stats
 from argus.research.manifest import Manifest
 from argus.research.packs.base import load_pack, same_items
 from argus.research.record import utc
-from argus.research.tables import LabProtocol, LabResult, LabSeries, LabStage, LabStudy
+from argus.research.tables import (
+    LabAttempt,
+    LabProtocol,
+    LabResult,
+    LabScore,
+    LabSeries,
+    LabStage,
+    LabStudy,
+    LabTrial,
+)
 
 KINDS = ("rounds", "agreement")
 REGISTERED = ("primary", "secondary")
@@ -49,11 +60,29 @@ ONE_ROUND = (
 )
 
 
+Key = tuple[str, str, str]  # outcome, condition, model
+
+
+@dataclass
+class _Cell:
+    """One outcome, condition and model in one round."""
+
+    query: dict[str, Any]
+    hash: str  # of the trials behind it
+    seed: int
+    values: dict[str, float]  # by the unit's name within the round; empty where nothing is compared
+
+
 @dataclass
 class _Round:
+    """What the summary needs of one round. Its trials are let go: a hundred rounds do not fit in memory."""
+
     row: LabStage
     results: list[LabResult]
-    data: Any  # results._Data
+    cells: dict[Key, _Cell]
+    manifest: Manifest
+    derived: dict[str, Any]
+    pack: Any
 
     @property
     def names(self) -> dict[str, Any]:
@@ -85,16 +114,42 @@ async def compute(db: AsyncSession, study: LabStudy, series: LabSeries) -> list[
                 raise results.StageBlinded((await results._load(db, row)).pending)
             continue
         own = await results.latest_results(db, study, row.stage, row.repeat, protocol_id=row.protocol_id)
-        if not own or await results.any_stale(db, row, own):
-            own = await results.compute_stage(db, row)
-        found.append(_Round(row, [r for r in own if r.kind in COMPARED], await results._load(db, row)))
+        d = await results._load(db, row)
+        if not own or await asyncio.to_thread(_changed, d, own):
+            own = await results._compute(db, d)
+        cells = await asyncio.to_thread(_cells, d)
+        kept = [r for r in own if r.kind in COMPARED]
+        found.append(_Round(row, kept, cells, d.manifest, d.derived, d.pack))
+        for loaded in (*d.trials, *(s for scores in d.scores.values() for s in scores)):
+            db.expunge(loaded)
     if not found:
         raise Conflict("None of these rounds is complete yet")
-    if ("scripted" in {f.row.data_class for f in found}) != (series.stage == "scripted"):
+    if len({f.row.data_class == "scripted" for f in found}) > 1:
         raise ValueError("scripted rounds and rounds with models are never set side by side")
     out = await asyncio.to_thread(_rows, series, found, utcnow())
     db.add_all(out)
     await db.flush()
+    return out
+
+
+def _changed(d: Any, rows: Sequence[LabResult]) -> bool:
+    return any(results._set_hash(d, r.query) != r.trial_set_hash for r in rows)
+
+
+def _cells(d: Any) -> dict[Key, _Cell]:
+    compared = same_items(d.pack, d.stage.stage)
+    out = {}
+    for metric in d.manifest.outcomes:
+        for arm in [*d.manifest.conditions, *d.derived]:
+            for model in results._models(d):
+                query = results._query(d, metric, [arm], model)
+                values = results._cell(d, metric, arm, model).values if compared else {}
+                out[metric, arm, model] = _Cell(
+                    query,
+                    results._set_hash(d, query),
+                    results._seed(d, f"icc:{metric}:{arm}", model),
+                    {local(unit): v for unit, v in values.items()},
+                )
     return out
 
 
@@ -187,32 +242,29 @@ def _measure(r: LabResult) -> str:
 
 def _agreements(series: LabSeries, found: list[_Round], at: datetime) -> list[LabResult]:
     """For every outcome, condition and model: do two rounds say the same of the same item?"""
-    d = found[-1].data
+    pack = found[-1].pack
     # Units of one name are one item within a stage. A confirmatory round has items of its own.
     last = found[-1].row.stage
     alike = [f for f in found if f.row.stage == last]
     why = None
-    if not same_items(d.pack, last):  # type: ignore[arg-type]
-        why = NEW_SCRIPTED if last == "scripted" and same_items(d.pack, "pilot") else NEW_UNITS
+    if not same_items(pack, last):  # type: ignore[arg-type]
+        why = NEW_SCRIPTED if last == "scripted" and same_items(pack, "pilot") else NEW_UNITS
     elif len(alike) < 2:
         why = ONE_ROUND if len(found) > 1 else "Two rounds are needed for agreement between them"
-    common, out = _common(series, alike, at), []
-    for metric in d.manifest.outcomes:
-        for arm in [*d.manifest.conditions, *d.derived]:
-            for model in results._models(d):
-                out.append(_agreement(common, series, alike, metric, arm, model, why))
-    return out
+    common = _common(series, alike, at)
+    alike = [f for f in alike if f.cells.keys() == alike[-1].cells.keys()]
+    return [_agreement(common, series, alike, key, why) for key in alike[-1].cells]
 
 
 def _agreement(
     common: dict[str, Any],
     series: LabSeries,
     alike: list[_Round],
-    metric: str,
-    arm: str,
-    model: str,
+    key: Key,
     why: str | None,
 ) -> LabResult:
+    metric, arm, model = key
+    cells = [f.cells[key] for f in alike]
     name = f"icc:{metric}:{arm}"
     detail: dict[str, Any] = {
         "metric": metric,
@@ -220,7 +272,6 @@ def _agreement(
         "rounds": [f.names for f in alike],
         "note": why,
     }
-    queries = [results._query(f.data, metric, [arm], model) for f in alike]
     row = LabResult(
         **common,
         kind="agreement",
@@ -229,24 +280,19 @@ def _agreement(
         model_key=model,
         n=0,
         detail=detail,
-        query={"series_id": str(series.id), "rounds": queries},
-        trial_set_hash=results.rounds_hash(
-            [results._set_hash(f.data, q) for f, q in zip(alike, queries, strict=True)]
-        ),
+        query={"series_id": str(series.id), "rounds": [c.query for c in cells]},
+        trial_set_hash=results.rounds_hash([c.hash for c in cells]),
     )
     if why is not None:
         return row
-    by_round = [
-        {local(unit): v for unit, v in results._cell(f.data, metric, arm, model).values.items()}
-        for f in alike
-    ]
+    by_round = [c.values for c in cells]
     everywhere = sorted(set.intersection(*(set(v) for v in by_round)))
     anywhere = set().union(*by_round)
     row.n = len(everywhere)
     detail["units_dropped_incomplete"] = len(anywhere) - len(everywhere)
-    derived = alike[0].data.derived.get(arm)
+    derived = alike[0].derived.get(arm)
     detail["derived"] = {arm: results.derived_rule(derived)} if derived is not None else {}
-    detail["oracles"] = {name: o.oracle for name, o in alike[0].data.manifest.outcomes.items()}
+    detail["oracles"] = {name: o.oracle for name, o in alike[0].manifest.outcomes.items()}
     table = [[v[u] for v in by_round] for u in everywhere]
     if len(everywhere) < MIN_UNITS:
         detail["note"] = (
@@ -255,7 +301,7 @@ def _agreement(
     elif len({v for line in table for v in line}) == 1:
         detail["note"] = "Every unit has the same value in every round, so there is nothing to correlate"
     else:
-        seed = results._seed(alike[-1].data, name, model)
+        seed = cells[-1].seed
         found = stats.icc_absolute(table, results.RESAMPLES, seed)
         row.estimate = found.icc
         if math.isfinite(found.low):
@@ -299,22 +345,47 @@ async def is_stale(db: AsyncSession, series: LabSeries, rows: Sequence[LabResult
         return True
     hashes: dict[int, dict[tuple[str, int], str]] = {i: {} for i in range(len(rows))}
     for key, row in done.items():
-        d = await results._load(db, row)
+        d = await _light(db, row)
 
         def one(d: Any = d, key: tuple[str, int] = key) -> None:
+            seen: dict[str, str] = {}  # a rate and its agreement rest on the same trials
             for i, r in enumerate(rows):
                 for q in r.query["rounds"]:
                     if (q["stage"], q["repeat"]) == key:
-                        hashes[i][key] = results._set_hash(d, q)
+                        name = json.dumps(q, sort_keys=True)
+                        if name not in seen:
+                            seen[name] = results._set_hash(d, q)
+                        hashes[i][key] = seen[name]
 
         await asyncio.to_thread(one)
-        for t in (*d.trials, *(s for kept in d.scores.values() for s in kept)):
-            db.expunge(t)  # a hundred rounds do not fit in one session
     return any(
         results.rounds_hash([hashes[i][q["stage"], q["repeat"]] for q in r.query["rounds"]])
         != r.trial_set_hash
         for i, r in enumerate(rows)
     )
+
+
+async def _light(db: AsyncSession, row: LabStage) -> SimpleNamespace:
+    """A round's trials and scores with no more than their hash covers: a page asks for ten rounds of them
+    at once. The scores are those of each trial's last scored attempt, as in ``results._load``."""
+    t, s = LabTrial, LabScore
+    trials = select(
+        *(t.id, t.unit, t.world, t.dataset, t.arm, t.model_key, t.replicate, t.data_class),
+        *(t.state, t.failure, t.output_sha256, t.row_hash),
+    ).where(t.stage_id == row.id)
+    scores = (
+        select(s.trial_id, s.metric, s.oracle, s.oracle_version, s.value, LabAttempt.number)
+        .join(LabAttempt, LabAttempt.id == s.attempt_id)
+        .join(t, t.id == s.trial_id)
+        .where(t.stage_id == row.id)
+        .order_by(LabAttempt.number, s.created_at)
+    )
+    kept: dict[Any, list[Any]] = {}
+    for score in await db.execute(scores):
+        if score.trial_id in kept and kept[score.trial_id][0].number != score.number:
+            kept[score.trial_id] = []
+        kept.setdefault(score.trial_id, []).append(score)
+    return SimpleNamespace(trials=(await db.execute(trials)).all(), scores=kept)
 
 
 def _order(m: Manifest, rows: Iterable[LabResult]) -> list[LabResult]:

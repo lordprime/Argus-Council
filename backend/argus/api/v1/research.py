@@ -80,14 +80,14 @@ def require_lab(request: Request) -> None:
         raise NotFound("Not found")
 
 
-# The two exempt POSTs change nothing: one opens the caller's own stream, the other is arithmetic.
+# The exempt POSTs change nothing: a ticket for the caller's own stream, arithmetic, a look ahead.
 router = APIRouter(
     prefix="/research",
     tags=["research"],
     route_class=LabRoute,
     dependencies=[
         Depends(require_lab),
-        write_scope("lab:write", exempt=("/stream-ticket", "/simulate")),
+        write_scope("lab:write", exempt=("/stream-ticket", "/simulate", "/rounds/preview")),
     ],
 )
 
@@ -440,7 +440,8 @@ async def stream(
     settings: SettingsDep,
     ticket: str | None = None,
 ) -> StreamingResponse:
-    """Server-sent ``progress`` events, each a stage's current state, until no stage is running."""
+    """Server-sent ``progress`` events, each a stage's current state, until no stage is running and no
+    further round is to come."""
     if ticket:
         claim = await cache.take(cache.key("ticket", ticket))  # single use, atomically
         if not claim or claim.get("study") != str(study_id):
@@ -476,11 +477,13 @@ async def _progress(request: Request, study_id: uuid.UUID) -> AsyncIterator[byte
                 gone = {k for k, i in sent.items() if i.state == "running"}
                 gone -= {(i.stage, i.repeat) for i in infos}
                 infos += await views.named_stages(s, study_id, gone) if gone else []
+                # Between two rounds nothing runs for a moment, and the next one is to be followed too.
+                more = await stages.open_series(s, study_id) is not None
             for info in infos:
                 if sent.get((info.stage, info.repeat)) != info:
                     sent[info.stage, info.repeat], quiet = info, 0.0
                     yield b"event: progress\ndata: %s\n\n" % info.model_dump_json().encode()
-            if not any(i.state == "running" for i in infos):
+            if not more and not any(i.state == "running" for i in infos):
                 return
             if await buf.get(POLL_S) is END:
                 return

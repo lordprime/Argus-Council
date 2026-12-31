@@ -274,3 +274,18 @@ async def test_the_studys_own_benchmark_pack_says_why_scripted_rounds_have_no_ag
     seen = await read(lab, series)
     first = seen["contrasts"][0]
     assert first["kind"] == "primary" and not math.isnan(first["mean"])
+
+
+async def test_scripted_rounds_never_stand_beside_rounds_with_a_model(lab):
+    """No start makes such a series. A database changed by hand is not summed up either."""
+    study = await lab.study()
+    series = await drive(lab, await begin(lab, study, "scripted", 1))
+    pilot = await lab.start(study, "pilot")
+    await lab.worker().run_stage(pilot.id)
+    async with lab.sessionmaker() as s:
+        await s.execute(
+            update(LabStage).where(LabStage.id == pilot.id).values(series_id=series.id, round_no=2)
+        )
+        await s.commit()
+    with pytest.raises(ValueError, match="never set side by side"):
+        await compute(lab, study, series)

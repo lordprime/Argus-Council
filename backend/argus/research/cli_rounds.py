@@ -39,7 +39,7 @@ async def run_series(
             if last.state == "running" and series.state in stages.SERIES_OPEN:
                 name = f"{last.stage} repeat {last.repeat}, {last.data_class}"
                 say(f"{study.key}: round {last.round_no} of {series.rounds} ({name}), {last.planned} trials")
-                worker.on_progress = cli._Progress(rt, last.id)
+                worker.on_progress = cli._Progress(rt, last.id, say=say)
                 last = await worker.run_stage(last.id)
                 worker.on_progress = None
                 async with rt.sessionmaker() as s:

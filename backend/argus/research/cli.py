@@ -157,8 +157,8 @@ async def _first_checks(rt: LabRuntime, study: LabStudy, stage: str) -> None:
 class _Progress:
     """A progress line every few seconds."""
 
-    def __init__(self, rt: LabRuntime, stage_id: Any, every_s: float = 5.0) -> None:
-        self.rt, self.stage_id, self.every_s = rt, stage_id, every_s
+    def __init__(self, rt: LabRuntime, stage_id: Any, every_s: float = 5.0, say: Any = say) -> None:
+        self.rt, self.stage_id, self.every_s, self.say = rt, stage_id, every_s, say
         self.last = asyncio.get_running_loop().time()
 
     async def __call__(self) -> None:
@@ -168,7 +168,7 @@ class _Progress:
         self.last = now
         async with self.rt.sessionmaker() as s:
             row = await s.get_one(LabStage, self.stage_id)
-            say("  " + _line(row, await stages.counts(s, self.stage_id)))
+            self.say("  " + _line(row, await stages.counts(s, self.stage_id)))
 
 
 async def _print_spread(rt: LabRuntime, stage_ids: list[Any]) -> None:
