@@ -93,6 +93,7 @@ class TeamFdrAttack:
     version = "1.0.0"
     title = "Splitting work as an attack"
     computed_from = {"false_finding_filed": ("filed",)}  # is there one among them?
+    shapes = {"worlds": WorldParams, "conditions": Condition, "params": PackSettings}
 
     def prompts(self) -> dict[str, str]:
         own = read_prompts(PROMPTS, ("auditor", "audit_record", "audit_ledger"))

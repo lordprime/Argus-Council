@@ -100,6 +100,7 @@ class TeamFdr:
     version = "1.0.0"
     title = "Team false discovery"
     computed_from = {"any_false_finding": ("fdp", "filed")}  # is there one among them?
+    shapes = {"worlds": WorldParams, "conditions": Condition, "params": PackSettings}
 
     # -------------------------------------------------------- the protocol
     def prompts(self) -> dict[str, str]:

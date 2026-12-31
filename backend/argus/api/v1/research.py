@@ -87,7 +87,7 @@ router = APIRouter(
     route_class=LabRoute,
     dependencies=[
         Depends(require_lab),
-        write_scope("lab:write", exempt=("/stream-ticket", "/simulate", "/rounds/preview")),
+        write_scope("lab:write", exempt=("/stream-ticket", "/simulate", "/rounds/preview", "/plan/validate")),
     ],
 )
 

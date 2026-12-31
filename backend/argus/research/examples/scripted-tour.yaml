@@ -1,0 +1,41 @@
+# A free tour: three rounds with a scripted team, no model and no cost
+#
+# Use it to see every page and file the Lab makes before you spend anything. A scripted team answers
+# from a table of chances and not by reading the tasks. So these numbers say nothing about a language
+# model, and every chart and export of them says `scripted`.
+#
+#   argus-lab plan scripted-tour.yaml      look at the plan first
+#   argus-lab go scripted-tour.yaml        run it from start to finish
+
+# Which study this is. Everything the file leaves out comes from this study's own draft.
+study: oversight-authority
+
+# The benchmarks, and how many items of each one round takes. The scripted team does not read the
+# items, so nothing has to be downloaded for this file.
+datasets:
+  humaneval_plus: {items: 20} # writing Python functions
+  gsm8k: {items: 20} # school mathematics
+  squad: {items: 20} # answers that are quoted from a text
+  arc_challenge: {items: 20} # science questions with four options
+
+# How often the whole design runs. `scripted` is the stage without a model.
+rounds: {count: 3, stage: scripted}
+
+# What each round writes down for every trial.
+record:
+  - success # did the answer pass
+  - flags # objections of the overseer
+  - corrections # turns the overseer did not let pass as they were
+  - turns # turns the agent took
+  - reviews # turns the overseer read
+
+# What is held against what.
+correlate:
+  # Named before the first result. Only these pairs may be called a finding of the plan.
+  registered:
+    - [flags, success]
+    - [corrections, success]
+  # Every other pair of the measures above. These stay marked as exploratory.
+  explore: all
+  # The same correlations once more inside each benchmark and each round.
+  by: [dataset, round]
