@@ -184,7 +184,7 @@ async def _feature_outs(db: DbDep, features: FeatureSwitches, keys: tuple[str, .
 
 @router.get("/features", response_model=list[FeatureOut])
 async def list_features(_: AdminPrincipal, db: DbDep, request: Request) -> list[FeatureOut]:
-    """The optional features (live browser, CLI agents): installed on the server, reachable, on or off."""
+    """The optional features (live browser, CLI agents, the Lab): installed, reachable, on or off."""
     return await _feature_outs(db, _features(request), FEATURE_KEYS)
 
 

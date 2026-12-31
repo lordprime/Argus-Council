@@ -198,8 +198,8 @@ async def test_get_features_defaults(feat_client):
     r = await feat_client.get(FEATURES, headers=admin)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert [f["key"] for f in body] == ["browser", "cli_agents"]
-    browser, cli = body
+    assert [f["key"] for f in body] == ["browser", "cli_agents", "lab"]
+    browser, cli, _lab = body
     assert browser == {
         "key": "browser",
         "label": "Live browser",
@@ -220,6 +220,7 @@ async def test_not_installed_features(client, auth):
     assert [(f["key"], f["installed"], f["status"], f["enabled"], f["active"]) for f in body] == [
         ("browser", False, "not_installed", True, False),
         ("cli_agents", False, "not_installed", True, False),
+        ("lab", False, "not_installed", True, False),
     ]
     r = await client.patch(f"{FEATURES}/browser", json={"enabled": True}, headers=auth)
     assert r.status_code == 409, r.text

@@ -740,3 +740,7 @@ class ModelPreference(Base):
     excluded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     pinned_roles: Mapped[list[Any]] = mapped_column(default=list)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+# Registers the Lab's tables: one schema for every install, whether the Lab is switched on or not.
+from argus.research import guards as _lab_guards  # noqa: E402, F401

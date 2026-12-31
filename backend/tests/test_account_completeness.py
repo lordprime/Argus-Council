@@ -42,15 +42,17 @@ from argus.db.models import (
     WebhookDelivery,
     WebhookOutbox,
 )
+from argus.research.tables import LabBlob, LabBranch, LabStudy
 from tests.conftest import register_and_login
+from tests.research.rows import full_record
 
 PW = "correct horse battery staple"
 NOW = datetime.now(UTC)
 
 # Tables exported with their own layout rather than as <table>.json.
-SPECIAL_LAYOUT = {"users", "runs", "run_events", "artifacts", "council_members"}
+SPECIAL_LAYOUT = {"users", "runs", "run_events", "artifacts", "council_members", "lab_blobs"}
 # Instance-wide tables that belong to no user.
-NOT_USER_DATA = {"feature_switches", "model_prices"}
+NOT_USER_DATA = {"feature_switches", "model_prices", "lab_datasets", "lab_items", "lab_workers"}
 
 
 async def _uid(client, headers) -> uuid.UUID:
@@ -187,8 +189,9 @@ async def _seed_everything(app, uid: uuid.UUID, email: str) -> dict[str, uuid.UU
                 ts=NOW, actor_id=None, action="POST /auth/login", success=False, detail={"email": email}
             )
         )
+        lab = await full_record(s, uid, note=email)
         await s.commit()
-        return {"run": run.id, "sub": sub.id, "hook": hook.id}
+        return {"run": run.id, "sub": sub.id, "hook": hook.id, "lab": lab}
 
 
 async def test_export_covers_every_table_and_files_on_disk(app, client, auth):
@@ -221,6 +224,13 @@ async def test_export_covers_every_table_and_files_on_disk(app, client, auth):
 
     deliveries = orjson.loads(zf.read("webhook_deliveries.json"))
     assert deliveries[0]["delivery_id"] == "d1"
+    lab = ids["lab"]
+    assert zf.read(f"lab/blobs/{lab['blobs']['output']}") == b"scripted output admin@example.com"
+    assert {n for n in names if n.startswith("lab/blobs/")} == {
+        f"lab/blobs/{h}" for h in lab["blobs"].values()
+    }
+    branches = {b["id"] for b in orjson.loads(zf.read("lab_branches.json"))}
+    assert branches == {str(lab["branch"]), str(lab["loose_branch"])}
     everything = b"".join(zf.read(n) for n in names)
     assert b"ENC-SECRET" not in everything and b"argon2" not in everything
 
@@ -257,6 +267,11 @@ async def test_delete_account_leaves_nothing_behind(app, client, auth):
                 await s.execute(select(func.count()).select_from(model).where(col.not_in(select(parent.id))))
             ).scalar()
             assert orphans == 0, f"orphaned {model.__tablename__}"
+        # The Lab's record goes too, locked or not, with the prompts and outputs nobody else has.
+        theirs, ours = ids["lab"], keep["lab"]
+        assert await s.get(LabStudy, theirs["study"]) is None
+        assert await s.get(LabBranch, theirs["loose_branch"]) is None
+        assert set((await s.execute(select(LabBlob.sha256))).scalars()) == set(ours["blobs"].values())
         assert await s.get(Run, ids["sub"]) is None
         assert await s.get(Run, keep["sub"]) is not None
         # The audit trail keeps what happened, but not who it was: no email, IP or user agent.
