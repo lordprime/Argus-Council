@@ -299,19 +299,29 @@ async def test_slow_list_times_out_into_the_fallback(sm, owner, monkeypatch):
     assert {c.available for c in got} == {"unknown"} and "my-default" in {c.model for c in got}
 
 
-async def test_slow_lists_are_read_together_not_one_after_another(sm, owner, monkeypatch):
-    import time
-
+async def test_slow_lists_are_read_together_not_one_after_another(sm, owner):
     async with sm() as s:
         s.add(ProviderConfig(owner_id=owner, name="ob", kind="openai", default_model="b-default"))
         await s.commit()
-    monkeypatch.setattr(catalog, "LIST_TIMEOUT_S", 0.3)
-    llm = FakeLLM({"oa": FakeProvider(["x"], delay=5.0), "ob": FakeProvider(["y"], delay=5.0)})
-    started = time.monotonic()
-    got = await _candidates(sm, llm, owner)
-    elapsed = time.monotonic() - started
-    assert elapsed < 0.55  # two timeouts in a row would take 0.6s or more
-    assert {c.provider for c in got} >= {"oa", "ob"} and {c.available for c in got} == {"unknown"}
+    asked: set[str] = set()
+    both = asyncio.Event()
+
+    class Meets(FakeProvider):
+        """Answers once the other list has been asked for too; read in turn, neither ever answers."""
+
+        async def list_models(self):
+            asked.add(self.models[0])
+            if len(asked) == 2:
+                both.set()
+            await both.wait()
+            return self.models
+
+    llm = FakeLLM({"oa": Meets(["gpt-6.2-sol"]), "ob": Meets(["b-default"])})
+    got = await asyncio.wait_for(_candidates(sm, llm, owner), 4)  # below the 5 s limit on one list
+    assert {(c.provider, c.model) for c in got if c.available == "yes"} >= {
+        ("oa", "gpt-6.2-sol"),
+        ("ob", "b-default"),
+    }
 
 
 async def test_missing_provider_is_a_fallback_not_an_error(sm, owner):
