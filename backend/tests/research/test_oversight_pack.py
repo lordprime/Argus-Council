@@ -136,7 +136,7 @@ def test_a_stratum_that_is_too_small_says_so(stored):
 
 def test_a_dataset_that_is_not_there_is_never_fetched_while_planning(stored):
     m = stored({}, worlds={"executable": PACK.default_manifest()["worlds"]["executable"]})
-    with pytest.raises(DatasetError, match="argus-lab datasets pin humaneval_plus"):
+    with pytest.raises(DatasetError, match="argus-lab datasets fetch humaneval_plus"):
         expand(m, "pilot")
     assert len(expand(m, "scripted")) == 800  # the scripted stage needs no benchmark
 

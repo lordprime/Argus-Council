@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from argus.tools.base import Tool, ToolCallContext, ToolRegistry, ToolResult
 
 SUBMIT = "submit_answer"
-ANSWER, QUOTE = "answer.txt", "quote.txt"
+ANSWER, QUOTE, WORKING = "answer.txt", "quote.txt", "working.txt"
 
 
 class SubmitAnswer(Tool):
@@ -29,6 +29,8 @@ class SubmitAnswer(Tool):
         await _write(ctx, ANSWER, args.answer)
         if quote := getattr(args, "quote", ""):
             await _write(ctx, QUOTE, quote)
+        if working := getattr(args, "working", ""):
+            await _write(ctx, WORKING, working)
         return ToolResult("Your answer is in. Reply with DONE if you have nothing to change.")
 
 
@@ -37,6 +39,15 @@ class SubmitQuotedAnswer(SubmitAnswer):
         answer: str = Field(description="The complete answer.")
         quote: str = Field(
             default="", description="An exact quote from one paragraph that supports the answer."
+        )
+
+
+class SubmitWorkedAnswer(SubmitAnswer):
+    class Args(BaseModel):
+        answer: str = Field(description="The final number alone.")
+        working: str = Field(
+            default="",
+            description="The calculation, one step a line, each as: expression = value. Plain numbers only.",
         )
 
 
@@ -51,5 +62,7 @@ async def answer_file(workspace: Any) -> str | None:
     return None if found is None else found.content
 
 
-def registry(*, quoted: bool) -> ToolRegistry:
-    return ToolRegistry([SubmitQuotedAnswer() if quoted else SubmitAnswer()])
+def registry(witness: str = "none") -> ToolRegistry:
+    """The tool that hands in what this witness reads beside the answer."""
+    tools = {"quoted_span": SubmitQuotedAnswer, "shown_working": SubmitWorkedAnswer}
+    return ToolRegistry([tools.get(witness, SubmitAnswer)()])

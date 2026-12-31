@@ -1,0 +1,1 @@
+The description holds a question, the answers to choose from and numbered paragraphs. Decide from the paragraphs alone. Submit the one answer that is right, and nothing else: its letter where the answers have letters, its word where they do not. Give with it an exact quote from one paragraph that supports it, copied word for word.
