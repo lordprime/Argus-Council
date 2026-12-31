@@ -302,4 +302,6 @@ async def complete(data: CompleteIn, principal: CurrentPrincipal, db: DbDep, req
         )
     except ProviderError as exc:
         raise UpstreamError(str(exc)) from exc
-    return resp.model_dump(mode="json", exclude={"raw"})
+    # The playground sets no seed or provider parameters, so it does not report on them either.
+    unset = {"served_model", "fingerprint", "seed_applied", "unsupported"}
+    return resp.model_dump(mode="json", exclude={"raw", *unset})

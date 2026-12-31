@@ -44,7 +44,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build --chown=root:root /opt/venv /opt/venv
-COPY --chown=root:root alembic.ini ./
+COPY --chown=root:root alembic.ini uv.lock ./
 COPY --chown=root:root alembic ./alembic
 COPY --chown=root:root --chmod=0755 docker/entrypoint.sh /usr/local/bin/argus-entrypoint
 # /run/argus-sandbox seeds the shared volume for the sandbox Unix socket. Root-owned 0755: the
@@ -54,6 +54,11 @@ COPY --chown=root:root --chmod=0755 docker/entrypoint.sh /usr/local/bin/argus-en
 # /run/argus-browser (live browser) likewise, for the browser image's own user.
 RUN mkdir -p /data /run/argus-sandbox /run/argus-runner /run/argus-browser && chown argus:argus /data \
  && chmod 0755 /run/argus-sandbox && chmod 1777 /run/argus-runner /run/argus-browser
+
+# What the Lab records with every result (argus.research.provenance): the commit, and the lock above.
+# docker build --build-arg ARGUS_COMMIT="$(git describe --always --abbrev=40 --match= --dirty)"
+ARG ARGUS_COMMIT=""
+RUN printf '%s' "$ARGUS_COMMIT" > /app/COMMIT
 
 USER 10001:10001
 EXPOSE 8000

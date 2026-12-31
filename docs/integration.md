@@ -29,6 +29,7 @@ Every key can read. Writes need a scope:
 | `connections:write` | MCP servers and remote agents |
 | `webhooks:write` | Webhooks |
 | `knowledge:write` | Knowledge bases, documents and memory |
+| `lab:write` | The Argus Lab: studies, protocols and stages (starting a stage spends money) |
 | `*` | All of the above |
 
 A key with no scopes (or `read`) is read-only.

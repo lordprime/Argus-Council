@@ -96,6 +96,8 @@ async def recompute(
     run = await _own_run(db, principal.id, run_id)
     if run.status not in TERMINAL_STATUSES:
         raise Conflict("The run has not finished yet")
+    if run.kind != "user":
+        raise Conflict("Lab runs keep no performance records; their results are in the Lab")
     written = await record_run(request.app.state.db.sessionmaker, run_id)
     return RecomputeOut(run_id=run_id, metrics_version=METRICS_VERSION, records=written)
 

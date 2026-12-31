@@ -17,6 +17,9 @@ Policy (all ``ARGUS_RETENTION_*`` settings, 0 = keep forever):
                    broken chain forever after. Only set it if you archive the ledger elsewhere
                    first and accept that verification of the pruned owners will fail.
 
+Lab runs (``runs.kind = 'lab'``) are evidence: neither they, their events nor their blobs are ever
+pruned, whatever the settings say or wherever the run was moved.
+
 Blob directories under ``<data_dir>/artifacts/<run_id>/`` whose run no longer exists (deleted by
 retention, by a user or by account deletion) are swept as well.
 """
@@ -123,7 +126,11 @@ def _cutoff(days: int, now: datetime) -> datetime | None:
 
 
 def _finished_before(cutoff: datetime):  # type: ignore[no-untyped-def]
-    return Run.status.in_(TERMINAL_STATUSES) & (func.coalesce(Run.finished_at, Run.updated_at) < cutoff)
+    return (
+        (Run.kind == "user")
+        & Run.status.in_(TERMINAL_STATUSES)
+        & (func.coalesce(Run.finished_at, Run.updated_at) < cutoff)
+    )
 
 
 async def descendant_run_ids(s: AsyncSession, roots: Iterable[uuid.UUID]) -> list[uuid.UUID]:
@@ -222,7 +229,7 @@ async def apply_retention(
     if run_cut is not None:
         whole_run.append(_finished_before(run_cut))
     if trash_cut is not None:
-        whole_run.append(Run.trashed_at.is_not(None) & (Run.trashed_at < trash_cut))
+        whole_run.append((Run.kind == "user") & Run.trashed_at.is_not(None) & (Run.trashed_at < trash_cut))
 
     doomed: set[uuid.UUID] = set()
     async with sessionmaker() as s:

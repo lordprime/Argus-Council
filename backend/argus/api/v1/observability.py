@@ -179,13 +179,13 @@ async def insights(
 
     Totals cover top-level runs only: a parent's ``usage`` already includes the spend charged back
     by its sub-councils. Per-model and per-tool breakdowns include the sub-runs' events, since that
-    is where the sub-councils' calls are recorded.
+    is where the sub-councils' calls are recorded. Lab runs are left out.
     """
     now = datetime.now(UTC)
     since = now - timedelta(days=days)
     # Only the columns used below: never the result text or the council snapshot.
     columns = (Run.id, Run.status, Run.mode, Run.usage, Run.error, Run.created_at)
-    top_level = (Run.owner_id == principal.id, Run.parent_run_id.is_(None))
+    top_level = (Run.owner_id == principal.id, Run.parent_run_id.is_(None), Run.kind == "user")
     runs = (
         await db.execute(
             select(*columns)

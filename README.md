@@ -200,7 +200,7 @@ curl -X POST localhost:8000/api/v1/runs/$RUN/continue -H "Authorization: Bearer 
 | Data and ops | `/api/v1/me/export`, `DELETE /api/v1/me`, `/api/v1/admin/retention`, `/api/v1/audit`, `/api/v1/insights`, `/metrics`, `/health/*` |
 
 Writes need a scope on API keys (`runs:write`, `councils:write`, `providers:write`, `skills:write`,
-`connections:write`, `webhooks:write`, `knowledge:write`, or `*`); viewers are read-only everywhere.
+`connections:write`, `webhooks:write`, `knowledge:write`, `lab:write`, or `*`); viewers are read-only everywhere.
 Webhooks are signed with HMAC-SHA256, run creation is idempotent with `Idempotency-Key`, and the
 full reference is generated from the OpenAPI document:
 [API reference](https://lordprime.github.io/Argus-Council/api/).
