@@ -1,4 +1,4 @@
-"""Signed outbound webhooks for run lifecycle events.
+"""Signed outbound webhooks for run lifecycle events and, with the Lab, for its studies.
 
 Each delivery is POSTed as JSON with headers:
   X-Argus-Event: <event name>
@@ -49,7 +49,17 @@ from argus.db.models import Webhook, WebhookDelivery, WebhookOutbox
 
 log = get_logger(__name__)
 
-EVENTS = ("run.completed", "run.failed", "run.halted", "run.cancelled", "approval.requested", "run.started")
+RUN_EVENTS = (
+    "run.completed",
+    "run.failed",
+    "run.halted",
+    "run.cancelled",
+    "approval.requested",
+    "run.started",
+)
+# Written by the Lab's worker into the outbox. Offered only while the Lab is on.
+LAB_EVENTS = ("lab.stage.finished", "lab.check.failed", "lab.budget.reached")
+EVENTS = (*RUN_EVENTS, *LAB_EVENTS)
 RETRY_DELAYS = (1, 5, 30)  # seconds before attempts 2, 3 and 4
 DISABLE_AFTER_FAILURES = 20
 MAX_PENDING_PER_HOOK = 1000

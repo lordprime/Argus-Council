@@ -97,7 +97,7 @@ export function ChartCard({ title, summary, table, actions, children, className 
   return (
     <Card className={cn("p-4 flex flex-col gap-3 min-w-0", className)} aria-labelledby={`${id}-t`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-60">
           <CardTitle as="h2" id={`${id}-t`}>{title}</CardTitle>
           <p className="text-xs text-fg-subtle">{summary}</p>
         </div>
@@ -120,7 +120,7 @@ export function ChartCard({ title, summary, table, actions, children, className 
                 <tr><td colSpan={table.columns.length} className="px-2 py-3 text-fg-subtle">No data in this window.</td></tr>
               ) : table.rows.map((r, ri) => (
                 <tr key={ri}>{r.map((v, ci) => ci === 0
-                  ? <th key={ci} scope="row" className="px-2 py-1.5 font-normal text-left break-all">{v}</th>
+                  ? <th key={ci} scope="row" className="px-2 py-1.5 min-w-24 font-normal text-left wrap-break-word">{v}</th>
                   : <td key={ci} className="px-2 py-1.5 text-right tabular whitespace-nowrap">{v}</td>)}</tr>
               ))}
             </tbody>

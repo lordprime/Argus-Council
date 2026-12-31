@@ -32,8 +32,10 @@ export function orderedInterval(lo: unknown, hi: unknown): [number, number] | nu
   return finite(lo) && finite(hi) ? [Math.min(lo, hi), Math.max(lo, hi)] : null;
 }
 
-export function ForestPlot({ rows, label, domain = [0, 1], reference, format = pct, tone = "accent" }: {
+export function ForestPlot({ rows, label, domain = [0, 1], reference, format = pct, tone = "accent", missing = "—" }: {
   rows: ForestRow[]; label: string; domain?: [number, number]; reference?: number; format?: (v: number) => string; tone?: Tone;
+  /** What a row without an estimate shows. */
+  missing?: string;
 }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const ex = useExplorer(rows.length);
@@ -61,7 +63,9 @@ export function ForestPlot({ rows, label, domain = [0, 1], reference, format = p
         {ticks.map((t) => (
           <g key={t}>
             <line x1={x(t)} x2={x(t)} y1={0} y2={rows.length * ROW} style={{ stroke: "rgb(var(--border))" }} />
-            <text x={x(t)} y={rows.length * ROW + 13} textAnchor="middle" className="text-2xs tabular" style={MUTED_TEXT}>{format(t)}</text>
+            {/* A long label on the first tick starts at the plot's edge instead of running off it. */}
+            <text x={x(t) - format(t).length * 3 < 0 ? 0 : x(t)} y={rows.length * ROW + 13} textAnchor={x(t) - format(t).length * 3 < 0 ? "start" : "middle"}
+              className="text-2xs tabular" style={MUTED_TEXT}>{format(t)}</text>
           </g>
         ))}
         {finite(reference) && reference >= d0 && reference <= d1 && (
@@ -86,7 +90,7 @@ export function ForestPlot({ rows, label, domain = [0, 1], reference, format = p
               )}
               {finite(r.value) && <circle cx={x(r.value)} cy={cy} r={4.5} strokeWidth={2} style={{ fill: color(tone), stroke: "rgb(var(--surface))" }} />}
               <text x={w - 2} y={cy} textAnchor="end" dominantBaseline="central" className="text-xs font-semibold tabular" style={{ fill: "rgb(var(--text))" }}>
-                {finite(r.value) ? format(r.value) : "—"}
+                {finite(r.value) ? format(r.value) : missing}
               </text>
             </g>
           );

@@ -98,7 +98,8 @@ class HiddenTests:
         )
         results = {k: v for k, v in ran["changed"].items() if _RESULT.fullmatch(k)}
         ended = "finished" if results else "stopped"
-        if not results and (ran["timed_out"] or ran["exit_code"] in (-9, 137)):
+        # A limit enforced with SIGKILL: GNU timeout ends in 137 (or by the signal), uutils' in 124.
+        if not results and (ran["timed_out"] or ran["exit_code"] in (-9, 124, 137)):
             ended = "time_limit"
         verdict = {"public": 0, "hidden": 0, "first_failed": 0}
         if results:

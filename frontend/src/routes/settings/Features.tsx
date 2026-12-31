@@ -35,8 +35,8 @@ const COPY: Record<FeatureKey, { description: string; offEffect: string; contain
     container: "runner",
   },
   lab: {
-    description: "Runs registered experiments on agent councils, repeatedly and within a budget, and reports only results that trace back to stored trials.",
-    offEffect: "Turning it off hides the Lab and stops new trials. Everything recorded is kept.",
+    description: "Adds the Lab: registered experiments run by a separate worker, with their own budget, checks and record.",
+    offEffect: "Turning it off hides the Lab and refuses new stages. Stored trials and results are kept.",
     container: "lab-worker",
   },
 };

@@ -4,7 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, V1 } from "@/lib/api";
 
-export type NotificationKind = "run.completed" | "run.failed" | "run.halted" | "approval.requested";
+export type NotificationKind = "run.completed" | "run.failed" | "run.halted" | "approval.requested"
+  | "lab.stage.finished" | "lab.check.failed" | "lab.budget.reached";
 
 export interface AppNotification {
   id: string;
@@ -12,9 +13,17 @@ export interface AppNotification {
   title: string;
   body: string;
   run_id: string | null;
-  data: { approval_id?: string; status?: string; mode?: string };
+  data: { approval_id?: string; status?: string; mode?: string; study_id?: string; check_id?: string };
   read_at: string | null;
   created_at: string;
+}
+
+/** The page a notification is about, if there is one. */
+export function notificationHref(n: Pick<AppNotification, "kind" | "run_id" | "data">): string | null {
+  if (n.run_id) return `/runs/${n.run_id}`;
+  const study = n.data.study_id && encodeURIComponent(n.data.study_id);
+  if (n.kind === "lab.check.failed") return `/lab/checks${study ? `?study=${study}` : ""}${n.data.check_id ? `#${encodeURIComponent(n.data.check_id)}` : ""}`;
+  return study ? `/lab/studies/${study}/trials` : null;
 }
 
 export const notificationKeys = {

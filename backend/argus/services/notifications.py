@@ -1,4 +1,5 @@
-"""In-app notifications: rows a user sees in the header bell when their runs finish or need approval."""
+"""In-app notifications: rows a user sees in the header bell when their runs finish or need approval, and
+when a stage or check of the Lab ends."""
 
 from __future__ import annotations
 
@@ -15,14 +16,27 @@ from argus.db.models import Notification, Run
 
 log = get_logger(__name__)
 
-KINDS = ("run.completed", "run.failed", "run.halted", "approval.requested")
+KINDS = (
+    "run.completed",
+    "run.failed",
+    "run.halted",
+    "approval.requested",
+    "lab.stage.finished",
+    "lab.check.failed",
+    "lab.budget.reached",
+)
 
 _TITLES = {
     "run.completed": "Run completed",
     "run.failed": "Run failed",
     "run.halted": "Run halted by a guardrail",
     "approval.requested": "Approval needed",
+    "lab.stage.finished": "Lab stage finished",
+    "lab.check.failed": "Lab check failed",
+    "lab.budget.reached": "Lab spending cap reached",
 }
+# What a row keeps of its event, for the link it opens.
+_KEPT = ("approval_id", "status", "mode", "study_id", "stage", "repeat", "data_class", "check_id")
 
 
 def _clip(text: str, n: int) -> str:
@@ -37,9 +51,24 @@ def render(kind: str, topic: str, data: dict[str, Any]) -> tuple[str, str]:
     elif kind == "run.completed":
         usage = data.get("usage") or {}
         body = f"Finished in {usage.get('steps', 0)} steps." if usage else "The council finished."
+    elif kind == "lab.check.failed":
+        body = f"{data.get('check_id')} {data.get('check') or ''}: {data.get('summary') or 'no detail'}"
+    elif kind.startswith("lab."):
+        body = _stage_line(data)
     else:
         body = str(data.get("error") or "")
     return title[:300], _clip(body, 2000)
+
+
+def _stage_line(data: dict[str, Any]) -> str:
+    """How far a stage got, and what kind of data it holds. Never how it came out."""
+    n = data.get("trials") or {}
+    parts = [f"{data.get('stage')} stage, {data.get('data_class')} data"]
+    parts.append(f"{n.get('done', 0)} of {data.get('planned', 0)} trials done")
+    parts.append(f"{n.get('failed', 0)} failed, {n.get('void', 0)} void")
+    if data.get("cap_usd") is not None:
+        parts.append(f"${data.get('cost_usd') or 0:.2f} of ${data['cap_usd']:.2f} spent")
+    return ". ".join(parts) + "."
 
 
 class Notifier:
@@ -71,11 +100,11 @@ class Notifier:
             run_id = None
         try:
             async with self.sessionmaker() as s:
-                topic = str(data.get("topic") or "")
+                topic = str(data.get("topic") or data.get("study") or "")
                 if run_id is not None and not topic:
                     topic = (await s.execute(select(Run.topic).where(Run.id == run_id))).scalar() or ""
                 title, body = render(kind, topic, data)
-                extra = {k: data[k] for k in ("approval_id", "status", "mode") if data.get(k) is not None}
+                extra = {k: data[k] for k in _KEPT if data.get(k) is not None}
                 row = Notification(
                     user_id=user_id, kind=kind, title=title, body=body, run_id=run_id, data=extra
                 )

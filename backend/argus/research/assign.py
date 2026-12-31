@@ -109,6 +109,7 @@ def expand(
 
     subset = m.replicates.variance_subset if stage == "confirm" else None
     seen: dict[str, int] = {}  # world -> its units so far
+    applies = getattr(pack, "applies", None)  # packs.base.PackHooks
     cells: list[tuple[tuple[int, str, int], dict[str, Any]]] = []
     for key, unit in planned:
         place = seen.get(unit.world, 0)
@@ -119,6 +120,8 @@ def expand(
         unit_rank = derive_seed(m.master_seed, "order", key)
         data_seed = derive_seed(m.master_seed, "data", key)
         for arm, (provider, model), replicate in product(m.conditions, models, range(times)):
+            if applies is not None and not applies(unit, arm):
+                continue
             name = (key, arm, f"{provider}/{model}", str(replicate))
             seed = derive_seed(m.master_seed, "trial", *name)
             fields = {

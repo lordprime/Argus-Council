@@ -13,15 +13,21 @@ from argus.core.crypto import SecretBox
 from argus.core.errors import ArgusError, NotFound
 from argus.db.models import Webhook, WebhookDelivery
 from argus.services.llm import validate_base_url
-from argus.services.webhooks import EVENTS
+from argus.services.webhooks import EVENTS, RUN_EVENTS
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"], dependencies=[write_scope("webhooks:write")])
 
 
-def _check(url: str, events: list[str], settings) -> str:  # type: ignore[no-untyped-def]
+def _offered(request: Request) -> list[str]:
+    """The events a hook can subscribe to here. Without the Lab, its events are not named."""
+    return list(EVENTS if request.app.state.features.is_on("lab") else RUN_EVENTS)
+
+
+def _check(url: str, events: list[str], settings, offered: list[str]) -> str:  # type: ignore[no-untyped-def]
+    # Checked against every event, so that a hook of the Lab can still be edited while the Lab is off.
     unknown = sorted(set(events) - set(EVENTS) - {"*"})
     if unknown:
-        raise ArgusError(f"Unknown events: {', '.join(unknown)}", details={"allowed": list(EVENTS)})
+        raise ArgusError(f"Unknown events: {', '.join(unknown)}", details={"allowed": offered})
     clean = validate_base_url(url, settings.connections_allow_private_urls, require_dns=False)
     if settings.is_production and not clean.startswith("https://"):
         raise ArgusError("Webhook URLs must use https in production")
@@ -53,8 +59,8 @@ async def _own(db, owner_id: uuid.UUID, hook_id: uuid.UUID) -> Webhook:
 
 
 @router.get("/events")
-async def list_events(_: CurrentPrincipal) -> dict:
-    return {"events": list(EVENTS)}
+async def list_events(_: CurrentPrincipal, request: Request) -> dict:
+    return {"events": _offered(request)}
 
 
 @router.get("")
@@ -71,8 +77,10 @@ async def list_hooks(principal: CurrentPrincipal, db: DbDep, request: Request) -
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-async def create_hook(data: WebhookIn, principal: CurrentPrincipal, db: DbDep, settings: SettingsDep) -> dict:
-    url = _check(data.url, data.events, settings)
+async def create_hook(
+    data: WebhookIn, principal: CurrentPrincipal, db: DbDep, settings: SettingsDep, request: Request
+) -> dict:
+    url = _check(data.url, data.events, settings, _offered(request))
     secret = f"whsec_{secrets.token_urlsafe(32)}"
     hook = Webhook(
         owner_id=principal.id,
@@ -89,14 +97,20 @@ async def create_hook(data: WebhookIn, principal: CurrentPrincipal, db: DbDep, s
 
 @router.patch("/{hook_id}")
 async def update_hook(
-    hook_id: uuid.UUID, data: WebhookPatch, principal: CurrentPrincipal, db: DbDep, settings: SettingsDep
+    hook_id: uuid.UUID,
+    data: WebhookPatch,
+    principal: CurrentPrincipal,
+    db: DbDep,
+    settings: SettingsDep,
+    request: Request,
 ) -> dict:
     hook = await _own(db, principal.id, hook_id)
     # An explicit null means "unchanged", like leaving the field out: every column here is
     # required, so writing None would fail the update (or, for events, wipe the subscription).
     values = {k: v for k, v in data.model_dump(exclude_unset=True).items() if v is not None}
     if "url" in values or "events" in values:
-        values["url"] = _check(values.get("url") or hook.url, values.get("events") or hook.events, settings)
+        url, events = values.get("url") or hook.url, values.get("events") or hook.events
+        values["url"] = _check(url, events, settings, _offered(request))
     if values.get("enabled"):
         hook.failure_count = 0
     for k, v in values.items():
