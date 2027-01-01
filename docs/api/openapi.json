@@ -14539,6 +14539,10 @@
             "type": "boolean",
             "title": "Registered"
           },
+          "named": {
+            "type": "boolean",
+            "title": "Named"
+          },
           "correction": {
             "type": "string",
             "enum": [
@@ -14566,6 +14570,7 @@
         "required": [
           "id",
           "registered",
+          "named",
           "correction",
           "size",
           "computed_at",

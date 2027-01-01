@@ -67,6 +67,7 @@ __all__ = [
 KIND = "correlation"
 REGISTERED_RESAMPLES, EXPLORATORY_RESAMPLES = 10_000, 2_000
 MAX_TESTS = 5_000  # in one family
+NAMED = ("registered", "planned")  # the families whose pairs stand in the protocol
 MAX_POINTS = 2_000  # shown in one plot
 REGISTERED_STAGES = ("confirm", "replicate")
 SPLITS = ("dataset", "model", "condition")
@@ -879,7 +880,7 @@ async def _stored(db: AsyncSession, *where: Any) -> list[LabResult]:
     # The rows of a request have one time; oldest first, what the protocol names before what was looked at,
     # and each family in its own order.
     def place(r: LabResult) -> tuple[Any, ...]:
-        named = r.detail["family"] in ("registered", "planned")
+        named = r.detail["family"] in NAMED
         return _at(r), not named, r.detail["family_id"], r.detail["place"]
 
     return sorted(rows, key=place)
@@ -946,6 +947,7 @@ def _family_out(r: LabResult) -> FamilyOut:
     return FamilyOut(
         id=r.detail["family_id"],
         registered=r.detail["registered"],
+        named=r.detail["family"] in NAMED,
         correction=names[r.detail["adjustment"]],  # type: ignore[arg-type]
         size=r.detail["family_size"],
         computed_at=utc(r.created_at),  # type: ignore[arg-type]

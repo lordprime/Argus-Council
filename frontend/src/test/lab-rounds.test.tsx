@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chartSvg } from "@/components/lab/exportSvg";
 import { downloadText } from "@/features/insights/logic";
 import {
-  canDownload, caretAt, confirmRoundsNote, corr, correlationGrid, correlationViews, datasetSplits, fetchText, fileSize, groupResults, heterogeneityText, jitter, onlyZeroOne, pairsOf, planProblems,
+  canDownload, caretAt, coarseStep, confirmRoundsNote, corr, correlationGrid, correlationViews, datasetSplits, fetchText, fileSize, groupResults, heterogeneityText, jitter, onlyZeroOne, pairsOf, planProblems,
   rateSplits, roundsLabel, roundsLeft, sortProblems,
 } from "@/features/lab/logic";
 import type { StageInfo } from "@/features/lab/types";
@@ -536,11 +536,16 @@ describe("Correlations", () => {
     expect(pairsOf(["a", "b", "c"])).toEqual([["a", "b"], ["a", "c"], ["b", "c"]]);
     const views = correlationViews(scriptedCorrelations().rows);
     expect(views.map((v) => [v.label, v.rows.length])).toEqual([["Exploratory, one point per item", 15], ["Exploratory, one point per item, on ranks", 15], ["Registered, one point per item", 1]]);
+    const draft = scriptedCorrelations(); // named in a protocol that is not frozen: planned, and no registered test
+    expect(correlationViews(draft.rows.map((r) => ({ ...r, registered: false })), draft.families).map((v) => v.label)).toContain("Planned, not registered, one point per item");
     const grid = correlationGrid(views[0]!.rows);
     expect(grid.names).toHaveLength(6);
     expect(grid.at("recall", "any_false_finding")).toBe(grid.at("any_false_finding", "recall"));
     expect(onlyZeroOne([0, 1, 1])).toBe(true);
     expect(onlyZeroOne([0, 0.5])).toBe(false);
+    expect(coarseStep([0, 1, 2, 2, 1, 0, 0, 1, 1, 2, 0, 1])).toBe(1); // a count: its dots share places
+    expect(coarseStep([0, 0.25, 0.5, 0.75, 1, 0.1])).toBeNull();
+    expect(coarseStep([1, 1, 1, 1])).toBeNull();
     expect(jitter(3, 1)).toBe(jitter(3, 1));
     expect(Math.max(...Array.from({ length: 500 }, (_, i) => Math.abs(jitter(i, 2))))).toBeLessThanOrEqual(0.15);
   });
