@@ -32,7 +32,7 @@ class SlowLLM:
     """Answers with ``script(request)`` (may be async); a helper's turn takes ``DELAY`` seconds and
     waits for ``gate`` when one is set. Records every request and when each helper turn ran."""
 
-    def __init__(self, script, gate: asyncio.Event | None = None) -> None:
+    def __init__(self, script, gate: asyncio.Event | asyncio.Barrier | None = None) -> None:
         self.script = script
         self.gate = gate
         self.requests = []
@@ -121,8 +121,10 @@ async def test_helpers_join_the_council_work_at_the_same_time_and_leave(db, run_
             }
         return _script(req)
 
-    orch, ctx, events, llm = _council(db, run_row, script)
-    out = await orch.runner(orch.members[0]).run_task("Compare the cells", step_title="Gather")
+    # Neither helper answers before both are at work, so helpers that took turns would never finish.
+    orch, ctx, events, llm = _council(db, run_row, script, gate=asyncio.Barrier(2))
+    async with asyncio.timeout(60):
+        out = await orch.runner(orch.members[0]).run_task("Compare the cells", step_title="Gather")
     assert (
         out.ok
         and "result from Researcher helper 1" in out.text
