@@ -24,15 +24,19 @@ DELAY = 0.15
 
 
 class _Timed(Tool):
-    """Sleeps, and records when each call started and ended."""
+    """Sleeps, and records when each call started and ended. With ``together`` set, a call waits until
+    that many calls are at work."""
 
     log: list[tuple[str, int, float, float]] = []
+    together: asyncio.Barrier | None = None
 
     class Args(BaseModel):
         n: int
 
     async def run(self, args, ctx: ToolCallContext) -> ToolResult:
         t0 = time.monotonic()
+        if self.together is not None:
+            await self.together.wait()
         await asyncio.sleep(DELAY)
         self.log.append((self.name, args.n, t0, time.monotonic()))
         return ToolResult(f"{self.name} {args.n}")
@@ -58,7 +62,7 @@ class SlowWrite(_Timed):
 
 
 def _runner(db, run_row, calls, rails=None):
-    _Timed.log = []
+    _Timed.log, _Timed.together = [], None
     turns = iter([reply("working", calls), reply("done")])
     llm = FakeLLM(lambda req: next(turns))
     ctx, events = make_ctx(db, run_row, rails or QUIET, llm)
@@ -78,14 +82,13 @@ def _overlap(spans):
 async def test_parallel_safe_calls_of_one_turn_run_at_the_same_time_and_keep_their_order(db, run_row):
     calls = [_call(1, "slow_read", 3), _call(2, "slow_read", 1), _call(3, "slow_read", 2)]
     runner, _, events, llm = _runner(db, run_row, calls)
-    out = await runner.run_task("Look things up")
+    # No call ends before all three are at work, so calls run one after the other would never finish.
+    # That holds on a busy machine too, where a comparison with the clock does not.
+    _Timed.together = asyncio.Barrier(3)
+    async with asyncio.timeout(60):
+        out = await runner.run_task("Look things up")
     assert out.ok and out.tool_calls == 3
-    spans = [(s, e) for *_, s, e in _Timed.log]
-    assert _overlap(spans)
-    # Not one after the other: run in turn the three calls would span at least 3 * DELAY. Timed from
-    # the calls themselves, not the whole turn, whose database writes and model replies vary with
-    # the machine's load (a busy CI runner spent 0.35 s on them alone).
-    assert max(e for _, e in spans) - min(s for s, _ in spans) < 2 * DELAY
+    assert _overlap([(s, e) for *_, s, e in _Timed.log])
     # The history keeps the calls' order, whichever finished first.
     results = [m for m in llm.requests[-1].messages if m.role == "tool"]
     assert [r.tool_call_id for r in results] == ["c1", "c2", "c3"]
