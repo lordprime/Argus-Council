@@ -496,9 +496,9 @@ def _datasets(d: _Data, query: dict[str, Any]) -> list[str]:
 
 def _heterogeneity(d: _Data, c: Contrast, model: str) -> _Estimate:
     """Does the effect differ between datasets? The dataset labels of the units' paired differences are
-    shuffled within each world, so a difference between worlds is not taken for one between datasets
-    (permutation test of the between-dataset sum of squares, as in a one-way analysis of variance:
-    M. J. Anderson, Austral Ecology 26 (2001))."""
+    shuffled (permutation test of the between-dataset sum of squares, as in a one-way analysis of
+    variance: M. J. Anderson, Austral Ecology 26 (2001)). Datasets of different worlds are held against
+    each other too, and the row says so: what differs then may be the kind of task."""
     named = c.model_copy(update={"id": _at(c.id, "datasets")})
     first, second = (_cell(d, c.outcome, arm, model) for arm in (c.greater, c.than))
     place = {t.unit: (t.world, t.dataset, t.unit) for t in d.trials if t.dataset}
@@ -514,14 +514,11 @@ def _heterogeneity(d: _Data, c: Contrast, model: str) -> _Estimate:
     labels = np.array([names.index(name) for _, name, _ in units])
     sizes = np.bincount(labels)
     means = np.bincount(labels, diffs) / sizes
-    r = stats.between_groups(diffs, labels.tolist(), [w for w, _, _ in units], n=RESAMPLES, seed=seed)
+    r = stats.between_groups(diffs, labels.tolist(), [""] * len(units), n=RESAMPLES, seed=seed)
     out.estimate, out.p = r.sd, r.p
-    test = f"dataset labels shuffled within each world ({RESAMPLES:,} permutations)"
-    if r.p is None:
-        test = (
-            "not tested: each world has one dataset, so a difference between datasets cannot be told from "
-            "one between worlds"
-        )
+    test = f"dataset labels shuffled over the units ({RESAMPLES:,} permutations)"
+    if len({w for w, _, _ in units}) > 1:
+        test += "; the datasets are from several worlds, so a difference may come from the kind of task"
     out.detail |= {
         "method": f"standard deviation of the effect between datasets, weighted by their units; {test}",
         "statistic": r.statistic,

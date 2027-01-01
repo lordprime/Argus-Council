@@ -29,12 +29,11 @@ datasets:
   # Mathematics
   gsm8k: {items: 40}
   svamp: {items: 40}
-  gsm_hard: {items: 40}
+  bbh_numbers: {items: 40}
   aqua_rat: {items: 40}
   # Answers that stand in a text
   squad: {items: 40}
   drop: {items: 40}
-  boolq: {items: 40}
   pubmedqa: {items: 40}
   musique_ans: {items: 40}
   # Knowledge and reasoning

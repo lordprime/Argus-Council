@@ -77,21 +77,18 @@ def equivalence(x: np.ndarray, margin: float, level: float) -> tuple[float, floa
 
 
 def between_datasets(diffs: list[tuple], n: int, seed: int) -> float:
-    """Shuffle the dataset labels within each world: how often do the datasets differ as much?"""
+    """Shuffle the dataset labels over the units: how often do the datasets differ as much?"""
     x = np.array([d for *_, d in diffs])
     names = sorted({dataset for _, dataset, _, _ in diffs})
     member = np.array([[float(dataset == name) for name in names] for _, dataset, _, _ in diffs])
     sizes, middle = member.sum(axis=0), x - x.mean()
     observed = float((((middle @ member) ** 2) / sizes).sum())
     rng, sums = np.random.default_rng(seed), np.zeros((n, len(names)))
-    worlds = np.array([world for world, *_ in diffs])
-    for world in np.unique(worlds):
-        here = np.flatnonzero(worlds == world)
-        block = max(1, BLOCK // len(here))
-        for start in range(0, n, block):
-            rows = min(block, n - start)
-            order = rng.permuted(np.tile(np.arange(len(here)), (rows, 1)), axis=1)
-            sums[start : start + rows] += middle[here][order] @ member[here]
+    block = max(1, BLOCK // len(x))
+    for start in range(0, n, block):
+        rows = min(block, n - start)
+        order = rng.permuted(np.tile(np.arange(len(x)), (rows, 1)), axis=1)
+        sums[start : start + rows] = middle[order] @ member
     hits = int((((sums**2) / sizes).sum(axis=1) >= observed - 1e-9 * float((middle**2).sum())).sum())
     return (hits + 1) / (n + 1)
 

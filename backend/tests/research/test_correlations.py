@@ -657,6 +657,20 @@ async def test_contrasts_and_rates_come_once_more_for_each_dataset(make):
     assert one.p_value is None and one.detail["of"] == "rate:success:hold"
 
 
+async def test_a_pair_the_protocol_names_is_not_looked_at_a_second_time(make):
+    lab = await make(correlate={"registered": [["cost", "success"]], "explore": "all"})
+    await fill(lab.s, lab.protocol, units=12)
+    rows = await correlations.compute_planned(lab.s, lab.study, "pilot")
+    named = [r for r in rows if r.detail["family"] == "planned"]
+    looked = [r for r in rows if r.detail["family"] == "explore"]
+    pair = {"cost", "success"}
+    assert named and all({r.detail["x"], r.detail["y"]} == pair for r in named)
+    assert looked and not any({r.detail["x"], r.detail["y"]} == pair for r in looked)
+    assert "named in the protocol and reported there" in told(looked[0])
+    view = await correlations.read(lab.s, lab.study, "pilot")
+    assert [r.family_id for r in view.rows][: len(named)] == [named[0].detail["family_id"]] * len(named)
+
+
 async def test_heterogeneity_asks_whether_the_datasets_differ(make):
     lab = await make()
     await fill(lab.s, lab.protocol, units=12)
@@ -669,11 +683,12 @@ async def test_heterogeneity_asks_whether_the_datasets_differ(make):
     assert r.estimate == pytest.approx((r.detail["statistic"] / 36) ** 0.5)
 
 
-async def test_datasets_in_worlds_of_their_own_are_not_tested_against_each_other(make):
+async def test_datasets_of_different_worlds_are_compared_and_the_row_says_what_else_may_differ(make):
     lab = await make()
     await fill(lab.s, lab.protocol, units=12, datasets=["gsm8k", "arc"])
     r = next(r for r in await results.compute(lab.s, lab.study, "pilot") if r.contrast == "H1@datasets")
-    assert r.p_value is None and r.estimate is not None and "each world has one dataset" in r.detail["method"]
+    assert 0 < r.p_value <= 1 and r.estimate is not None
+    assert "a difference may come from the kind of task" in r.detail["method"]
 
 
 async def test_one_dataset_or_generated_data_has_no_rows_by_dataset(make):

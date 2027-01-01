@@ -59,7 +59,7 @@ Start from an example. The first one is free: a scripted team answers in place o
 | Command line | Web interface |
 | --- | --- |
 | `argus-lab plan --examples` | **Lab → Studies**: create *Oversight authority* |
-| `argus-lab plan --example scripted-tour --out my-plan.yaml` | **Protocol → Plan file**: choose an example |
+| `argus-lab plan --example scripted-tour --out my-plan.yaml` | **Protocol → Plan file**: choose an example, or upload a file |
 
 Open the file and read it. Every line has a note. [The plan file](lab-plan-file.md) explains every
 setting.
@@ -69,7 +69,7 @@ setting.
 | Command line | Web interface |
 | --- | --- |
 | `argus-lab plan my-plan.yaml` | The panel beside the text, updated while you type |
-| `argus-lab plan my-plan.yaml --save` | **Save** |
+| `argus-lab plan my-plan.yaml --save` | **Save as draft** |
 
 Look at three things:
 
@@ -98,8 +98,9 @@ and save the plan again.
 
 | Command line | Web interface |
 | --- | --- |
-| `argus-lab go my-plan.yaml` | **Rounds**: choose the scripted stage and start |
-| `argus-lab rounds run oversight-authority --stage scripted --rounds 3` | |
+| `argus-lab go my-plan.yaml` | **Trials → Run a stage**: choose Scripted, give the number of rounds and start |
+| `argus-lab rounds run oversight-authority --stage scripted --rounds 3` | The same |
+| `argus-lab rounds status oversight-authority` | **Trials → Rounds** |
 | `argus-lab rounds results oversight-authority` | **Results** and **Correlations** |
 
 Every page and file now has numbers in it, all labelled `scripted`. They come from a table of chances and
@@ -128,7 +129,7 @@ starts. Name your models in it, save it, and run the checks again, because the m
 
 | Command line | Web interface |
 | --- | --- |
-| `argus-lab run oversight-authority --stage smoke --max-usd 10` | **Start a stage → Smoke**, with a cap |
+| `argus-lab run oversight-authority --stage smoke --max-usd 10` | **Trials → Run a stage → Smoke**, with a cap |
 
 This is the first step that costs money. It runs a handful of items under every condition. The Lab never
 spends more than the cap. Afterwards `argus-lab plan my-plan.yaml` shows an estimate for the whole plan,
@@ -140,7 +141,7 @@ If many trials failed, find out why now. A failure counts as a wrong answer in t
 
 | Command line | Web interface |
 | --- | --- |
-| `argus-lab run oversight-authority --stage pilot --units 20 --max-usd 25` | **Start a stage → Pilot** |
+| `argus-lab run oversight-authority --stage pilot --units 20 --max-usd 25` | **Trials → Run a stage → Pilot** |
 | `argus-lab results oversight-authority --stage pilot` | **Results** |
 | `argus-lab check oversight-authority` | **Lab → Checks** |
 
@@ -187,8 +188,10 @@ code that differs from its commit.
 
 | Command line | Web interface |
 | --- | --- |
-| `argus-lab go my-plan.yaml` | **Rounds**: choose the confirmatory stage and start |
-| `argus-lab rounds run oversight-authority --stage confirm` | |
+| `argus-lab go my-plan.yaml` | **Trials → Run a stage**: choose Confirmatory, give the number of rounds and start |
+| `argus-lab rounds run oversight-authority --stage confirm` | The same |
+| `argus-lab rounds stop oversight-authority` | **Stop after this round**, or **Stop now** |
+| `argus-lab rounds add oversight-authority 2` | **Add rounds** |
 
 Round 1 is the confirmatory one. The rounds after it are replications with items and seeds of their own.
 The number of rounds comes from the plan.
@@ -206,7 +209,7 @@ possible, as further replications, and going beyond the frozen plan needs a reas
 | Command line | Web interface |
 | --- | --- |
 | `argus-lab results oversight-authority --stage confirm` | **Results** |
-| `argus-lab rounds results oversight-authority` | **Results → all rounds** |
+| `argus-lab rounds results oversight-authority` | **Results → All rounds** |
 
 Read them in this order:
 
@@ -215,10 +218,14 @@ Read them in this order:
    value says how often chance alone would give a difference this large. Use the adjusted one, which takes
    into account that there are several comparisons.
 2. **The same comparisons in the other rounds.** Do they point the same way, and are they about the same
-   size? That is what the rounds are for. Do not average the rounds into one p value, and do not add their items
-   up.
+   size? That is what the rounds are for. The page and the command show the lowest, the highest and the
+   standard deviation (*SD*, how far a round usually is from the average). If the SD is as large as the effect
+   itself, one round alone could have told you almost anything. Do not average the rounds into one p value, and do
+   not add their items up.
 3. **By benchmark.** Does the difference come from all benchmarks, or from one? With few items in each
-   benchmark these numbers jump around a lot.
+   benchmark these numbers jump around a lot, so read the line under the chart first. It tests whether the effect
+   differs between the benchmarks by more than chance. Benchmarks of different kinds (code, text, arithmetic)
+   differ in the kind of task as well, so such a difference does not say which of the two it is.
 4. **What is missing.** Trials that could not be run are shown above the result when there are more than 2% of
    them.
 
@@ -227,7 +234,18 @@ differences are ruled out.
 
 ## 13. Read the correlations
 
-In the web interface: **Correlations**. A correlation of 1 or -1 is a perfect line, and 0 is none.
+| Command line | Web interface |
+| --- | --- |
+| `argus-lab correlate oversight-authority` | **Correlations → Compute the planned ones** |
+| `argus-lab correlate oversight-authority --list` | The list of measures on that page |
+| `argus-lab correlate oversight-authority --pair flags:success --by dataset` | Pick measures, then **Correlate these** |
+| `argus-lab correlate oversight-authority --all --rounds` | Choose all rounds, then **Correlate everything** |
+
+The trials keep everything that was measured, so you can ask for a new correlation months later and nothing
+runs again. What you add after the freeze is exploratory. The command reads the confirmatory stage unless you
+give another `--stage`.
+
+A correlation of 1 or -1 is a perfect line, and 0 is none.
 
 - **Registered** pairs are results of the study.
 - **Exploratory** pairs are ideas for the next one. If you write about them, call them exploratory.
@@ -242,17 +260,20 @@ write a sentence about it.
 | Command line | Web interface |
 | --- | --- |
 | `argus-lab export oversight-authority --stage confirm --out study.zip` | **Evidence → Export bundle** |
-| `argus-lab rounds export oversight-authority` | All rounds in one file |
+| `argus-lab rounds export oversight-authority` | **Results → All rounds → Export all rounds** |
 
 The zip has the plan, every trial with its output and score, the prompts, the checks and the results. It also
 has a small program that somebody else can run without Argus:
 
 ```bash
-unzip study.zip -d study && cd study
+unzip study.zip && cd oversight-authority-confirm-r0
 python3 -I verify.py
 ```
 
-It recomputes the hashes of all trials and compares them. Post the head hash of each finished round next to
+It recomputes the hashes of all trials and compares them. In the file with all rounds, every round is a complete
+bundle in a folder of its own, and `rounds/` holds the comparison between them. Inside a bundle, `data/` has the
+trials and everything measured as plain tables, `tables/` has LaTeX and CSV for the thesis, and `analysis/` has R
+scripts that compute the same numbers a second way. Post the head hash of each finished round next to
 the hash of the protocol. Put the zip where your readers can get it, for example on Zenodo, and cite it in the
 thesis.
 

@@ -434,7 +434,7 @@ async def test_store_dataset_keeps_truth_in_its_own_column(tmp_path, db):
     await db.commit()
     assert (row.item_count, row.sha256, row.excluded) == (1, dataset.sha256, list(dataset.excluded))
     assert "Apache-2.0" in row.licence
-    item = (await db.execute(select(LabItem))).scalar_one()
+    item = (await db.execute(select(LabItem).where(LabItem.dataset_id == row.id))).scalar_one()
     await db.refresh(item)
     assert "canonical_solution" in item.truth and "canonical_solution" not in item.input
     # What comes back hashes the same, also from JSONB, which cannot hold the NUL in this item.

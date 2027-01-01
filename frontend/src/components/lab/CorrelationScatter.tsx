@@ -6,7 +6,7 @@ import { color, niceMax } from "@/components/insights/charts";
 import { Marker, ScatterPlot, type MarkerShape, type ScatterPoint } from "@/components/insights/statsCharts";
 import { SelectField } from "@/components/ui";
 import { finite } from "@/features/insights/logic";
-import { BASIS_NOUN, count, jitter, onlyZeroOne } from "@/features/lab/logic";
+import { BASIS_NOUN, coarseStep, count, jitter, onlyZeroOne } from "@/features/lab/logic";
 import { useCorrelationPoints, type StageAt } from "@/features/lab/queries";
 import type { Basis, CorrelationPoints, DataClass, Measure, Study } from "@/features/lab/types";
 
@@ -25,11 +25,16 @@ function axis(values: number[], levels?: string[]) {
   const binary = onlyZeroOne(values);
   if (binary) {
     const [no = "no", yes = "yes"] = levels?.length === 2 ? levels : [];
-    return { binary, domain: [-0.35, 1.35] as [number, number], ticks: [0, 1], format: (v: number) => (v >= 0.5 ? yes : no) };
+    return { binary, step: 1, domain: [-0.35, 1.35] as [number, number], ticks: [0, 1], format: (v: number) => (v >= 0.5 ? yes : no) };
   }
   const lo = Math.min(0, ...values), hi = Math.max(0, ...values);
+  const step = coarseStep(values) ?? 0;
   const domain: [number, number] = [lo < 0 ? -niceMax(-lo) : 0, hi > 0 ? niceMax(hi) : 1];
-  return { binary, domain, ticks: undefined, format: number };
+  if (step) { // room for the dots at the ends to spread
+    domain[0] = Math.min(domain[0], lo - step * 0.2);
+    domain[1] = Math.max(domain[1], hi + step * 0.2);
+  }
+  return { binary, step, domain, ticks: undefined, format: number };
 }
 
 function Plot({ data: d, study, dataClass, basis, measures, where }: { data: CorrelationPoints; study: Study; dataClass: DataClass; basis: Basis; measures: Measure[]; where: string }) {
@@ -42,12 +47,12 @@ function Plot({ data: d, study, dataClass, basis, measures, where }: { data: Cor
   const level = (name: string) => measures.find((m) => m.name === name)?.levels;
   const ax = axis(raw.map((p) => p.x), level(d.x)), ay = axis(raw.map((p) => p.y), level(d.y));
   const points: ScatterPoint[] = raw.map((p, i) => ({
-    label: p.group ? `${p.label}, ${p.group}` : p.label, x: p.x + (ax.binary ? jitter(i, 1) : 0), y: p.y + (ay.binary ? jitter(i, 2) : 0), look: lookOf(p.group),
+    label: p.group ? `${p.label}, ${p.group}` : p.label, x: p.x + ax.step * jitter(i, 1), y: p.y + ay.step * jitter(i, 2), look: lookOf(p.group),
   }));
   if (many) points.sort((a, b) => Number(a.look === LOOKS[0]) - Number(b.look === LOOKS[0])); // the chosen group on top
   const legend = many ? [{ name: chosen, look: LOOKS[0]! }, { name: `the other ${groups.length - 1}`, look: OTHERS }] : groups.length > 1 ? groups.map((g) => ({ name: g, look: lookOf(g) })) : [];
-  const spread = [ax.binary && d.x_label, ay.binary && d.y_label].filter(Boolean).join(" and ");
-  const notes = `One dot is one ${BASIS_NOUN[basis]}.${d.shown < d.total ? ` Showing ${count(d.shown)} of ${count(d.total)}.` : ""}${spread ? ` ${spread} ${ax.binary && ay.binary ? "have" : "has"} two values only, so the dots are moved a little at random to be seen.` : ""}`;
+  const spread = [ax.step && d.x_label, ay.step && d.y_label].filter(Boolean).join(" and ");
+  const notes = `One dot is one ${BASIS_NOUN[basis]}.${d.shown < d.total ? ` Showing ${count(d.shown)} of ${count(d.total)}.` : ""}${spread ? ` ${spread} ${ax.step && ay.step ? "have" : "has"} only a few values, so the dots are moved a little at random to be seen.` : ""}`;
   const title = `${d.x_label} and ${d.y_label}`;
   return (
     <LabChartCard title={title} dataClass={dataClass} summary={notes}

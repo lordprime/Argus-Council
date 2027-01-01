@@ -405,6 +405,13 @@ export const pairsOf = (names: string[]): [string, string][] => names.flatMap((a
 
 /** True when a measure's values are only 0 and 1: its dots would lie on top of each other. */
 export const onlyZeroOne = (values: number[]) => values.length > 0 && values.every((v) => v === 0 || v === 1);
+/** The smallest step between the values of a measure that has few of them, such as a count of flags: many dots would share a place.
+ * Null for a measure with values enough of its own. */
+export function coarseStep(values: number[]): number | null {
+  const seen = [...new Set(values)].sort((a, b) => a - b);
+  if (seen.length < 2 || seen.length > 12 || seen.length * 4 > values.length) return null;
+  return Math.min(...seen.slice(1).map((v, i) => v - seen[i]!));
+}
 /** A small sideways step, the same for the same dot each time, so that a redrawn picture stays the same. */
 export const jitter = (i: number, salt: number) => (((Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453) % 1 + 1) % 1 - 0.5) * 0.3;
 

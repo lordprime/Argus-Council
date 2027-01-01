@@ -400,17 +400,13 @@ def heterogeneity(all_trials: list[Row], row: Row, failure_scores: Row) -> Row:
     weighted by units. Its permutation test is in recompute.py."""
     diffs = by_dataset(all_trials, row, failure_scores)
     parts: dict[str, list[float]] = {}
-    worlds: dict[str, set[str]] = {}
-    for world, dataset, _, d in diffs:
+    for _, dataset, _, d in diffs:
         parts.setdefault(dataset, []).append(d)
-        worlds.setdefault(world, set()).add(dataset)
     out: Row = {"n": len(diffs), "estimate": None, "ci_low": None, "ci_high": None}
     if len(parts) < 2:
         return dict(out, p_value=None)
     whole = mean([d for *_, d in diffs])
     out["estimate"] = math.sqrt(sum(len(v) * (mean(v) - whole) ** 2 for v in parts.values()) / len(diffs))
-    if all(len(names) < 2 for names in worlds.values()):
-        out["p_value"] = None  # nothing can be shuffled within a world
     return out
 
 

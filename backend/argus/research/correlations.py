@@ -642,6 +642,11 @@ def _why_not_registered(book: _Book) -> str:
     return ""
 
 
+def _same(t: Test) -> tuple[Any, ...]:
+    """What two tests share when they are one: a pair has no direction."""
+    return frozenset((t.x, t.y)), t.method, t.selection
+
+
 def _families(
     book: _Book, request: Request, rounds: Sequence[_Book] | None = None
 ) -> list[tuple[Plan, list[Test]]]:
@@ -669,6 +674,13 @@ def _families(
             except TooMany:  # the registered pairs must not wait for it
                 note = f"The splits are left out: with them there are more than {MAX_TESTS:,}."
                 tests = _everything(book, base, plan.method, (), rounds)
+            named = {_same(t) for _, family in out for t in family}
+            rest = [t for t in tests if _same(t) not in named]
+            if len(rest) < len(tests):  # a number reported as registered is not reported again
+                left = len(tests) - len(rest)
+                more = "1 more is" if left == 1 else f"{left} more are"
+                note = f"{note} {more} named in the protocol and reported there.".strip()
+            tests = rest
             looked = Plan("explore", plan.explore_correction, "explore", everything=True, note=note)
             out.append((looked, tests))
         elif plan.explore:
@@ -863,8 +875,14 @@ def _join(hashes: Iterable[str]) -> str:
 # ---------------------------------------------------------------- reading
 async def _stored(db: AsyncSession, *where: Any) -> list[LabResult]:
     rows = (await db.execute(select(LabResult).where(LabResult.kind == KIND, *where))).scalars()
-    # The rows of a family have one time; oldest first, each family in its own order.
-    return sorted(rows, key=lambda r: (_at(r), r.detail["family_id"], r.detail["place"]))
+
+    # The rows of a request have one time; oldest first, what the protocol names before what was looked at,
+    # and each family in its own order.
+    def place(r: LabResult) -> tuple[Any, ...]:
+        named = r.detail["family"] in ("registered", "planned")
+        return _at(r), not named, r.detail["family_id"], r.detail["place"]
+
+    return sorted(rows, key=place)
 
 
 def _at(r: LabResult) -> datetime:

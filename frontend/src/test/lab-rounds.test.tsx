@@ -469,7 +469,7 @@ describe("Correlations", () => {
     mockApi({ "GET /studies/s1/correlations/points": (_i: RequestInit, u: URL) => scriptedPoints(u.searchParams.get("x")!, u.searchParams.get("y")!, { shown: 2000, total: 5400 }) });
     renderLab(at);
     const plot = await card("Any false finding and Real effects found");
-    expect(plot).toHaveTextContent("One dot is one item. Showing 2,000 of 5,400. Any false finding has two values only, so the dots are moved a little at random to be seen.");
+    expect(plot).toHaveTextContent("One dot is one item. Showing 2,000 of 5,400. Any false finding has only a few values, so the dots are moved a little at random to be seen.");
     expect(within(within(plot).getByRole("list", { name: "Legend" })).getAllByRole("listitem").map((l) => l.textContent)).toEqual(["MuSiQue-Ans", "scripted_code", "scripted_numbers"]);
     await userEvent.click(within(plot).getByRole("button", { name: "View as table" }));
     expect(within(plot).getByRole("row", { name: /^noise\/0002/ })).toHaveTextContent(/yes7scripted_code$/); // the recorded value, not the moved one

@@ -188,7 +188,7 @@ prints every name the study has.
 | Setting | Meaning | Default |
 | --- | --- | --- |
 | `registered` | Pairs you name before the first result | None |
-| `explore` | `all`, or a list of further pairs | None |
+| `explore` | `all` for every pair that `registered` does not name already, or a list of further pairs | None |
 | `by` | Compute each pair again inside each `dataset`, `round`, `model` or `condition` | None |
 | `points` | What one point is: `item`, `dataset`, `round`, `model` or `condition` | `item` |
 | `method` | `pearson` (straight lines), `spearman` (order only) or both | Both |
