@@ -19,6 +19,7 @@ _TRIAL = (
     "unit world arm provider model replicate seed data_seed order_index data_class state failure "
     "cost_usd usage output_sha256"
 ).split()
+_LABELS = ("dataset", "stratum")  # covered where a trial has them; generated data has neither
 _ATTEMPT = "number outcome category commit cost_usd usage served_models detail output_sha256".split()
 _SCORE = "metric value oracle oracle_version detail".split()
 
@@ -45,6 +46,11 @@ def _pick(row: Any, fields: list[str]) -> dict[str, Any]:
     return {f: _plain(getattr(row, f)) for f in fields}
 
 
+def _labels(trial: Any) -> dict[str, str]:
+    given = trial.get if isinstance(trial, Mapping) else lambda f: getattr(trial, f, "")
+    return {f: value for f in _LABELS if (value := given(f))}
+
+
 def row_hash(trial: Any, attempts: Iterable[Any], scores: Iterable[Any]) -> str:
     """SHA-256 of an ended trial. Takes table rows or mappings with the same names.
 
@@ -53,6 +59,7 @@ def row_hash(trial: Any, attempts: Iterable[Any], scores: Iterable[Any]) -> str:
     ended = utc(trial["finished_at"] if isinstance(trial, Mapping) else trial.finished_at)
     body = {
         **_pick(trial, _TRIAL),
+        **_labels(trial),
         "finished_at": ended.isoformat() if ended else None,
         "attempts": sorted((_pick(a, _ATTEMPT) for a in attempts), key=lambda a: a["number"]),
         "scores": sorted(

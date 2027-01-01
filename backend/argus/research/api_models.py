@@ -176,6 +176,8 @@ class StageInfo(BaseModel):
     started_at: datetime
     finished_at: datetime | None
     blinded: bool
+    series_id: uuid.UUID | None = None  # the rounds it belongs to, and its place among them
+    round: int | None = None
 
 
 class TrialCounts(BaseModel):
@@ -296,6 +298,8 @@ class TrialRow(BaseModel):
     id: uuid.UUID
     unit: str
     world: str
+    dataset: str  # empty for generated data
+    stratum: str
     arm: str
     model_key: str
     replicate: int
@@ -369,7 +373,9 @@ class VoidShare(BaseModel):
 
 class ResultRow(BaseModel):
     """One computed number. ``kind`` is primary, secondary or exploratory for a comparison, and rate or
-    share for one condition by itself."""
+    share for one condition by itself. ``by_dataset`` is one of these in one dataset (``detail.of``,
+    ``detail.dataset``), and ``heterogeneity`` how much an effect differs between datasets
+    (``detail.datasets``). Correlations have routes of their own."""
 
     id: uuid.UUID
     kind: str

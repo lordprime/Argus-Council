@@ -15,7 +15,8 @@ const FONT = "Inter, system-ui, sans-serif";
 const FALLBACK: Record<string, string> = {
   "--surface": "255 255 255", "--text": "28 24 19", "--text-muted": "90 82 70", "--text-subtle": "115 106 91",
   "--info": "31 92 120", "--info-subtle": "225 237 241", "--accent": "122 32 72", "--accent-subtle": "248 235 238",
-  "--neutral": "90 82 70", "--neutral-subtle": "241 237 228",
+  "--neutral": "90 82 70", "--neutral-subtle": "241 237 228", "--corr-pos": "92 160 226", "--corr-neg": "236 146 82",
+  "--group-1": "37 125 224", "--group-2": "244 114 48", "--group-3": "0 184 148",
 };
 
 const token = (name: string) =>
@@ -94,6 +95,7 @@ export function chartSvg(chart: SVGSVGElement, meta: ExportMeta): string {
   const body = document.createElementNS(NS, "g");
   body.setAttribute("transform", `translate(${PAD} ${head})`);
   const copy = chart.cloneNode(true) as SVGSVGElement;
+  for (const el of copy.querySelectorAll("[data-page-only]")) el.remove(); // what is picked on the page is no part of the figure
   for (const child of [...copy.children]) {
     plain(child);
     body.append(child);

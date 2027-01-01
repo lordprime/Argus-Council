@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi.routing import iter_route_contexts
 
 from argus.api.v1 import research
 from argus.core.errors import Conflict
@@ -20,7 +21,15 @@ from argus.db.base import utcnow
 from argus.db.models import Run
 from argus.research import provenance, seams, simulate, stages
 from argus.research.packs.team_fdr.pack import PACK as TEAM_FDR
-from argus.research.tables import LabAnchor, LabAttempt, LabDeviation, LabStage, LabStudy, LabTrial
+from argus.research.tables import (
+    LabAnchor,
+    LabAttempt,
+    LabDeviation,
+    LabSeries,
+    LabStage,
+    LabStudy,
+    LabTrial,
+)
 from tests.research import scripted_pack
 from tests.research.lab_app import API, Site, open_site, scripted_checks, without
 from tests.research.lab_env import COMMIT
@@ -93,7 +102,7 @@ async def test_a_scripted_study_from_creation_to_results(site: Site):
     assert done["stages"][0] | {"started_at": 0, "finished_at": 0} == {
         **{"stage": "scripted", "repeat": 0, "state": "complete", "data_class": "scripted", "planned": 36},
         **{"done": 36, "pending": 0, "leased": 0, "void": 0, "failed": 0, "cost_usd": 0, "cap_usd": None},
-        **{"units": 3, "started_at": 0, "finished_at": 0, "blinded": False},
+        **{"units": 3, "started_at": 0, "finished_at": 0, "blinded": False, "series_id": None, "round": None},
     }
     assert done["next_step"]["code"] == "finish_protocol" and done["blocked"] is None  # no model named yet
 
@@ -203,6 +212,10 @@ def _requests(study: Any, trial: Any) -> dict[tuple[str, str], dict[str, Any]]:
         ("POST", s + "/freeze"): {"json": {"confirm_key": scripted_pack.STUDY}},
         ("POST", s + "/deviations"): {"json": {"reason": "scripted", "change": {}}},
         ("POST", s + "/anchors"): {"json": {"stage": "freeze", "location": "scripted-tag"}},
+        ("GET", s + "/plan"): {},
+        ("GET", s + "/plan.yaml"): {},
+        ("PUT", s + "/plan"): {"json": {"text": f"study: {scripted_pack.STUDY}\n"}},
+        ("POST", s + "/plan/validate"): {"json": {"text": f"study: {scripted_pack.STUDY}\n"}},
         ("GET", s + "/stages/{stage}/gate"): {},
         ("POST", s + "/stages/{stage}/start"): {"json": {}, "headers": {"Idempotency-Key": "k"}},
         ("POST", s + "/stop"): {},
@@ -213,25 +226,48 @@ def _requests(study: Any, trial: Any) -> dict[tuple[str, str], dict[str, Any]]:
         ("POST", s + "/results/compute"): {"json": {"stage": "scripted"}},
         ("POST", s + "/unblind"): {"json": {"stage": "confirm", "reason": "scripted"}},
         ("GET", s + "/export"): {},
+        ("GET", s + "/correlations"): {},
+        ("GET", s + "/correlations/measures"): {},
+        ("GET", s + "/correlations/points"): {"params": {"x": "cost", "y": "right"}},
+        ("GET", s + "/correlations/export"): {},
+        ("POST", s + "/correlations/compute"): {"json": {"pairs": "all"}},
         ("POST", s + "/stream-ticket"): {},
         ("GET", s + "/stream"): {},
         ("GET", "/checks"): {"params": {"study_id": str(study)}},
         ("POST", "/checks/run"): {"json": {"study_id": str(study)}},
+        # Rounds: the series below belongs to the study too.
+        ("POST", s + "/rounds/preview"): {"json": {"stage": "scripted", "rounds": 2}},
+        ("POST", s + "/rounds"): {
+            "json": {"stage": "scripted", "rounds": 2},
+            "headers": {"Idempotency-Key": "k"},
+        },
+        ("GET", s + "/rounds"): {},
+        ("POST", "/rounds/{series_id}/stop"): {"json": {}},
+        ("POST", "/rounds/{series_id}/resume"): {"json": {}},
+        ("POST", "/rounds/{series_id}/add"): {"json": {"rounds": 1}},
+        ("GET", "/rounds/{series_id}/results"): {},
+        ("POST", "/rounds/{series_id}/results/compute"): {},
+        ("GET", "/rounds/{series_id}/export"): {},
+        ("POST", s + "/datasets/fetch"): {},
     }
 
 
 # These name nothing: they answer for the caller, or alike for everybody.
 _OF_NOBODY = {("GET", "/status"), ("GET", "/packs"), ("GET", "/datasets"), ("POST", "/simulate")}
-_OF_NOBODY |= {("GET", "/studies"), ("POST", "/studies")}
+_OF_NOBODY |= {("GET", "/datasets/fetch"), ("POST", "/datasets/{name}/fetch")}
+_OF_NOBODY |= {("GET", "/studies"), ("POST", "/studies"), ("GET", "/plan-examples")}
 
 
 def _routes() -> list[tuple[str, str]]:
+    """Every route, those of the parts with files of their own included."""
     prefix = research.router.prefix
-    return [(m, r.path.removeprefix(prefix)) for r in research.router.routes for m in r.methods]  # type: ignore[attr-defined]
+    found = iter_route_contexts(research.router.routes)
+    return [(m, r.path.removeprefix(prefix)) for r in found for m in r.methods]
 
 
 def _fill(path: str, study: Any, trial: Any) -> str:
-    return path.format(study_id=study, trial_id=trial, stage="scripted")
+    # The series of the fixture has the study's own id: one name less to hand around.
+    return path.format(study_id=study, trial_id=trial, stage="scripted", series_id=study, name="gsm8k")
 
 
 OWNED = sorted(set(_routes()) - _OF_NOBODY)
@@ -243,6 +279,11 @@ async def owned(site: Site):
     study = await site.lab.study()
     await site.start(study.id, "scripted")
     trial = (await site.lab.trials(await site.row(study.id, "scripted")))[0]
+    async with site.lab.sessionmaker() as s:
+        protocol = await stages.current_protocol(s, study.id)
+        fields = {"id": study.id, "study_id": study.id, "protocol_id": protocol.id, "stage": "scripted"}
+        s.add(LabSeries(**fields, rounds=1, units=1, state="stopped"))
+        await s.commit()
     return site, study, trial
 
 
@@ -259,7 +300,7 @@ async def test_another_users_study_is_404_on_every_route(owned, monkeypatch):
             **{**requests[method, path], "headers": site.other | requests[method, path].get("headers", {})},
         )
         assert r.status_code == 404, f"{method} {path}: {r.status_code} {r.text}"
-        assert r.json()["error"]["message"] in ("Study not found", "Trial not found")
+        assert r.json()["error"]["message"] in ("Study not found", "Trial not found", "Rounds not found")
     assert await site.get(f"/studies/{study.id}") == before
     assert (await site.get("/studies", auth=site.other))["studies"] == []
 

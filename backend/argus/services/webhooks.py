@@ -58,7 +58,7 @@ RUN_EVENTS = (
     "run.started",
 )
 # Written by the Lab's worker into the outbox. Offered only while the Lab is on.
-LAB_EVENTS = ("lab.stage.finished", "lab.check.failed", "lab.budget.reached")
+LAB_EVENTS = ("lab.stage.finished", "lab.check.failed", "lab.budget.reached", "lab.rounds.finished")
 EVENTS = (*RUN_EVENTS, *LAB_EVENTS)
 RETRY_DELAYS = (1, 5, 30)  # seconds before attempts 2, 3 and 4
 DISABLE_AFTER_FAILURES = 20

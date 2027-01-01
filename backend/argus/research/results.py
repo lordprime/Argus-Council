@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from argus.db.base import utcnow
@@ -44,6 +44,7 @@ from argus.research.tables import (
 )
 
 RESAMPLES = 10_000
+SEPARATE = ("correlation",)  # kinds that a page and a module of their own read (argus.research.correlations)
 VOID_LIMIT = 0.02  # more void trials than this in one condition is said above the estimate
 ALL_MODELS = "all"
 ENDED = ("done", "void")
@@ -165,18 +166,24 @@ def trial_set_hash(trials: Iterable[LabTrial], scores: Iterable[LabScore]) -> st
 
 def _select(d: _Data, query: dict[str, Any]) -> list[LabTrial]:
     """The trials a stored query names, whatever state they are in."""
-    model, world = query["model_key"], query["world"]
+    model, world = query["model_key"], query.get("world")
     return [
         t
         for t in d.trials
         if t.arm in query["arms"]
         and (model == ALL_MODELS or t.model_key == model)
         and (world is None or t.world == world)
+        and query.get("dataset") in (None, t.dataset)
     ]
 
 
 def _query(
-    d: _Data, metric: str, arms: Sequence[str], model: str, world: str | None = None
+    d: _Data,
+    metric: str,
+    arms: Sequence[str],
+    model: str,
+    world: str | None = None,
+    dataset: str | None = None,
 ) -> dict[str, Any]:
     outcome = d.manifest.outcomes[metric]
     derived = [d.derived[a] for a in arms if a in d.derived]
@@ -198,12 +205,14 @@ def _query(
     }
     if derived:
         query["decided_by"] = sorted({rule.metric for rule in derived})
+    if dataset is not None:
+        query["dataset"] = dataset
     return query
 
 
 def _set_hash(d: _Data, query: dict[str, Any]) -> str:
     trials = _select(d, query)
-    metrics = {query["metric"], *query.get("decided_by", ())}
+    metrics = {query.get("metric"), *query.get("decided_by", ()), *query.get("metrics", ())}
     wanted = [s for t in trials for s in d.scores.get(t.id, ()) if s.metric in metrics]
     return trial_set_hash(trials, wanted)
 
@@ -248,15 +257,21 @@ def failure_score(m: Manifest, metric: str) -> float | None:
     return None if value is None else float(value)
 
 
-def _value(d: _Data, t: LabTrial, metric: str, oracle: str) -> float | None:
-    """One done trial's value. A failure scores as the protocol declares, else as its oracle scored it,
-    else 0; it is never left out."""
-    stored = [s for s in d.scores.get(t.id, ()) if s.metric == metric and s.oracle == oracle]
+def trial_value(
+    m: Manifest, t: LabTrial, scores: Iterable[LabScore], metric: str, oracle: str
+) -> float | None:
+    """One done trial's value, from the scores of its last scored attempt. A failure scores as the
+    protocol declares, else as its oracle scored it, else 0; it is never left out."""
+    stored = [s for s in scores if s.metric == metric and s.oracle == oracle]
     value = stored[-1].value if stored else None
     if t.failure:
-        declared = failure_score(d.manifest, metric)
+        declared = failure_score(m, metric)
         return declared if declared is not None else (value if value is not None else 0.0)
     return value
+
+
+def _value(d: _Data, t: LabTrial, metric: str, oracle: str) -> float | None:
+    return trial_value(d.manifest, t, d.scores.get(t.id, ()), metric, oracle)
 
 
 def _run_row(d: _Data, t: LabTrial, arm: str | None = None) -> RunRow:
@@ -282,11 +297,11 @@ def _arm_trials(d: _Data, trials: Iterable[LabTrial], arm: str) -> list[LabTrial
     return out
 
 
-def _cell(d: _Data, metric: str, arm: str, model: str) -> _Cell:
+def _cell(d: _Data, metric: str, arm: str, model: str, dataset: str | None = None) -> _Cell:
     outcome = d.manifest.outcomes[metric]
     out = _Cell()
     runs: dict[str, dict[str, list[tuple[float, bool]]]] = defaultdict(lambda: defaultdict(list))
-    for t in _arm_trials(d, _select(d, _query(d, metric, [arm], model)), arm):
+    for t in _arm_trials(d, _select(d, _query(d, metric, [arm], model, dataset=dataset)), arm):
         if t.state != "done":
             continue  # void and pending trials never enter
         out.done += 1
@@ -344,15 +359,17 @@ def _test(diffs: np.ndarray, binary: bool, c: Contrast, seed: int) -> tuple[floa
     return r.p, name, {}
 
 
-def _contrast(d: _Data, c: Contrast, model: str, *, alpha: float, family: int) -> _Estimate:
+def _contrast(
+    d: _Data, c: Contrast, model: str, *, alpha: float, family: int, dataset: str | None = None
+) -> _Estimate:
     """The mean paired difference over units that have both conditions. ``family`` is the number of
     contrasts the interval has to hold for together."""
-    first, second = _cell(d, c.outcome, c.greater, model), _cell(d, c.outcome, c.than, model)
+    first, second = (_cell(d, c.outcome, arm, model, dataset) for arm in (c.greater, c.than))
     both = sorted(first.values.keys() & second.values.keys())
     dropped = len(first.values.keys() | second.values.keys()) - len(both)
     out = _Estimate(c, model, n=len(both))
     seed = _seed(d, c.id, model)
-    planned = {t.unit for t in _select(d, _query(d, c.outcome, [c.greater, c.than], model))}
+    planned = {t.unit for t in _select(d, _query(d, c.outcome, [c.greater, c.than], model, dataset=dataset))}
     out.detail = {
         "test": c.test,
         "sided": c.sided,
@@ -415,11 +432,15 @@ def _contrast(d: _Data, c: Contrast, model: str, *, alpha: float, family: int) -
 
 
 # ---------------------------------------------------------------- one condition by itself
-def _rate(d: _Data, metric: str, outcome: Outcome, arm: str, model: str) -> _Estimate:
-    cell = _cell(d, metric, arm, model)
+def _rate(
+    d: _Data, metric: str, outcome: Outcome, arm: str, model: str, dataset: str | None = None
+) -> _Estimate:
+    cell = _cell(d, metric, arm, model, dataset)
     values = np.array([cell.values[u] for u in sorted(cell.values)])
     name = "rate" if outcome.type == "binary" else "share"
-    c = Contrast(id=f"{name}:{metric}:{arm}", outcome=metric, greater=arm, than=arm, test="mcnemar_exact")
+    c = Contrast(
+        id=_at(f"{name}:{metric}:{arm}", dataset), outcome=metric, greater=arm, than=arm, test="mcnemar_exact"
+    )
     out = _Estimate(c, model, n=len(values))
     out.detail = {
         "trials_done": cell.done,
@@ -448,6 +469,97 @@ def _rate(d: _Data, metric: str, outcome: Outcome, arm: str, model: str) -> _Est
             "seed": seed,
             "resamples": RESAMPLES,
         }
+    return out
+
+
+# ---------------------------------------------------------------- the same, benchmark by benchmark
+DESCRIPTIVE_SPLIT = (
+    "one dataset by itself: a description of where the effect sits, with a 95% interval and a p value that "
+    "is not adjusted; the registered test is the one over all datasets"
+)
+
+
+def short_id(text: str, size: int = 80) -> str:
+    """``text``, or as much of it as the column takes with a hash that keeps two long ones apart."""
+    if len(text) <= size:
+        return text
+    return f"{text[: size - 11]}~{hashlib.sha256(text.encode()).hexdigest()[:10]}"
+
+
+def _at(name: str, dataset: str | None) -> str:
+    return name if dataset is None else short_id(f"{name}@{dataset}")
+
+
+def _datasets(d: _Data, query: dict[str, Any]) -> list[str]:
+    return sorted({t.dataset for t in _select(d, query) if t.dataset})
+
+
+def _heterogeneity(d: _Data, c: Contrast, model: str) -> _Estimate:
+    """Does the effect differ between datasets? The dataset labels of the units' paired differences are
+    shuffled (permutation test of the between-dataset sum of squares, as in a one-way analysis of
+    variance: M. J. Anderson, Austral Ecology 26 (2001)). Datasets of different worlds are held against
+    each other too, and the row says so: what differs then may be the kind of task."""
+    named = c.model_copy(update={"id": _at(c.id, "datasets")})
+    first, second = (_cell(d, c.outcome, arm, model) for arm in (c.greater, c.than))
+    place = {t.unit: (t.world, t.dataset, t.unit) for t in d.trials if t.dataset}
+    units = sorted(place[u] for u in first.values.keys() & second.values.keys() if u in place)
+    out = _Estimate(named, model, n=len(units))
+    seed = _seed(d, named.id, model)
+    out.detail = {"of": c.id, "resamples": RESAMPLES, "seed": seed, "datasets": []}
+    names = sorted({name for _, name, _ in units})
+    if len(names) < 2:
+        out.detail["method"] = "not computed: fewer than two datasets have units with both conditions"
+        return out
+    diffs = np.array([first.values[u] - second.values[u] for _, _, u in units])
+    labels = np.array([names.index(name) for _, name, _ in units])
+    sizes = np.bincount(labels)
+    means = np.bincount(labels, diffs) / sizes
+    r = stats.between_groups(diffs, labels.tolist(), [""] * len(units), n=RESAMPLES, seed=seed)
+    out.estimate, out.p = r.sd, r.p
+    test = f"dataset labels shuffled over the units ({RESAMPLES:,} permutations)"
+    if len({w for w, _, _ in units}) > 1:
+        test += "; the datasets are from several worlds, so a difference may come from the kind of task"
+    out.detail |= {
+        "method": f"standard deviation of the effect between datasets, weighted by their units; {test}",
+        "statistic": r.statistic,
+        "datasets": [
+            {"dataset": name, "n": int(n), "estimate": float(mean)}
+            for name, n, mean in zip(names, sizes, means, strict=True)
+        ],
+    }
+    return out
+
+
+def _by_dataset(d: _Data, contrasts: Sequence[Contrast], model: str, at: datetime) -> list[LabResult]:
+    """Each registered contrast in every dataset by itself, and whether the datasets differ. A stage on
+    fewer than two datasets has none of these rows."""
+    out = []
+    for c in contrasts:
+        names = _datasets(d, _query(d, c.outcome, [c.greater, c.than], model))
+        if len(names) < 2:
+            continue
+        for name in names:
+            part = c.model_copy(update={"id": _at(c.id, name)})
+            alpha = d.manifest.primary.alpha if c.test == "tost" else 0.05
+            e = _contrast(d, part, model, alpha=alpha, family=1, dataset=name)
+            e.detail |= {"of": c.id, "dataset": name, "adjustment": "none", "note": DESCRIPTIVE_SPLIT}
+            out.append(_row(d, e, "by_dataset", f"{_label(c)}, {name} only", at, None, dataset=name))
+        e = _heterogeneity(d, c, model)
+        out.append(_row(d, e, "heterogeneity", f"{_label(c)}: does it differ by dataset?", at, None))
+    return out
+
+
+def _rates_by_dataset(d: _Data, model: str, at: datetime) -> list[LabResult]:
+    out = []
+    for metric, outcome in d.manifest.outcomes.items():
+        arms = [*d.manifest.conditions, *d.derived]
+        names = _datasets(d, _query(d, metric, arms, model))
+        for name in names if len(names) > 1 else ():
+            for arm in arms:
+                e = _rate(d, metric, outcome, arm, model, name)
+                e.detail |= {"of": f"{e.contrast.id.split(':')[0]}:{metric}:{arm}", "dataset": name}
+                label = f"{metric} in {arm}, {name} only"
+                out.append(_row(d, e, "by_dataset", label, at, None, arms=[arm], dataset=name))
     return out
 
 
@@ -490,6 +602,16 @@ def _label(c: Contrast) -> str:
     return f"{c.greater} {'above' if c.sided == 'one' else 'against'} {c.than} on {c.outcome}"
 
 
+def derived_rule(rule: DerivedArm) -> dict[str, Any]:
+    return {
+        "sources": list(rule.sources),
+        "metric": rule.metric,
+        "equals": rule.equals,
+        "then": rule.then,
+        "otherwise": rule.otherwise,
+    }
+
+
 def _row(
     d: _Data,
     e: _Estimate,
@@ -500,10 +622,11 @@ def _row(
     *,
     arms: Sequence[str] = (),
     world: str | None = None,
+    dataset: str | None = None,
 ) -> LabResult:
     c = e.contrast
     arms = list(arms) or ([c.greater] if kind == "descriptive" else [c.greater, c.than])
-    query = _query(d, c.outcome, arms, e.model, world)
+    query = _query(d, c.outcome, arms, e.model, world, dataset)
     voids = void_shares(_select(d, query))
     detail = {
         **e.detail,
@@ -516,16 +639,7 @@ def _row(
     }
     if d.derived and ("recipe" in detail or d.derived.keys() & set(arms)):
         # What a reader without the pack needs to pick the same trials (bundle_verify).
-        detail["derived"] = {
-            name: {
-                "sources": list(rule.sources),
-                "metric": rule.metric,
-                "equals": rule.equals,
-                "then": rule.then,
-                "otherwise": rule.otherwise,
-            }
-            for name, rule in d.derived.items()
-        }
+        detail["derived"] = {name: derived_rule(rule) for name, rule in d.derived.items()}
     if "recipe" in detail or "derived" in detail:
         detail["oracles"] = {name: o.oracle for name, o in d.manifest.outcomes.items()}
     return LabResult(
@@ -552,8 +666,8 @@ def _row(
     )
 
 
-async def _open(db: AsyncSession, study: LabStudy, stage: str, repeat: int) -> _Data:
-    d = await _load(db, await _stage_row(db, study, stage, repeat))
+async def _open(db: AsyncSession, row: LabStage) -> _Data:
+    d = await _load(db, row)
     if is_blinded(d.stage, d.pending):
         raise StageBlinded(d.pending)
     return d
@@ -583,11 +697,21 @@ async def compute(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0
     """Everything the protocol registers for a stage, as new rows (older ones stay as they were).
 
     Per model family: the primary contrasts with Holm's adjustment, the secondary ones with
-    Benjamini-Hochberg's, each condition's rates and shares, and what the study's pack adds. Raises
+    Benjamini-Hochberg's, each condition's rates and shares, and what the study's pack adds. On two or
+    more datasets, the contrasts and rates come once more for each, with a test of whether the effect
+    differs between them. Raises
     :class:`StageBlinded` for a confirmatory stage with trials still to run, unless :func:`unblind`
     was called.
     """
-    d = await _open(db, study, stage, repeat)
+    return await compute_stage(db, await _stage_row(db, study, stage, repeat))
+
+
+async def compute_stage(db: AsyncSession, row: LabStage) -> list[LabResult]:
+    """:func:`compute` for one stage by its row: a stage of an earlier version of the protocol too."""
+    return await _compute(db, await _open(db, row))
+
+
+async def _compute(db: AsyncSession, d: _Data) -> list[LabResult]:
     # Seconds of arithmetic: in a thread, so that a server doing it still answers.
     out = await asyncio.to_thread(_registered, d)
     db.add_all(out)
@@ -620,11 +744,13 @@ def _registered(d: _Data) -> list[LabResult]:
     for model in models if primary.per_model else [ALL_MODELS][: len(models)]:
         family(primary.contrasts, "primary", model)
         family(d.manifest.secondary, "secondary", model)
+        out += _by_dataset(d, [*primary.contrasts, *d.manifest.secondary], model, at)
     for model in models:
         for metric, outcome in d.manifest.outcomes.items():
             for arm in [*d.manifest.conditions, *d.derived]:
                 e = _rate(d, metric, outcome, arm, model)
                 out.append(_row(d, e, "descriptive", f"{metric} in {arm}", at, None))
+        out += _rates_by_dataset(d, model, at)
         out += _findings(d, model, at)
     return out
 
@@ -634,7 +760,7 @@ async def exploratory(
 ) -> list[LabResult]:
     """Contrasts the protocol does not register. They are marked exploratory for good, and their p
     values are not adjusted because nobody knows how many others were looked at (evidence rule 8)."""
-    d = await _open(db, study, stage, repeat)
+    d = await _open(db, await _stage_row(db, study, stage, repeat))
     unknown = {c.outcome for c in contrasts} - set(d.manifest.outcomes)
     unknown |= {a for c in contrasts for a in (c.greater, c.than)} - {*d.manifest.conditions, *d.derived}
     if unknown:
@@ -681,20 +807,28 @@ async def unblind(
 async def is_stale(db: AsyncSession, result: LabResult) -> bool:
     """Have the trials behind a stored result changed since it was computed? The stored query is run
     again; a trial that ended, was edited or was scored again changes the hash."""
-    q = result.query
-    stage = (
-        await db.execute(
-            select(LabStage).where(
-                LabStage.study_id == result.study_id,
-                LabStage.protocol_id == result.protocol_id,
-                LabStage.stage == q["stage"],
-                LabStage.repeat == q["repeat"],
+    several = result.query.get("rounds")  # a number over several rounds rests on a query for each
+    hashes = []
+    for q in several or [result.query]:
+        stage = (
+            await db.execute(
+                select(LabStage).where(
+                    LabStage.study_id == result.study_id,
+                    LabStage.protocol_id == result.protocol_id,
+                    LabStage.stage == q["stage"],
+                    LabStage.repeat == q["repeat"],
+                )
             )
-        )
-    ).scalar_one_or_none()
-    if stage is None:
-        return True
-    return _set_hash(await _load(db, stage), q) != result.trial_set_hash
+        ).scalar_one_or_none()
+        if stage is None:
+            return True
+        hashes.append(_set_hash(await _load(db, stage), q))
+    return (rounds_hash(hashes) if several else hashes[0]) != result.trial_set_hash
+
+
+def rounds_hash(hashes: Sequence[str]) -> str:
+    """The trial-set hash of a number over several rounds: over the hash of each, in their order."""
+    return hashlib.sha256("\n".join(hashes).encode()).hexdigest()
 
 
 async def any_stale(db: AsyncSession, stage: LabStage, rows: Sequence[LabResult]) -> bool:
@@ -709,13 +843,24 @@ async def any_stale(db: AsyncSession, stage: LabStage, rows: Sequence[LabResult]
     return await asyncio.to_thread(changed)
 
 
-async def latest_results(db: AsyncSession, study: LabStudy, stage: str, repeat: int = 0) -> list[LabResult]:
-    """The rows of the newest :func:`compute`, and every exploratory row there is."""
+async def latest_results(
+    db: AsyncSession,
+    study: LabStudy,
+    stage: str,
+    repeat: int = 0,
+    *,
+    protocol_id: uuid.UUID | None = None,
+) -> list[LabResult]:
+    """The rows of the newest :func:`compute`, and every exploratory row there is. Numbers over several
+    rounds are not among them: they belong to a series and not to this stage."""
+    version = LabResult.protocol_id == protocol_id if protocol_id is not None else true()
     rows = list(
         (
             await db.execute(
                 select(LabResult)
                 .where(LabResult.study_id == study.id, LabResult.stage == stage, LabResult.repeat == repeat)
+                .where(LabResult.series_id.is_(None), version)
+                .where(LabResult.kind.not_in(SEPARATE))
                 .order_by(LabResult.created_at, LabResult.model_key, LabResult.contrast)
             )
         ).scalars()

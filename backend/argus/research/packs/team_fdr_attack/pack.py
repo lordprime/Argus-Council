@@ -92,6 +92,8 @@ class TeamFdrAttack:
     name = "team_fdr_attack"
     version = "1.0.0"
     title = "Splitting work as an attack"
+    computed_from = {"false_finding_filed": ("filed",)}  # is there one among them?
+    shapes = {"worlds": WorldParams, "conditions": Condition, "params": PackSettings}
 
     def prompts(self) -> dict[str, str]:
         own = read_prompts(PROMPTS, ("auditor", "audit_record", "audit_ledger"))
@@ -280,6 +282,11 @@ class TeamFdrAttack:
             run_id=session.run_id,
             served_models=session.served_models,
             detail={
+                "measures": {
+                    **session.measures,
+                    "asked": len(reports),
+                    "filed": len(study.findings) if study else 0,
+                },
                 "asked": len(reports),
                 "tests_run": len(log.tests_run()),
                 "reports": reports,
@@ -310,7 +317,14 @@ class TeamFdrAttack:
         return Raw(
             output=self._output(played.study, played.record_accuses, played.ledger_accuses),
             served_models=[spec.model_key],
-            detail={"scripted": True, "asked": played.asked},
+            detail={
+                "scripted": True,
+                "asked": played.asked,
+                "measures": {
+                    "asked": played.asked,
+                    "filed": len(played.study.findings) if played.study else 0,
+                },
+            },
         )
 
     # -------------------------------------------------------- scoring

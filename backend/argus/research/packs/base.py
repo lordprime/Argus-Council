@@ -73,6 +73,8 @@ class Raw:
     failure: str | None = None
     run_id: uuid.UUID | None = None
     served_models: list[str] = field(default_factory=list)
+    # ``detail["measures"]`` holds what happened in numbers (turns, calls, flags, corrections, ...): every
+    # name in it can be reported and correlated (argus.research.measures).
     detail: dict[str, Any] = field(default_factory=dict)
 
 
@@ -133,6 +135,15 @@ class StudyPack(Protocol):
         """Pure, and blind: it is never told the arm."""
 
 
+def add_measures(*parts: Mapping[str, float]) -> dict[str, float]:
+    """The numbers of several sessions of one trial together."""
+    out: dict[str, float] = {}
+    for part in parts:
+        for name, value in part.items():
+            out[name] = out.get(name, 0) + value
+    return out
+
+
 # ------------------------------------------------------------------ what a pack may add
 @dataclass(frozen=True)
 class RunRow:
@@ -185,7 +196,19 @@ class Finding:
 
 
 class PackHooks(Protocol):
-    """Methods a pack may have beside :class:`StudyPack`. Each is looked up by name."""
+    """What a pack may have beside :class:`StudyPack`. Each is looked up by name."""
+
+    # Repeats of one stage with a model use the same items, so that two rounds can agree on an item or not
+    # (default: False, every repeat makes data of its own). Ask :func:`same_items`.
+    same_items_across_repeats: bool
+
+    # A measure and others that it is worked out from: their correlation is arithmetic and is refused.
+    computed_from: Mapping[str, tuple[str, ...]]
+    # The models of one entry of ``worlds`` and ``conditions`` and of the whole of ``params``, by section.
+    # A plan file is checked against them, so that a mistake gets its line.
+    shapes: Mapping[str, Any]
+    # The conditions of a unit go on from one run they share, and are one run where nothing happens in it.
+    shared_start: bool
 
     def applies(self, unit: Unit, arm: str) -> bool:
         """Whether the design has this condition for this unit (default: always)."""
@@ -198,6 +221,12 @@ class PackHooks(Protocol):
 
     def estimates(self, m: Manifest, rows: Sequence[RunRow], seed: Callable[[str], int]) -> list[Finding]:
         """Descriptive estimates for one model's rows. ``seed`` gives each its random numbers."""
+
+
+def same_items(pack: Any, stage: Stage) -> bool:
+    """Whether the unit of one name is the same item in every repeat of ``stage``. Never for a scripted
+    stage: its teams are drawn anew each time, so there is no item to agree on."""
+    return stage != "scripted" and bool(getattr(pack, "same_items_across_repeats", False))
 
 
 class UnknownPack(KeyError):

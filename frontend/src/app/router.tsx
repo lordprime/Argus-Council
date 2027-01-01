@@ -118,6 +118,7 @@ export const appRoutes: RouteObject[] = [
   { path: "lab/studies/:studyId/protocol", element: page(() => import("@/routes/lab/StudyProtocol")), handle: studyCrumbs },
   { path: "lab/studies/:studyId/trials", element: page(() => import("@/routes/lab/StudyTrials")), handle: studyCrumbs },
   { path: "lab/studies/:studyId/results", element: page(() => import("@/routes/lab/StudyResults")), handle: studyCrumbs },
+  { path: "lab/studies/:studyId/correlations", element: page(() => import("@/routes/lab/StudyCorrelations")), handle: studyCrumbs },
   { path: "lab/studies/:studyId/evidence", element: page(() => import("@/routes/lab/StudyEvidence")), handle: studyCrumbs },
   { path: "lab/simulations", element: page(() => import("@/routes/lab/Simulations")), handle: trail(LAB, { label: "Simulations" }) },
   { path: "lab/benchmarks", element: page(() => import("@/routes/lab/Benchmarks")), handle: trail(LAB, { label: "Benchmarks" }) },

@@ -50,6 +50,9 @@ nav:
       - Performance Records: concepts/performance.md
       - Model Selection: concepts/models.md
       - The Lab: concepts/lab.md
+      - Lab Datasets: concepts/lab-datasets.md
+      - A Full Lab Study: concepts/lab-study-guide.md
+      - The Lab Plan File: concepts/lab-plan-file.md
       - CLI Agents: cli-agents.md
   - Protocols and Ledger: protocols.md
   - Run Views: run-views.md
