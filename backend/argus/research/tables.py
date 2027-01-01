@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,6 +29,7 @@ from argus.db.base import Base, IdMixin, TimestampMixin, utcnow
 
 SCRIPTED_PROVIDERS = ("scripted", "mock")
 DATA_CLASSES = ("scripted", "pilot", "confirmatory", "replication")
+_SERIES_OPEN = "state IN ('running', 'stopping')"
 _DATA_CLASS_KNOWN = "data_class IN ('scripted', 'pilot', 'confirmatory', 'replication')"
 
 
@@ -64,6 +66,7 @@ class LabProtocol(IdMixin, TimestampMixin, Base):
     image_digest: Mapped[str | None] = mapped_column(String(100), nullable=True)
     deps_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     prompt_hashes: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    source: Mapped[str] = mapped_column(Text, default="", server_default="")  # the YAML it was saved from
     anchor: Mapped[str | None] = mapped_column(String(500), nullable=True)  # given at the freeze
     frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -99,12 +102,50 @@ class LabAnchor(IdMixin, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class LabSeries(IdMixin, TimestampMixin, Base):
+    """Several rounds of the whole design with one start and one spending cap. Each round is a stage of
+    its own, with its own seeds, and stays one: a series compares rounds and never adds them up."""
+
+    __tablename__ = "lab_series"
+    __table_args__ = (
+        CheckConstraint("rounds >= 1", name="rounds_positive"),
+        UniqueConstraint("study_id", "idempotency_key"),
+        # One series of a study at a time, however many starts there are at the same moment.
+        Index(
+            "uq_lab_series_open",
+            "study_id",
+            unique=True,
+            sqlite_where=text(_SERIES_OPEN),
+            postgresql_where=text(_SERIES_OPEN),
+        ),
+    )
+
+    study_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("lab_studies.id", ondelete="CASCADE"), index=True
+    )
+    protocol_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("lab_protocols.id", ondelete="CASCADE"))
+    stage: Mapped[str] = mapped_column(String(24))  # of the first round
+    rounds: Mapped[int] = mapped_column(Integer)  # asked for in all, later ones included
+    added_rounds: Mapped[int] = mapped_column(Integer, default=0)  # of these, after the start
+    state: Mapped[str] = mapped_column(String(24), default="running")  # running|stopping|stopped|complete
+    note: Mapped[str] = mapped_column(Text, default="")  # why it stopped, for whoever goes on with it
+    units: Mapped[int] = mapped_column(Integer)
+    cap_usd: Mapped[float | None] = mapped_column(Float, nullable=True)  # all rounds together
+    round_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    trial_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    settings_hash: Mapped[str] = mapped_column(String(64), default="")
+    idempotency_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class LabStage(IdMixin, TimestampMixin, Base):
     """One started stage: its trials, cap and state. Stages only move forward."""
 
     __tablename__ = "lab_stages"
     __table_args__ = (
         UniqueConstraint("study_id", "protocol_id", "stage", "repeat"),
+        # Of two workers that start the next round, the database lets one through.
+        UniqueConstraint("series_id", "round_no"),
         CheckConstraint("(stage = 'scripted') = (data_class = 'scripted')", name="scripted_is_scripted"),
         CheckConstraint(_DATA_CLASS_KNOWN, name="data_class_known"),
     )
@@ -124,6 +165,10 @@ class LabStage(IdMixin, TimestampMixin, Base):
     commit: Mapped[str] = mapped_column(String(64), default="")
     settings_hash: Mapped[str] = mapped_column(String(64), default="")
     idempotency_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    series_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lab_series.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    round_no: Mapped[int | None] = mapped_column(Integer, nullable=True)  # its place in the series, from 1
     unblinded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -176,6 +221,9 @@ class LabTrial(IdMixin, TimestampMixin, Base):
     # Names the stage and repeat it belongs to ("confirm/r0/noise/0007"), so no unit is ever shared.
     unit: Mapped[str] = mapped_column(String(200))
     world: Mapped[str] = mapped_column(String(80), default="")  # world or stratum
+    # The benchmark of the item and its group there ("3hop", "law"); empty for generated data.
+    dataset: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    stratum: Mapped[str] = mapped_column(String(80), default="", server_default="")
     arm: Mapped[str] = mapped_column(String(80))
     provider: Mapped[str] = mapped_column(String(64))
     model: Mapped[str] = mapped_column(String(200))
@@ -287,7 +335,9 @@ class LabResult(IdMixin, Base):
     stage: Mapped[str] = mapped_column(String(24))
     repeat: Mapped[int] = mapped_column(Integer, default=0)
     data_class: Mapped[str] = mapped_column(String(16))
-    kind: Mapped[str] = mapped_column(String(16))  # primary | secondary | descriptive | exploratory
+    # primary | secondary | descriptive | exploratory | by_dataset | heterogeneity | correlation | rounds |
+    # agreement
+    kind: Mapped[str] = mapped_column(String(16))
     contrast: Mapped[str] = mapped_column(String(80))  # "H1", or "rate:any_false_finding:B"
     label: Mapped[str] = mapped_column(String(300), default="")
     model_key: Mapped[str] = mapped_column(String(270))
@@ -300,6 +350,10 @@ class LabResult(IdMixin, Base):
     detail: Mapped[dict[str, Any]] = mapped_column(default=dict)  # method, counts, void share, per arm n
     query: Mapped[dict[str, Any]] = mapped_column(default=dict)  # the filter that selected the trials
     trial_set_hash: Mapped[str] = mapped_column(String(64))
+    # Set for a number over several rounds; ``query`` then names each of them.
+    series_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lab_series.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     code_version: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

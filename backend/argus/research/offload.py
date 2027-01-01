@@ -59,7 +59,7 @@ class Offload:
 
         async def job() -> T:
             async with self._slots:
-                result = await _in_thread(fn)
+                result = await in_thread(fn)
             if then is not None:
                 await then(result)
             return result
@@ -76,11 +76,17 @@ class Offload:
         task.add_done_callback(ended)
         return task
 
+    async def settled(self) -> None:
+        """Wait until no job is left, whatever came of them."""
+        while jobs := list(self._jobs):
+            await asyncio.gather(*jobs, return_exceptions=True)
+
     async def run[T](self, key: Any, limit: int, message: str, fn: Callable[[], T]) -> T:
         return await asyncio.shield(self.start(key, limit, message, fn))
 
 
-async def _in_thread[T](fn: Callable[[], T]) -> T:
+async def in_thread[T](fn: Callable[[], T]) -> T:
+    """``fn()`` on a daemon thread of its own."""
     loop = asyncio.get_running_loop()
     done: asyncio.Future[T] = loop.create_future()
 

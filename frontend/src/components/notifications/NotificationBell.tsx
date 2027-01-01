@@ -26,6 +26,7 @@ const ICONS = {
   "run.halted": { icon: ShieldAlert, cls: "text-danger" },
   "approval.requested": { icon: AlertTriangle, cls: "text-warning" },
   "lab.stage.finished": { icon: CheckCircle2, cls: "text-success" },
+  "lab.rounds.finished": { icon: CheckCircle2, cls: "text-success" },
   "lab.check.failed": { icon: XCircle, cls: "text-danger" },
   "lab.budget.reached": { icon: AlertTriangle, cls: "text-warning" },
 } as const;

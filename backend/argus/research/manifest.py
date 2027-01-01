@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +19,7 @@ from argus.core.errors import Conflict, NotFound
 from argus.db.base import utcnow
 from argus.research import provenance
 from argus.research.blobs import sha256_text
-from argus.research.packs.base import load_pack
+from argus.research.packs.base import Stage, load_pack
 from argus.research.tables import LabAnchor, LabCheck, LabDeviation, LabProtocol, LabStage
 
 # A value the pilot has to supply. The freeze is refused while one is left anywhere.
@@ -105,7 +105,67 @@ class VoidRules(_Strict):
 
 class BudgetPlan(_Strict):
     trial_usd: float | Pilot = PILOT
-    stage_usd: float | Pilot = PILOT
+    stage_usd: float | Pilot = PILOT  # one round of a stage
+    total_usd: float | Pilot | None = None  # every round of one start together
+
+
+class RoundsPlan(_Strict):
+    """How often one start runs the whole design. Rounds show how much a result moves between runs;
+    they are never added up into a larger sample. Rounds after a confirmatory one are replications."""
+
+    count: int = Field(ge=1, le=100)
+    stage: Stage = "confirm"
+
+
+# What one point of a correlation is, and what the items may be split by.
+Basis = Literal["item", "dataset", "round", "model", "condition"]
+
+
+class Pair(_Strict):
+    """Two recorded measures to correlate. ``[a, b]`` is short for ``{x: a, y: b}``."""
+
+    x: str = Field(min_length=1, max_length=80)
+    y: str = Field(min_length=1, max_length=80)
+    points: Basis | None = None  # None: as the plan says
+    within: bool = False  # among the trials of one item, with the differences between items taken out
+    conditions: list[str] | None = None  # None: every condition
+
+    @model_validator(mode="before")
+    @classmethod
+    def _short(cls, value: Any) -> Any:
+        if isinstance(value, list | tuple):
+            if len(value) != 2:
+                raise ValueError("a pair names two measures")
+            return {"x": value[0], "y": value[1]}
+        return value
+
+    @model_validator(mode="after")
+    def _two(self) -> Pair:
+        if self.x == self.y:
+            raise ValueError(f"{self.x} is paired with itself")
+        return self
+
+
+class CorrelatePlan(_Strict):
+    """Which correlations a round computes. The pairs under ``registered`` are part of the protocol
+    once it is frozen. ``explore`` is exploratory for good, and corrected over all of its pairs."""
+
+    registered: list[Pair] = Field(default_factory=list, max_length=200)
+    explore: Literal["all"] | list[Pair] | None = None
+    by: list[Literal["dataset", "round", "model", "condition"]] = Field(default_factory=list)
+    points: Basis = "item"
+    method: list[Literal["pearson", "spearman"]] = Field(
+        default_factory=lambda: ["pearson", "spearman"], min_length=1
+    )
+    correction: Literal["holm", "benjamini_hochberg", "none"] = "holm"
+    explore_correction: Literal["holm", "benjamini_hochberg"] = "benjamini_hochberg"
+
+    @field_validator("by", "method")
+    @classmethod
+    def _once(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("the same entry twice")
+        return value
 
 
 class Manifest(_Strict):
@@ -129,6 +189,16 @@ class Manifest(_Strict):
     clean_room: Literal["default"] | dict[str, Any] = "default"  # a dict: differences from the profile
     prompts: dict[str, str] = Field(default_factory=dict)  # name -> "sha256:<hex>" or "sha256:PILOT"
     params: dict[str, Any] = Field(default_factory=dict)  # pack settings with no field of their own
+    # Optional parts. One that is absent is left out of the canonical text, so a protocol without them
+    # keeps the hash it had before they existed.
+    rounds: RoundsPlan | None = None
+    record: list[str] | None = None  # the measures a round reports; None: all of them
+    correlate: CorrelatePlan | None = None
+
+    @field_validator("rounds", mode="before")
+    @classmethod
+    def _count(cls, value: Any) -> Any:
+        return {"count": value} if isinstance(value, int) and not isinstance(value, bool) else value
 
     @field_validator("worlds", "conditions", "clean_room", "params")
     @classmethod
@@ -141,9 +211,20 @@ class Manifest(_Strict):
         return value
 
 
+def as_dict(m: Manifest) -> dict[str, Any]:
+    """The manifest as JSON values, without the optional parts it does not have."""
+    data = m.model_dump(mode="json", by_alias=True)
+    for name in ("rounds", "record", "correlate"):
+        if data[name] is None:
+            del data[name]
+    if data["budget"]["total_usd"] is None:
+        del data["budget"]["total_usd"]
+    return data
+
+
 def canonical(m: Manifest) -> bytes:
     """The one text a manifest has, whatever the order or spacing it was written with."""
-    data = m.model_dump(mode="json", by_alias=True)
+    data = as_dict(m)
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
@@ -165,7 +246,7 @@ def pilot_values(m: Manifest) -> list[str]:
         elif isinstance(value, str) and (value == PILOT or value == f"sha256:{PILOT}"):
             found.append(path)
 
-    walk(m.model_dump(mode="json", by_alias=True), "")
+    walk(as_dict(m), "")
     return found
 
 
@@ -204,7 +285,7 @@ def stored_manifest(protocol: LabProtocol) -> Manifest:
 
 
 def _write(protocol: LabProtocol, m: Manifest) -> None:
-    protocol.manifest = m.model_dump(mode="json", by_alias=True)
+    protocol.manifest = as_dict(m)
     protocol.canonical = canonical(m).decode()
     protocol.sha256 = digest(m)
     protocol.prompt_hashes = dict(m.prompts)
@@ -224,14 +305,17 @@ async def current_protocol(
     return (await db.execute(q.with_for_update() if lock else q)).scalar_one_or_none()
 
 
-async def save_draft(db: AsyncSession, study_id: uuid.UUID, m: Manifest) -> LabProtocol:
-    """Store ``m`` as the study's draft. Caller commits.
+async def save_draft(db: AsyncSession, study_id: uuid.UUID, m: Manifest, source: str = "") -> LabProtocol:
+    """Store ``m`` as the study's draft, with the text it was written in, if any. Caller commits.
 
     A frozen version is never touched: the draft becomes the next one. Neither is a draft that a stage
     already ran under, or its trials would point at a protocol other than the one they followed.
     """
     protocol = await current_protocol(db, study_id, lock=True)
     if protocol is not None and protocol.sha256 == digest(m):
+        if source and protocol.frozen_at is None:  # the same plan, perhaps with other comments
+            protocol.source = source
+            await db.flush()
         return protocol
     used = (
         protocol is not None
@@ -243,6 +327,7 @@ async def save_draft(db: AsyncSession, study_id: uuid.UUID, m: Manifest) -> LabP
         protocol = LabProtocol(study_id=study_id, version=1 if protocol is None else protocol.version + 1)
         db.add(protocol)
     _write(protocol, m)
+    protocol.source = source
     await db.flush()
     return protocol
 

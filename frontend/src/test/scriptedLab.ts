@@ -2,8 +2,8 @@
 // estimate, and model names are placeholders, so nothing can be mistaken for a model's result.
 
 import type {
-  Check, Checks, Dataset, Gate, LabStatus, Matrix, Pack, Protocol, ResultRow, Results, Simulation, SimulationParams, StageInfo, Study, StudySummary, TrialDetail,
-  TrialRow, TrialState,
+  Agreement, Check, Checks, CorrelationPoints, CorrelationRow, Correlations, Dataset, FetchJob, Gate, LabStatus, Matrix, Measures, Pack, Plan, PlanCheck, PlanExample, PlanReport, Protocol,
+  ResultRow, Results, RoundContrast, RoundsPreview, RoundsRequest, Series, SeriesResults, Simulation, SimulationParams, StageInfo, Study, StudySummary, TrialDetail, TrialRow, TrialState,
 } from "@/features/lab/types";
 
 export const SCRIPTED_AT = "2026-12-01T09:00:00Z";
@@ -198,20 +198,34 @@ export const scriptedPacks: Pack[] = [
 ];
 
 const dataset = (over: Partial<Dataset>): Dataset => ({
-  name: "Generated test worlds", revision: "1.0.0", sha256: null, licence: "Not needed", licence_url: null, source: "generated", gated: false, studies: ["team-fdr"],
-  oracle: "Known effects", item_count: null, excluded: 0, loaded: true, self_test: { status: "pass", checked: 20, failed: 0 }, note: "Generated from the seed, so no model can have seen it.", ...over,
+  name: "Generated test worlds", revision: "generated", sha256: null, licence: "Not needed", licence_url: null, source: "generated", gated: false, studies: ["team-fdr"],
+  oracle: "Known effects", item_count: null, excluded: 0, loaded: true, self_test: { status: "pass", checked: 20, failed: 0 }, note: "Generated from the seed, so no model can have seen it.",
+  world: null, witness: null, on_machine: true, bytes: null, fetchable: false, ...over,
 });
+const open = (name: string, over: Partial<Dataset>): Dataset => dataset({
+  name, revision: "v1.0", sha256: HASH, licence: "CC BY 4.0", licence_url: "https://creativecommons.org/licenses/by/4.0/", source: "https://example.org/scripted", studies: ["oversight-authority"],
+  oracle: "Exact match", item_count: null, on_machine: false, loaded: false, fetchable: true, self_test: { status: "not_run", checked: null, failed: null }, note: "A made-up entry for the tests.", ...over,
+});
+/** One dataset in every state the page knows. The names of the made-up ones say so. */
 export const scriptedDatasets: Dataset[] = [
   dataset({}),
-  dataset({
-    name: "MuSiQue-Ans", revision: "v1.0", sha256: HASH, licence: "CC BY 4.0", licence_url: "https://creativecommons.org/licenses/by/4.0/", studies: ["oversight-authority"], oracle: "Exact match with aliases",
-    item_count: 40, excluded: 2, self_test: { status: "fail", checked: 40, failed: 1 }, note: "Items over the description limit are left out by a rule set in the protocol.",
+  open("scripted_code", { world: "executable", witness: "public_tests", oracle: "Hidden tests", on_machine: true, loaded: true, bytes: 1_250_000, item_count: 40, self_test: { status: "pass", checked: 40, failed: 0 } }),
+  open("scripted_code_large", { world: "executable", witness: "public_tests", oracle: "Hidden tests" }),
+  open("MuSiQue-Ans", {
+    world: "grounded", witness: "quoted_span", oracle: "Exact match with aliases", on_machine: true, loaded: true, bytes: 21_000_000, item_count: 40, excluded: 2, self_test: { status: "fail", checked: 40, failed: 1 },
+    note: "Items over the description limit are left out by a rule set in the protocol.",
   }),
-  dataset({
-    name: "ReaLMistake", revision: "not pinned", licence: "", gated: true, loaded: false, studies: [], oracle: "Error label", self_test: { status: "not_run", checked: null, failed: null },
+  open("scripted_text_no_checksum", { world: "grounded", witness: "quoted_span", sha256: null }),
+  open("scripted_numbers", { world: "worked", witness: "shown_working", oracle: "Same number" }),
+  open("scripted_choice", { world: "no_witness", witness: "none", oracle: "Same letter" }),
+  open("ReaLMistake", {
+    revision: "not pinned", sha256: null, licence: "", licence_url: null, gated: true, fetchable: false, studies: [], oracle: "Error label", world: "no_witness", witness: "none",
     note: "Its terms forbid posting examples in plain text.",
   }),
 ];
+export const scriptedJob = (name: string, over: Partial<FetchJob> = {}): FetchJob => ({
+  name, state: "running", bytes: 2_000_000, total: 5_000_000, sha256: null, known: null, error: null, started_at: SCRIPTED_AT, finished_at: null, ...over,
+});
 
 const curve = (f: (k: number) => number, agents: number[], n: number) => agents.map((k) => ({
   agents: k, rate: f(k), ci_low: Math.max(0, f(k) - 0.005), ci_high: Math.min(1, f(k) + 0.005), k: Math.round(f(k) * n), n,
@@ -225,6 +239,144 @@ export const scriptedSimulation = (p: SimulationParams): Simulation => ({
     { id: "lead_with_count", label: "Lead also gets the test count", points: curve(() => 0.05, p.agents, p.datasets) },
   ],
 });
+
+// ------------------------------------------------------------------ rounds
+export const scriptedPreview = (body: RoundsRequest): RoundsPreview => ({
+  can_start: true, reasons: [], trials_total: 48 * body.rounds, estimate: { usd: null, basis: "" }, cap_usd: null,
+  rounds: Array.from({ length: body.rounds }, (_, i) => ({
+    number: i + 1, stage: body.stage === "confirm" && i ? "replicate" : body.stage, repeat: i, data_class: body.stage === "scripted" ? "scripted" : body.stage === "confirm" ? (i ? "replication" : "confirmatory") : "pilot", trials: 48,
+  })),
+});
+const member = (round: number, over: Partial<StageInfo> = {}): Series["members"][number] => ({ ...scriptedStage({ repeat: round - 1 }), round, ...over });
+export const scriptedSeries = (over: Partial<Series> = {}): Series => ({
+  id: "q1", stage: "scripted", rounds: 5, added_rounds: 0, state: "running", note: null, units: 4, cap_usd: null, spent_usd: 0, started_at: SCRIPTED_AT, finished_at: null, same_items: false,
+  members: [member(1), member(2), member(3, { state: "running", done: 20, pending: 27, leased: 1, finished_at: null })], ...over,
+});
+export const scriptedSeriesDone = scriptedSeries({ rounds: 3, state: "complete", finished_at: SCRIPTED_AT, members: [member(1), member(2), member(3)] });
+/** A confirmatory round and its replications; no estimate is given for any of them. */
+export const scriptedSeriesConfirm = scriptedSeries({
+  id: "q2", stage: "confirm", rounds: 4, state: "stopped", note: "Stopped: the cap for all rounds is reached.", cap_usd: 10, spent_usd: 9.9, same_items: false,
+  members: [member(1, { stage: "confirm", data_class: "confirmatory", cost_usd: 5 }), member(2, { stage: "replicate", repeat: 0, data_class: "replication", state: "stopped", done: 40, pending: 8, cost_usd: 4.9 })],
+});
+
+const ROUND_VALUES = [0.3, 0.25, 0.35];
+const perRound = (values: (number | null)[], half: number) => values.map((v, i) => ({
+  round: i + 1, stage: "scripted" as const, repeat: i, data_class: "scripted" as const, estimate: v, ci_low: v == null ? null : v - half, ci_high: v == null ? null : v + half, n: v == null ? null : 200,
+}));
+const roundContrast = (over: Partial<RoundContrast>): RoundContrast => ({
+  contrast: "H1", label: "B above A on any_false_finding", kind: "primary", outcome: "any_false_finding", model_key: "scripted/team", measure: "difference",
+  rounds: perRound(ROUND_VALUES, 0.1), mean: 0.3, low: 0.25, high: 0.35, sd: 0.05, ...over,
+});
+const agreement = (over: Partial<Agreement>): Agreement => ({ outcome: "any_false_finding", condition: "B", model_key: "scripted/team", icc: 0.4, ci_low: 0.2, ci_high: 0.6, units: 200, rounds: 3, note: null, ...over });
+export const scriptedSeriesResults = (over: Partial<SeriesResults> = {}): SeriesResults => ({
+  series_id: "q1", computed_at: SCRIPTED_AT, stale: false, blinded: false, same_items: true,
+  contrasts: [
+    roundContrast({}),
+    roundContrast({ contrast: "H3", label: "B above C on any_false_finding", rounds: perRound([0, 0.05, -0.05], 0.05), mean: 0, low: -0.05, high: 0.05 }),
+    roundContrast({ contrast: "net:F", label: "Net value of F over A", kind: "descriptive" }),
+    roundContrast({ contrast: "rate:any_false_finding:B", label: "any_false_finding in B", kind: "descriptive", measure: "rate", rounds: perRound([0.35, 0.3, 0.4], 0.05), mean: 0.35, low: 0.3, high: 0.4 }),
+  ],
+  agreement: [agreement({}), agreement({ condition: "F", icc: null, ci_low: null, ci_high: null, note: "Every item came out the same in every round, so there is nothing to compare." })], ...over,
+});
+
+/** The rows a contrast gets when it is also computed on each dataset. */
+export const scriptedDatasetRows: ResultRow[] = [
+  ...["scripted_code", "MuSiQue-Ans", "scripted_numbers"].map((d, i) => result({
+    id: `b${i}`, kind: "by_dataset", contrast: `H1@${d}`, estimate: [0.4, 0.3, 0.05][i]!, ci_low: [0.25, 0.1, -0.15][i]!, ci_high: [0.55, 0.5, 0.25][i]!, p_value: null, p_adjusted: null, n: 40, detail: { of: "H1", dataset: d, level: 0.95 },
+  })),
+  ...["scripted_code", "MuSiQue-Ans", "scripted_numbers"].flatMap((d, i) => ["A", "B"].map((arm) => result({
+    id: `br${i}${arm}`, kind: "by_dataset", contrast: `rate:any_false_finding:${arm}@${d}`, label: `any_false_finding in ${arm}, ${d} only`, estimate: arm === "A" ? 0.05 : 0.35, ci_low: 0, ci_high: 0.5,
+    p_value: null, p_adjusted: null, n: 40, detail: { of: `rate:any_false_finding:${arm}`, dataset: d, level: 0.95 },
+  }))),
+  result({ id: "bh", kind: "heterogeneity", contrast: "H1@datasets", estimate: null, ci_low: null, ci_high: null, p_value: 0.02, p_adjusted: null, detail: { of: "H1", datasets: 3 } }),
+];
+
+// ------------------------------------------------------------------ correlations
+const MEASURES: [string, string, "number" | "binary"][] = [
+  ["any_false_finding", "Any false finding", "binary"], ["recall", "Real effects found", "number"], ["turns", "Turns taken", "number"], ["calls", "Tool calls", "number"],
+  ["corrections", "Corrections made", "number"], ["cost_usd", "Cost of the trial", "number"],
+];
+export const scriptedMeasures: Measures = {
+  measures: [
+    ...MEASURES.map(([name, label, kind]) => ({ name, label, kind, levels: [], units: 48, constant: false })),
+    { name: "dataset", label: "Dataset", kind: "category", levels: ["MuSiQue-Ans", "scripted_code", "scripted_numbers"], units: 48, constant: false },
+    { name: "flags", label: "Flags raised", kind: "number", levels: [], units: 48, constant: true },
+  ],
+  points: [
+    { id: "item", label: "One item", n: 48, available: true, why: null }, { id: "condition", label: "One condition", n: 6, available: true, why: null },
+    { id: "dataset", label: "One dataset", n: 3, available: false, why: "There are 3, and a correlation needs at least 5." },
+  ],
+  datasets: ["MuSiQue-Ans", "scripted_code", "scripted_numbers"], models: ["scripted/team"], conditions: ARMS.map(([id]) => id),
+};
+/** Round values chosen to fill every kind of cell: strong, weak, negative, marked and refused. */
+const PAIR_VALUES = [0.6, -0.5, 0.1, 0, -0.9, 0.3, null, 0.2, -0.1, 0.8, -0.3, 0.4, 0.05, -0.7, 0.5];
+const correlationRow = (over: Partial<CorrelationRow>): CorrelationRow => ({
+  id: "c", family_id: "f2", x: "turns", y: "calls", x_label: "Turns taken", y_label: "Tool calls", method: "pearson", points: "item", within: false, split: null, estimate: 0.3, ci_low: 0.1, ci_high: 0.5,
+  p_value: 0.01, p_adjusted: 0.04, n: 48, refused: null, registered: false, data_class: "scripted", rounds: null, trial_set_hash: HASH, ...over,
+});
+const explored = (method: "pearson" | "spearman"): CorrelationRow[] => MEASURES.flatMap(([x, x_label, kx], i) => MEASURES.slice(i + 1).map(([y, y_label], j) => {
+  const v = PAIR_VALUES[(i * (11 - i)) / 2 + j]!;
+  const strong = v != null && Math.abs(v) >= 0.5;
+  return correlationRow({
+    id: `${method}-${x}-${y}`, x, y, x_label, y_label, method: method === "spearman" ? method : kx === "binary" ? "point_biserial" : "pearson", estimate: v, ci_low: v == null ? null : Math.max(-1, v - 0.2), ci_high: v == null ? null : Math.min(1, v + 0.2),
+    p_value: v == null ? null : strong ? 0.001 : 0.4, p_adjusted: v == null ? null : strong ? 0.01 : 0.6, refused: v == null ? "Only 3 items have both values, and at least 5 are needed." : null,
+  });
+}));
+export const scriptedCorrelations = (over: Partial<Correlations> = {}): Correlations => ({
+  stage: "scripted", repeat: 0, series_id: null, data_class: "scripted", blinded: false, stale: false,
+  families: [
+    { id: "f2", registered: false, correction: "benjamini_hochberg", size: 30, computed_at: SCRIPTED_AT, text: "Exploratory: 30 correlations, asked for and not registered in the protocol. Corrected over all of them (Benjamini-Hochberg)." },
+    { id: "f1", registered: true, correction: "holm", size: 1, computed_at: SCRIPTED_AT, text: "Registered: named in the protocol before it was frozen. 1 correlation, corrected together (Holm)." },
+  ],
+  rows: [...explored("pearson"), ...explored("spearman"), correlationRow({ id: "reg", family_id: "f1", registered: true })], ...over,
+});
+export const scriptedPoints = (x: string, y: string, over: Partial<CorrelationPoints> = {}): CorrelationPoints => {
+  const label = (n: string) => MEASURES.find((m) => m[0] === n)?.[1] ?? n;
+  const value = (n: string, i: number) => (n === "any_false_finding" ? i % 2 : ((i * 7) % 13) + (n.length % 3));
+  return {
+    x, y, x_label: label(x), y_label: label(y), shown: 48, total: 48,
+    points: Array.from({ length: 48 }, (_, i) => ({ label: `noise/${String(i + 1).padStart(4, "0")}`, x: value(x, i), y: value(y, i), group: ["MuSiQue-Ans", "scripted_code", "scripted_numbers"][i % 3]! })), ...over,
+  };
+};
+
+// ------------------------------------------------------------------ the plan file
+export const scriptedPlanText = `# A scripted plan, for the tests
+schema: 1
+study: team-fdr
+question: Do agent teams report false discoveries when each agent tests correctly?
+units:
+  per_world: 40        # items in each round
+rounds:
+  count: 5
+  stage: scripted
+budget:
+  trial_usd: PILOT
+  stage_usd: PILOT
+record: [any_false_finding, recall, turns, calls]
+correlate:
+  registered:
+    - [turns, any_false_finding]
+  explore: all
+  by: [dataset]
+  points: item
+`;
+export const scriptedReport = (over: Partial<PlanReport> = {}): PlanReport => ({
+  study: "team-fdr", stage: "scripted", rounds: 5, trials_per_round: 48, trials_total: 240, conditions: 6, models: 1,
+  datasets: [
+    { name: "scripted_code", world: "executable", units: 20, trials: 120, available: 40, on_machine: true, pinned: true, gated: false, problem: null },
+    { name: "scripted_text_no_checksum", world: "grounded", units: 20, trials: 120, available: null, on_machine: false, pinned: false, gated: false, problem: "Not on this server yet." },
+  ],
+  calls: { at_least: 480, basis: "One call for each agent and trial, without retries." }, estimate: { usd: null, basis: "" }, caps: { trial_usd: null, round_usd: null, total_usd: null },
+  detectable: [{ contrast: "H1", units: 40, difference: 0.25, power: 0.8, alpha: 0.05 / 3, basis: "Exact McNemar test, if the two conditions disagree on a third of the items." }],
+  correlations: { registered: 1, exploratory: 5, refused: [{ pair: ["flags", "turns"], why: "flags is not recorded by this plan." }] }, record: ["any_false_finding", "recall", "turns", "calls"],
+  pilot_values: ["budget.trial_usd", "budget.stage_usd"], warnings: ["Two datasets give fewer than 30 items each, so a result for one of them alone says little."], ...over,
+});
+export const scriptedPlan = (over: Partial<Plan> = {}): Plan => ({ text: scriptedPlanText, version: 1, sha256: HASH, frozen_at: null, report: scriptedReport(), ...over });
+export const scriptedPlanCheck = (over: Partial<PlanCheck> = {}): PlanCheck => ({ ok: true, problems: [], sha256: HASH, report: scriptedReport(), ...over });
+export const scriptedExamples: PlanExample[] = [
+  { name: "team-small", title: "Small scripted trial run", study_key: "team-fdr", text: "# scripted example\nstudy: team-fdr\nrounds: 2\n" },
+  { name: "oversight-many", title: "Many datasets", study_key: "oversight-authority", text: "study: oversight-authority\n" },
+];
 
 type Answer = unknown | ((init: RequestInit, url: URL) => unknown);
 /** Answers for the whole Lab API by "METHOD path". Values may be a Response for error cases. */
@@ -241,6 +393,16 @@ export function scriptedLabApi(over: Record<string, Answer> = {}) {
     "GET /checks": scriptedMixedChecks,
     "POST /checks/run": scriptedMixedChecks,
     "GET /datasets": { datasets: scriptedDatasets },
+    "GET /datasets/fetch": { jobs: [] },
+    "GET /studies/s1/rounds": { series: [] },
+    "POST /studies/s1/rounds/preview": (init: RequestInit) => scriptedPreview(JSON.parse(String(init.body)) as RoundsRequest),
+    "GET /rounds/q1/results": scriptedSeriesResults(),
+    "GET /studies/s1/correlations/measures": scriptedMeasures,
+    "GET /studies/s1/correlations": scriptedCorrelations(),
+    "GET /studies/s1/correlations/points": (_init: RequestInit, url: URL) => scriptedPoints(url.searchParams.get("x")!, url.searchParams.get("y")!),
+    "GET /studies/s1/plan": scriptedPlan(),
+    "POST /studies/s1/plan/validate": scriptedPlanCheck(),
+    "GET /plan-examples": { examples: scriptedExamples },
     "POST /simulate": (init: RequestInit) => scriptedSimulation(JSON.parse(String(init.body)) as SimulationParams),
     ...Object.fromEntries((["scripted", "smoke", "pilot", "confirm", "replicate"] as const).map((s) => [`GET /studies/s1/stages/${s}/gate`, scriptedGate()])),
     ...over,

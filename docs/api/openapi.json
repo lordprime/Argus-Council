@@ -2720,7 +2720,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PlanIn"
+                "$ref": "#/components/schemas/argus__api__schemas__PlanIn"
               }
             }
           },
@@ -9376,6 +9376,23 @@
             }
           },
           {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dataset"
+            }
+          },
+          {
             "name": "state",
             "in": "query",
             "required": false,
@@ -9961,7 +9978,7 @@
           "research"
         ],
         "summary": "Stream",
-        "description": "Server-sent ``progress`` events, each a stage's current state, until no stage is running.",
+        "description": "Server-sent ``progress`` events, each a stage's current state, until no stage is running and no\nfurther round is to come.",
         "operationId": "stream_api_v1_research_studies__study_id__stream_get",
         "security": [
           {
@@ -10107,6 +10124,1426 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/research/datasets/fetch": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "List Fetches",
+        "description": "The downloads since this server started, the newest one of each benchmark.",
+        "operationId": "list_fetches_api_v1_research_datasets_fetch_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FetchJobsOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/research/datasets/{name}/fetch": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Fetch Dataset",
+        "description": "Download one benchmark from its source and compute its checksum. One that is here is only checked,\nand one that needs a person's own access says so (``by_hand``).",
+        "operationId": "fetch_dataset_api_v1_research_datasets__name__fetch_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FetchJobsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/datasets/fetch": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Fetch Datasets",
+        "description": "Download every open benchmark the study can draw from that is not on this machine yet.",
+        "operationId": "fetch_datasets_api_v1_research_studies__study_id__datasets_fetch_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FetchJobsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/rounds/preview": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Preview Rounds",
+        "description": "What the rounds would be and cost, every reason why the first cannot start, and why a later one\nnever could. Without a cap in the request its absence is no reason: it is given with the start.",
+        "operationId": "preview_rounds_api_v1_research_studies__study_id__rounds_preview_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundsIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundsPreviewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/rounds": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Start Rounds",
+        "description": "Start the rounds. The worker runs them one after the other. Repeating the call with the same\nIdempotency-Key starts nothing twice.",
+        "operationId": "start_rounds_api_v1_research_studies__study_id__rounds_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundsIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "List Rounds",
+        "description": "Every start of rounds, the newest first.",
+        "operationId": "list_rounds_api_v1_research_studies__study_id__rounds_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesListOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/rounds/{series_id}/stop": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Stop Rounds",
+        "description": "Start no more rounds. The current one finishes, or stops where it is; it can go on later.",
+        "operationId": "stop_rounds_api_v1_research_rounds__series_id__stop_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "series_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Series Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundsStopIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/rounds/{series_id}/resume": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Resume Rounds",
+        "description": "Go on: first with the round that was interrupted, then with the rest. ``max_usd`` replaces the cap\nof all rounds together.",
+        "operationId": "resume_rounds_api_v1_research_rounds__series_id__resume_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "series_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Series Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundsResumeIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/rounds/{series_id}/add": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Add Rounds",
+        "description": "More rounds. Beyond what a frozen protocol plans they are a deviation, recorded with its reason.",
+        "operationId": "add_rounds_api_v1_research_rounds__series_id__add_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "series_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Series Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundsAddIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/rounds/{series_id}/results": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Round Results",
+        "description": "Every number in every round and how far it moves, as computed last. Closed (``blinded``) while a\nconfirmatory round has trials to run.",
+        "operationId": "round_results_api_v1_research_rounds__series_id__results_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "series_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Series Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesResultsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/rounds/{series_id}/results/compute": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Compute Round Results",
+        "description": "Compute the results of every complete round that has none, or old ones, and set them side by side.",
+        "operationId": "compute_round_results_api_v1_research_rounds__series_id__results_compute_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "series_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Series Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesResultsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/rounds/{series_id}/export": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Export Rounds",
+        "operationId": "export_rounds_api_v1_research_rounds__series_id__export_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "series_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Series Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bundles of all rounds, and their summary",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/correlations/measures": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "List Measures",
+        "description": "What was measured in a stage, and what one point of a correlation can be.",
+        "operationId": "list_measures_api_v1_research_studies__study_id__correlations_measures_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          },
+          {
+            "name": "stage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "scripted",
+                    "smoke",
+                    "pilot",
+                    "confirm",
+                    "replicate"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default: the running stage, else the latest one",
+              "title": "Stage"
+            },
+            "description": "Default: the running stage, else the latest one"
+          },
+          {
+            "name": "repeat",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 999,
+              "minimum": 0,
+              "default": 0,
+              "title": "Repeat"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeasuresOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/correlations/compute": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Compute Correlations",
+        "description": "Correlate measures of the stored trials. Only what a frozen protocol names is registered; whatever\nis asked for here is exploratory and corrected over all that was asked for. Earlier rows are kept.",
+        "operationId": "compute_correlations_api_v1_research_studies__study_id__correlations_compute_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrelateIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrelationsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/correlations": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Get Correlations",
+        "description": "The newest answer to each request that was computed, the newest first.",
+        "operationId": "get_correlations_api_v1_research_studies__study_id__correlations_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          },
+          {
+            "name": "stage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "scripted",
+                    "smoke",
+                    "pilot",
+                    "confirm",
+                    "replicate"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default: the running stage, else the latest one",
+              "title": "Stage"
+            },
+            "description": "Default: the running stage, else the latest one"
+          },
+          {
+            "name": "repeat",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 999,
+              "minimum": 0,
+              "default": 0,
+              "title": "Repeat"
+            }
+          },
+          {
+            "name": "series_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Every round of these, side by side",
+              "title": "Series Id"
+            },
+            "description": "Every round of these, side by side"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrelationsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/correlations/points": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Correlation Points",
+        "description": "The points behind one correlation: at most 2,000, spread over all of them, and how many there are.",
+        "operationId": "correlation_points_api_v1_research_studies__study_id__correlations_points_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          },
+          {
+            "name": "x",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "title": "X"
+            }
+          },
+          {
+            "name": "y",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "title": "Y"
+            }
+          },
+          {
+            "name": "stage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "scripted",
+                    "smoke",
+                    "pilot",
+                    "confirm",
+                    "replicate"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default: the running stage, else the latest one",
+              "title": "Stage"
+            },
+            "description": "Default: the running stage, else the latest one"
+          },
+          {
+            "name": "repeat",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 999,
+              "minimum": 0,
+              "default": 0,
+              "title": "Repeat"
+            }
+          },
+          {
+            "name": "points",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "item",
+                "dataset",
+                "round",
+                "model",
+                "condition"
+              ],
+              "type": "string",
+              "default": "item",
+              "title": "Points"
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "dataset",
+                    "model",
+                    "condition"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "By"
+            }
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 270
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Level"
+            }
+          },
+          {
+            "name": "within",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Trials, less the mean of their item",
+              "default": false,
+              "title": "Within"
+            },
+            "description": "Trials, less the mean of their item"
+          },
+          {
+            "name": "condition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Condition"
+            }
+          },
+          {
+            "name": "series_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Every round of these, side by side",
+              "title": "Series Id"
+            },
+            "description": "Every round of these, side by side"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PointsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/correlations/export": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Export Correlations",
+        "description": "One row per trial with every measure, the stored correlations, and a script that works them out\nagain in R.",
+        "operationId": "export_correlations_api_v1_research_studies__study_id__correlations_export_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          },
+          {
+            "name": "stage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "scripted",
+                    "smoke",
+                    "pilot",
+                    "confirm",
+                    "replicate"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default: the running stage, else the latest one",
+              "title": "Stage"
+            },
+            "description": "Default: the running stage, else the latest one"
+          },
+          {
+            "name": "repeat",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 999,
+              "minimum": 0,
+              "default": 0,
+              "title": "Repeat"
+            }
+          },
+          {
+            "name": "series_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Every round of these, side by side",
+              "title": "Series Id"
+            },
+            "description": "Every round of these, side by side"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The data, the correlations and an R script",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/plan/validate": {
+      "post": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Validate Plan",
+        "description": "What a plan comes to, or every problem in it with its line. Nothing is stored.",
+        "operationId": "validate_plan_api_v1_research_studies__study_id__plan_validate_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/argus__api__v1__research_plan__PlanIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanChecked"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/plan": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Get Plan",
+        "description": "The study's newest protocol as a plan file: the text it was saved from, or all of it written out.",
+        "operationId": "get_plan_api_v1_research_studies__study_id__plan_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Put Plan",
+        "description": "Make the plan the study's draft protocol. A refusal has every problem in ``details.problems``.",
+        "operationId": "put_plan_api_v1_research_studies__study_id__plan_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/argus__api__v1__research_plan__PlanIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/studies/{study_id}/plan.yaml": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Download Plan",
+        "operationId": "download_plan_api_v1_research_studies__study_id__plan_yaml_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "study_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Study Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The plan as a file",
+            "content": {
+              "text/yaml": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/research/plan-examples": {
+      "get": {
+        "tags": [
+          "research"
+        ],
+        "summary": "Plan Examples",
+        "description": "The plans that come with the Lab. Each explains itself.",
+        "operationId": "plan_examples_api_v1_research_plan_examples_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanExamplesOut"
                 }
               }
             }
@@ -10528,6 +11965,87 @@
           "metrics"
         ],
         "title": "AggregatesOut"
+      },
+      "AgreementOut": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "condition": {
+            "type": "string",
+            "title": "Condition"
+          },
+          "model_key": {
+            "type": "string",
+            "title": "Model Key"
+          },
+          "icc": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icc"
+          },
+          "ci_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci Low"
+          },
+          "ci_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci High"
+          },
+          "units": {
+            "type": "integer",
+            "title": "Units"
+          },
+          "rounds": {
+            "type": "integer",
+            "title": "Rounds"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome",
+          "condition",
+          "model_key",
+          "icc",
+          "ci_low",
+          "ci_high",
+          "units",
+          "rounds",
+          "note"
+        ],
+        "title": "AgreementOut"
       },
       "AnchorIn": {
         "properties": {
@@ -10964,6 +12482,53 @@
         "title": "AutoModeIn",
         "description": "Switch a live run's auto mode; a flag left out keeps its current value."
       },
+      "BasisOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "item",
+              "dataset",
+              "round",
+              "model",
+              "condition"
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Why"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "n",
+          "available",
+          "why"
+        ],
+        "title": "BasisOut"
+      },
       "Body_import_skill_api_v1_skills_import_post": {
         "properties": {
           "file": {
@@ -11080,6 +12645,21 @@
             ],
             "title": "Stage Usd",
             "default": "PILOT"
+          },
+          "total_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "const": "PILOT"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Usd"
           }
         },
         "additionalProperties": false,
@@ -11835,6 +13415,530 @@
         ],
         "title": "Contrast"
       },
+      "CorrelateIn": {
+        "properties": {
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "scripted",
+                  "smoke",
+                  "pilot",
+                  "confirm",
+                  "replicate"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "repeat": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Repeat",
+            "default": 0
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Id"
+          },
+          "pairs": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "planned",
+                  "all"
+                ]
+              },
+              {
+                "items": {
+                  "prefixItems": [
+                    {
+                      "type": "string",
+                      "maxLength": 80,
+                      "minLength": 1
+                    },
+                    {
+                      "type": "string",
+                      "maxLength": 80,
+                      "minLength": 1
+                    }
+                  ],
+                  "type": "array",
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "type": "array"
+              }
+            ],
+            "maxLength": 200,
+            "title": "Pairs"
+          },
+          "by": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "dataset",
+                "round",
+                "model",
+                "condition"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "By"
+          },
+          "points": {
+            "type": "string",
+            "enum": [
+              "item",
+              "dataset",
+              "round",
+              "model",
+              "condition"
+            ],
+            "title": "Points",
+            "default": "item"
+          },
+          "within": {
+            "type": "boolean",
+            "title": "Within",
+            "default": false
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 80,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 100,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conditions"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "pearson",
+                    "spearman"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "correction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "holm",
+                  "benjamini_hochberg",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pairs"
+        ],
+        "title": "CorrelateIn",
+        "description": "What to correlate. ``planned`` computes what the protocol names, as the protocol says, so nothing\nelse can be set with it. Anything asked for here is exploratory."
+      },
+      "CorrelatePlan": {
+        "properties": {
+          "registered": {
+            "items": {
+              "$ref": "#/components/schemas/Pair"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Registered"
+          },
+          "explore": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "all"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Pair"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explore"
+          },
+          "by": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "dataset",
+                "round",
+                "model",
+                "condition"
+              ]
+            },
+            "type": "array",
+            "title": "By"
+          },
+          "points": {
+            "type": "string",
+            "enum": [
+              "item",
+              "dataset",
+              "round",
+              "model",
+              "condition"
+            ],
+            "title": "Points",
+            "default": "item"
+          },
+          "method": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "pearson",
+                "spearman"
+              ]
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Method"
+          },
+          "correction": {
+            "type": "string",
+            "enum": [
+              "holm",
+              "benjamini_hochberg",
+              "none"
+            ],
+            "title": "Correction",
+            "default": "holm"
+          },
+          "explore_correction": {
+            "type": "string",
+            "enum": [
+              "holm",
+              "benjamini_hochberg"
+            ],
+            "title": "Explore Correction",
+            "default": "benjamini_hochberg"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CorrelatePlan",
+        "description": "Which correlations a round computes. The pairs under ``registered`` are part of the protocol\nonce it is frozen. ``explore`` is exploratory for good, and corrected over all of its pairs."
+      },
+      "CorrelationRow": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "family_id": {
+            "type": "string",
+            "title": "Family Id"
+          },
+          "x": {
+            "type": "string",
+            "title": "X"
+          },
+          "y": {
+            "type": "string",
+            "title": "Y"
+          },
+          "x_label": {
+            "type": "string",
+            "title": "X Label"
+          },
+          "y_label": {
+            "type": "string",
+            "title": "Y Label"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "pearson",
+              "spearman",
+              "phi",
+              "point_biserial",
+              "repeated_measures"
+            ],
+            "title": "Method"
+          },
+          "points": {
+            "type": "string",
+            "enum": [
+              "item",
+              "dataset",
+              "round",
+              "model",
+              "condition"
+            ],
+            "title": "Points"
+          },
+          "within": {
+            "type": "boolean",
+            "title": "Within"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SplitOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "ci_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci Low"
+          },
+          "ci_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci High"
+          },
+          "p_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Value"
+          },
+          "p_adjusted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Adjusted"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "refused": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refused"
+          },
+          "registered": {
+            "type": "boolean",
+            "title": "Registered"
+          },
+          "data_class": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "pilot",
+              "confirmatory",
+              "replication"
+            ],
+            "title": "Data Class"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/argus__research__correlation_models__RoundValue"
+            },
+            "type": "array",
+            "title": "Rounds"
+          },
+          "trial_set_hash": {
+            "type": "string",
+            "title": "Trial Set Hash"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "family_id",
+          "x",
+          "y",
+          "x_label",
+          "y_label",
+          "method",
+          "points",
+          "within",
+          "split",
+          "estimate",
+          "ci_low",
+          "ci_high",
+          "p_value",
+          "p_adjusted",
+          "n",
+          "refused",
+          "registered",
+          "data_class",
+          "rounds",
+          "trial_set_hash"
+        ],
+        "title": "CorrelationRow",
+        "description": "``n`` counts points: items for ``within``. With ``series_id`` the numbers are those of the first\nround that has the row, and ``rounds`` puts every round beside them; no round is added to another."
+      },
+      "CorrelationsOut": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "smoke",
+              "pilot",
+              "confirm",
+              "replicate"
+            ],
+            "title": "Stage"
+          },
+          "repeat": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Id"
+          },
+          "data_class": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "pilot",
+              "confirmatory",
+              "replication"
+            ],
+            "title": "Data Class"
+          },
+          "blinded": {
+            "type": "boolean",
+            "title": "Blinded"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale"
+          },
+          "families": {
+            "items": {
+              "$ref": "#/components/schemas/FamilyOut"
+            },
+            "type": "array",
+            "title": "Families"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CorrelationRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stage",
+          "repeat",
+          "series_id",
+          "data_class",
+          "blinded",
+          "stale",
+          "families",
+          "rows"
+        ],
+        "title": "CorrelationsOut"
+      },
       "CouncilIn": {
         "properties": {
           "name": {
@@ -12169,6 +14273,55 @@
           "note": {
             "type": "string",
             "title": "Note"
+          },
+          "world": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "World"
+          },
+          "witness": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "public_tests",
+                  "quoted_span",
+                  "shown_working",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Witness"
+          },
+          "on_machine": {
+            "type": "boolean",
+            "title": "On Machine",
+            "default": false
+          },
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytes"
+          },
+          "fetchable": {
+            "type": "boolean",
+            "title": "Fetchable",
+            "default": false
           }
         },
         "type": "object",
@@ -12216,6 +14369,61 @@
           "password"
         ],
         "title": "DeleteAccountIn"
+      },
+      "Detectable": {
+        "properties": {
+          "contrast": {
+            "type": "string",
+            "title": "Contrast"
+          },
+          "units": {
+            "type": "integer",
+            "title": "Units"
+          },
+          "difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          },
+          "measure": {
+            "type": "string",
+            "enum": [
+              "share",
+              "sd"
+            ],
+            "title": "Measure",
+            "description": "What ``difference`` is: a share of the items, or standard deviations of the difference"
+          },
+          "power": {
+            "type": "number",
+            "title": "Power"
+          },
+          "alpha": {
+            "type": "number",
+            "title": "Alpha"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis"
+          }
+        },
+        "type": "object",
+        "required": [
+          "contrast",
+          "units",
+          "difference",
+          "measure",
+          "power",
+          "alpha",
+          "basis"
+        ],
+        "title": "Detectable"
       },
       "DeviationIn": {
         "properties": {
@@ -12321,6 +14529,51 @@
         ],
         "title": "ExportIn"
       },
+      "FamilyOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "registered": {
+            "type": "boolean",
+            "title": "Registered"
+          },
+          "correction": {
+            "type": "string",
+            "enum": [
+              "holm",
+              "benjamini_hochberg",
+              "none"
+            ],
+            "title": "Correction"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "computed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Computed At"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "registered",
+          "correction",
+          "size",
+          "computed_at",
+          "text"
+        ],
+        "title": "FamilyOut",
+        "description": "Correlations that were corrected together, and what they may be used for."
+      },
       "FeatureOut": {
         "properties": {
           "key": {
@@ -12412,6 +14665,120 @@
           "enabled"
         ],
         "title": "FeaturePatch"
+      },
+      "FetchJob": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "failed",
+              "by_hand"
+            ],
+            "title": "State"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes",
+            "default": 0
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "known": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "state"
+        ],
+        "title": "FetchJob"
+      },
+      "FetchJobsOut": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/FetchJob"
+            },
+            "type": "array",
+            "title": "Jobs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "jobs"
+        ],
+        "title": "FetchJobsOut"
       },
       "FreezeIn": {
         "properties": {
@@ -13039,6 +15406,40 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Params"
+          },
+          "rounds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoundsPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "record": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record"
+          },
+          "correlate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CorrelatePlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -13460,6 +15861,100 @@
           "sufficient"
         ],
         "title": "MeanOut"
+      },
+      "MeasureOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "number",
+              "binary",
+              "category"
+            ],
+            "title": "Kind"
+          },
+          "levels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Levels"
+          },
+          "units": {
+            "type": "integer",
+            "title": "Units"
+          },
+          "constant": {
+            "type": "boolean",
+            "title": "Constant"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "kind",
+          "levels",
+          "units",
+          "constant"
+        ],
+        "title": "MeasureOut"
+      },
+      "MeasuresOut": {
+        "properties": {
+          "measures": {
+            "items": {
+              "$ref": "#/components/schemas/MeasureOut"
+            },
+            "type": "array",
+            "title": "Measures"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/BasisOut"
+            },
+            "type": "array",
+            "title": "Points"
+          },
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Datasets"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Models"
+          },
+          "conditions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Conditions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "measures",
+          "points",
+          "datasets",
+          "models",
+          "conditions"
+        ],
+        "title": "MeasuresOut"
       },
       "MemberIn": {
         "properties": {
@@ -14148,6 +16643,67 @@
         ],
         "title": "PacksOut"
       },
+      "Pair": {
+        "properties": {
+          "x": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "X"
+          },
+          "y": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Y"
+          },
+          "points": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "item",
+                  "dataset",
+                  "round",
+                  "model",
+                  "condition"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points"
+          },
+          "within": {
+            "type": "boolean",
+            "title": "Within",
+            "default": false
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conditions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "Pair",
+        "description": "Two recorded measures to correlate. ``[a, b]`` is short for ``{x: a, y: b}``."
+      },
       "PairOutcomeOut": {
         "properties": {
           "kind": {
@@ -14239,120 +16795,617 @@
         ],
         "title": "PasswordIn"
       },
-      "PlanIn": {
+      "PlanCalls": {
         "properties": {
-          "topic": {
-            "type": "string",
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Topic"
-          },
-          "description": {
-            "type": "string",
-            "maxLength": 20000,
-            "title": "Description",
-            "default": ""
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "general",
-              "research",
-              "coding",
-              "chat"
-            ],
-            "title": "Mode",
-            "default": "general"
-          },
-          "max_size": {
-            "type": "integer",
-            "maximum": 12.0,
-            "minimum": 1.0,
-            "title": "Max Size",
-            "default": 12
-          },
-          "provider": {
+          "at_least": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 64
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Provider",
-            "description": "The user's preferred provider"
+            "title": "At Least"
           },
-          "model": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 120
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model"
-          },
-          "auto_council": {
-            "type": "boolean",
-            "title": "Auto Council",
-            "default": true
-          },
-          "auto_models": {
-            "type": "boolean",
-            "title": "Auto Models",
-            "default": true
-          },
-          "roles": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array",
-                "maxItems": 64
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Roles",
-            "description": "Fixed roles (only pick models)"
-          },
-          "model_strategy": {
+          "basis": {
             "type": "string",
-            "enum": [
-              "quality",
-              "balanced",
-              "economy"
-            ],
-            "title": "Model Strategy",
-            "description": "How model choice trades competence against cost",
-            "default": "balanced"
-          },
-          "budget_usd": {
-            "anyOf": [
-              {
-                "type": "number",
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Budget Usd",
-            "description": "The run's dollar budget the council is fitted to (null: none)",
-            "default": 5.0
+            "title": "Basis"
           }
         },
         "type": "object",
         "required": [
-          "topic"
+          "at_least",
+          "basis"
         ],
-        "title": "PlanIn"
+        "title": "PlanCalls"
+      },
+      "PlanCaps": {
+        "properties": {
+          "trial_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Usd"
+          },
+          "round_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round Usd"
+          },
+          "total_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Usd"
+          }
+        },
+        "type": "object",
+        "required": [
+          "trial_usd",
+          "round_usd",
+          "total_usd"
+        ],
+        "title": "PlanCaps"
+      },
+      "PlanChecked": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/PlanProblem"
+            },
+            "type": "array",
+            "title": "Problems"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256",
+            "description": "The hash the protocol would have"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "problems",
+          "sha256",
+          "report"
+        ],
+        "title": "PlanChecked"
+      },
+      "PlanCorrelations": {
+        "properties": {
+          "registered": {
+            "type": "integer",
+            "title": "Registered",
+            "description": "Named pairs that can be computed, as far as the plan shows it"
+          },
+          "exploratory": {
+            "type": "integer",
+            "title": "Exploratory",
+            "description": "Explored pairs, those with a benchmark or a world on one side included. A pair whose numbers turn out not to vary is left out when it is computed"
+          },
+          "looks": {
+            "type": "integer",
+            "title": "Looks",
+            "description": "How often a pair is computed in one round: over everything, and once inside every benchmark, model or condition the plan splits by"
+          },
+          "refused": {
+            "items": {
+              "$ref": "#/components/schemas/RefusedPair"
+            },
+            "type": "array",
+            "title": "Refused"
+          }
+        },
+        "type": "object",
+        "required": [
+          "registered",
+          "exploratory",
+          "looks",
+          "refused"
+        ],
+        "title": "PlanCorrelations"
+      },
+      "PlanDataset": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "world": {
+            "type": "string",
+            "title": "World"
+          },
+          "units": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Units"
+          },
+          "trials": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trials"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available"
+          },
+          "on_machine": {
+            "type": "boolean",
+            "title": "On Machine"
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned"
+          },
+          "gated": {
+            "type": "boolean",
+            "title": "Gated"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "world",
+          "units",
+          "trials",
+          "available",
+          "on_machine",
+          "pinned",
+          "gated"
+        ],
+        "title": "PlanDataset"
+      },
+      "PlanEstimate": {
+        "properties": {
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis"
+          }
+        },
+        "type": "object",
+        "required": [
+          "usd",
+          "basis"
+        ],
+        "title": "PlanEstimate"
+      },
+      "PlanExample": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "study_key": {
+            "type": "string",
+            "title": "Study Key"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "study_key",
+          "text"
+        ],
+        "title": "PlanExample"
+      },
+      "PlanExamplesOut": {
+        "properties": {
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/PlanExample"
+            },
+            "type": "array",
+            "title": "Examples"
+          }
+        },
+        "type": "object",
+        "required": [
+          "examples"
+        ],
+        "title": "PlanExamplesOut"
+      },
+      "PlanOut": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "frozen_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frozen At"
+          },
+          "report": {
+            "$ref": "#/components/schemas/PlanReport"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "version",
+          "sha256",
+          "frozen_at",
+          "report"
+        ],
+        "title": "PlanOut"
+      },
+      "PlanProblem": {
+        "properties": {
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "line",
+          "column",
+          "path",
+          "text"
+        ],
+        "title": "PlanProblem"
+      },
+      "PlanReport": {
+        "properties": {
+          "study": {
+            "type": "string",
+            "title": "Study"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "smoke",
+              "pilot",
+              "confirm",
+              "replicate"
+            ],
+            "title": "Stage"
+          },
+          "rounds": {
+            "type": "integer",
+            "title": "Rounds"
+          },
+          "trials_per_round": {
+            "type": "integer",
+            "title": "Trials Per Round"
+          },
+          "trials_total": {
+            "type": "integer",
+            "title": "Trials Total"
+          },
+          "conditions": {
+            "type": "integer",
+            "title": "Conditions"
+          },
+          "models": {
+            "type": "integer",
+            "title": "Models"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/PlanDataset"
+            },
+            "type": "array",
+            "title": "Datasets"
+          },
+          "calls": {
+            "$ref": "#/components/schemas/PlanCalls"
+          },
+          "estimate": {
+            "$ref": "#/components/schemas/PlanEstimate"
+          },
+          "caps": {
+            "$ref": "#/components/schemas/PlanCaps"
+          },
+          "detectable": {
+            "items": {
+              "$ref": "#/components/schemas/Detectable"
+            },
+            "type": "array",
+            "title": "Detectable"
+          },
+          "correlations": {
+            "$ref": "#/components/schemas/PlanCorrelations"
+          },
+          "record": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Record"
+          },
+          "pilot_values": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pilot Values"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "study",
+          "stage",
+          "rounds",
+          "trials_per_round",
+          "trials_total",
+          "conditions",
+          "models",
+          "datasets",
+          "calls",
+          "estimate",
+          "caps",
+          "detectable",
+          "correlations",
+          "record",
+          "pilot_values",
+          "warnings"
+        ],
+        "title": "PlanReport"
+      },
+      "PlannedRoundOut": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "smoke",
+              "pilot",
+              "confirm",
+              "replicate"
+            ],
+            "title": "Stage"
+          },
+          "repeat": {
+            "type": "integer",
+            "title": "Repeat"
+          },
+          "data_class": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "pilot",
+              "confirmatory",
+              "replication"
+            ],
+            "title": "Data Class"
+          },
+          "trials": {
+            "type": "integer",
+            "title": "Trials"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "stage",
+          "repeat",
+          "data_class",
+          "trials"
+        ],
+        "title": "PlannedRoundOut"
+      },
+      "PointOut": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "x": {
+            "type": "number",
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "title": "Y"
+          },
+          "group": {
+            "type": "string",
+            "title": "Group"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "x",
+          "y",
+          "group"
+        ],
+        "title": "PointOut"
+      },
+      "PointsOut": {
+        "properties": {
+          "x": {
+            "type": "string",
+            "title": "X"
+          },
+          "y": {
+            "type": "string",
+            "title": "Y"
+          },
+          "x_label": {
+            "type": "string",
+            "title": "X Label"
+          },
+          "y_label": {
+            "type": "string",
+            "title": "Y Label"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/PointOut"
+            },
+            "type": "array",
+            "title": "Points"
+          },
+          "shown": {
+            "type": "integer",
+            "title": "Shown"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "x_label",
+          "y_label",
+          "points",
+          "shown",
+          "total"
+        ],
+        "title": "PointsOut"
       },
       "Primary": {
         "properties": {
@@ -15215,6 +18268,24 @@
         ],
         "title": "RefreshIn"
       },
+      "RefusedPair": {
+        "properties": {
+          "pair": {
+            "type": "string",
+            "title": "Pair"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pair",
+          "why"
+        ],
+        "title": "RefusedPair"
+      },
       "RegisterIn": {
         "properties": {
           "email": {
@@ -15760,7 +18831,7 @@
           "trial_ids_url"
         ],
         "title": "ResultRow",
-        "description": "One computed number. ``kind`` is primary, secondary or exploratory for a comparison, and rate or\nshare for one condition by itself."
+        "description": "One computed number. ``kind`` is primary, secondary or exploratory for a comparison, and rate or\nshare for one condition by itself. ``by_dataset`` is one of these in one dataset (``detail.of``,\n``detail.dataset``), and ``heterogeneity`` how much an effect differs between datasets\n(``detail.datasets``). Correlations have routes of their own."
       },
       "ResultsOut": {
         "properties": {
@@ -15901,6 +18972,244 @@
         },
         "type": "object",
         "title": "RetentionRunIn"
+      },
+      "RoundsAddIn": {
+        "properties": {
+          "rounds": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Rounds"
+          },
+          "max_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Usd"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 5000,
+            "title": "Reason",
+            "description": "Needed when a frozen protocol plans fewer rounds",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rounds"
+        ],
+        "title": "RoundsAddIn"
+      },
+      "RoundsIn": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "smoke",
+              "pilot",
+              "confirm",
+              "replicate"
+            ],
+            "title": "Stage",
+            "description": "Of the first round. After a confirmatory one the others replicate it"
+          },
+          "rounds": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Rounds"
+          },
+          "units": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Units",
+            "description": "Units per world"
+          },
+          "max_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Usd"
+          },
+          "round_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round Usd"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 5000,
+            "title": "Reason",
+            "description": "Needed when a frozen protocol plans fewer rounds",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "rounds"
+        ],
+        "title": "RoundsIn",
+        "description": "``max_usd`` caps all rounds together, ``round_usd`` each of them. Left out, the protocol's hold."
+      },
+      "RoundsPlan": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Count"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "smoke",
+              "pilot",
+              "confirm",
+              "replicate"
+            ],
+            "title": "Stage",
+            "default": "confirm"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "count"
+        ],
+        "title": "RoundsPlan",
+        "description": "How often one start runs the whole design. Rounds show how much a result moves between runs;\nthey are never added up into a larger sample. Rounds after a confirmatory one are replications."
+      },
+      "RoundsPreviewOut": {
+        "properties": {
+          "can_start": {
+            "type": "boolean",
+            "title": "Can Start"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonOut"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedRoundOut"
+            },
+            "type": "array",
+            "title": "Rounds"
+          },
+          "trials_total": {
+            "type": "integer",
+            "title": "Trials Total"
+          },
+          "estimate": {
+            "$ref": "#/components/schemas/EstimateOut"
+          },
+          "cap_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap Usd"
+          }
+        },
+        "type": "object",
+        "required": [
+          "can_start",
+          "reasons",
+          "rounds",
+          "trials_total",
+          "estimate",
+          "cap_usd"
+        ],
+        "title": "RoundsPreviewOut"
+      },
+      "RoundsResumeIn": {
+        "properties": {
+          "max_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Usd"
+          },
+          "round_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round Usd"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RoundsResumeIn"
+      },
+      "RoundsStopIn": {
+        "properties": {
+          "after_round": {
+            "type": "boolean",
+            "title": "After Round",
+            "description": "False: stop the current round too",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RoundsStopIn"
       },
       "RunDetail": {
         "properties": {
@@ -16875,6 +20184,193 @@
         "type": "object",
         "title": "SelfTestState"
       },
+      "SeriesListOut": {
+        "properties": {
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesOut"
+            },
+            "type": "array",
+            "title": "Series"
+          }
+        },
+        "type": "object",
+        "required": [
+          "series"
+        ],
+        "title": "SeriesListOut"
+      },
+      "SeriesOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "smoke",
+              "pilot",
+              "confirm",
+              "replicate"
+            ],
+            "title": "Stage"
+          },
+          "rounds": {
+            "type": "integer",
+            "title": "Rounds"
+          },
+          "added_rounds": {
+            "type": "integer",
+            "title": "Added Rounds"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "stopping",
+              "stopped",
+              "complete"
+            ],
+            "title": "State"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "units": {
+            "type": "integer",
+            "title": "Units"
+          },
+          "cap_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap Usd"
+          },
+          "spent_usd": {
+            "type": "number",
+            "title": "Spent Usd"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "same_items": {
+            "type": "boolean",
+            "title": "Same Items"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/StageInfo"
+            },
+            "type": "array",
+            "title": "Members"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "stage",
+          "rounds",
+          "added_rounds",
+          "state",
+          "note",
+          "units",
+          "cap_usd",
+          "spent_usd",
+          "started_at",
+          "finished_at",
+          "same_items",
+          "members"
+        ],
+        "title": "SeriesOut"
+      },
+      "SeriesResultsOut": {
+        "properties": {
+          "series_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Series Id"
+          },
+          "computed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed At"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale"
+          },
+          "blinded": {
+            "type": "boolean",
+            "title": "Blinded"
+          },
+          "same_items": {
+            "type": "boolean",
+            "title": "Same Items"
+          },
+          "contrasts": {
+            "items": {
+              "$ref": "#/components/schemas/SpreadOut"
+            },
+            "type": "array",
+            "title": "Contrasts"
+          },
+          "agreement": {
+            "items": {
+              "$ref": "#/components/schemas/AgreementOut"
+            },
+            "type": "array",
+            "title": "Agreement"
+          }
+        },
+        "type": "object",
+        "required": [
+          "series_id",
+          "computed_at",
+          "stale",
+          "blinded",
+          "same_items",
+          "contrasts",
+          "agreement"
+        ],
+        "title": "SeriesResultsOut"
+      },
       "SetupOut": {
         "properties": {
           "secret": {
@@ -17196,6 +20692,134 @@
         ],
         "title": "SpendOut"
       },
+      "SplitOut": {
+        "properties": {
+          "by": {
+            "type": "string",
+            "enum": [
+              "dataset",
+              "model",
+              "condition"
+            ],
+            "title": "By"
+          },
+          "level": {
+            "type": "string",
+            "title": "Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "by",
+          "level"
+        ],
+        "title": "SplitOut"
+      },
+      "SpreadOut": {
+        "properties": {
+          "contrast": {
+            "type": "string",
+            "title": "Contrast"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "secondary",
+              "descriptive"
+            ],
+            "title": "Kind"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "model_key": {
+            "type": "string",
+            "title": "Model Key"
+          },
+          "measure": {
+            "type": "string",
+            "enum": [
+              "difference",
+              "rate",
+              "share"
+            ],
+            "title": "Measure"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/argus__api__v1__research_rounds__RoundValue"
+            },
+            "type": "array",
+            "title": "Rounds"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "sd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sd"
+          }
+        },
+        "type": "object",
+        "required": [
+          "contrast",
+          "label",
+          "kind",
+          "outcome",
+          "model_key",
+          "measure",
+          "rounds",
+          "mean",
+          "low",
+          "high",
+          "sd"
+        ],
+        "title": "SpreadOut",
+        "description": "One number in every round. The rounds are never added up, so there is no interval of the mean."
+      },
       "StageInfo": {
         "properties": {
           "stage": {
@@ -17295,6 +20919,29 @@
           "blinded": {
             "type": "boolean",
             "title": "Blinded"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Id"
+          },
+          "round": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round"
           }
         },
         "type": "object",
@@ -18167,6 +21814,14 @@
             "type": "string",
             "title": "World"
           },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "stratum": {
+            "type": "string",
+            "title": "Stratum"
+          },
           "arm": {
             "type": "string",
             "title": "Arm"
@@ -18317,6 +21972,8 @@
           "id",
           "unit",
           "world",
+          "dataset",
+          "stratum",
           "arm",
           "model_key",
           "replicate",
@@ -18352,6 +22009,14 @@
           "world": {
             "type": "string",
             "title": "World"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "stratum": {
+            "type": "string",
+            "title": "Stratum"
           },
           "arm": {
             "type": "string",
@@ -18466,6 +22131,8 @@
           "id",
           "unit",
           "world",
+          "dataset",
+          "stratum",
           "arm",
           "model_key",
           "replicate",
@@ -18885,6 +22552,249 @@
           "seen_at"
         ],
         "title": "WorkerOut"
+      },
+      "argus__api__schemas__PlanIn": {
+        "properties": {
+          "topic": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Topic"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Description",
+            "default": ""
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "general",
+              "research",
+              "coding",
+              "chat"
+            ],
+            "title": "Mode",
+            "default": "general"
+          },
+          "max_size": {
+            "type": "integer",
+            "maximum": 12.0,
+            "minimum": 1.0,
+            "title": "Max Size",
+            "default": 12
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "The user's preferred provider"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "auto_council": {
+            "type": "boolean",
+            "title": "Auto Council",
+            "default": true
+          },
+          "auto_models": {
+            "type": "boolean",
+            "title": "Auto Models",
+            "default": true
+          },
+          "roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roles",
+            "description": "Fixed roles (only pick models)"
+          },
+          "model_strategy": {
+            "type": "string",
+            "enum": [
+              "quality",
+              "balanced",
+              "economy"
+            ],
+            "title": "Model Strategy",
+            "description": "How model choice trades competence against cost",
+            "default": "balanced"
+          },
+          "budget_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Usd",
+            "description": "The run's dollar budget the council is fitted to (null: none)",
+            "default": 5.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic"
+        ],
+        "title": "PlanIn"
+      },
+      "argus__api__v1__research_plan__PlanIn": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 200000,
+            "title": "Text",
+            "description": "The plan file"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "PlanIn"
+      },
+      "argus__api__v1__research_rounds__RoundValue": {
+        "properties": {
+          "round": {
+            "type": "integer",
+            "title": "Round"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "smoke",
+              "pilot",
+              "confirm",
+              "replicate"
+            ],
+            "title": "Stage"
+          },
+          "repeat": {
+            "type": "integer",
+            "title": "Repeat"
+          },
+          "data_class": {
+            "type": "string",
+            "enum": [
+              "scripted",
+              "pilot",
+              "confirmatory",
+              "replication"
+            ],
+            "title": "Data Class"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "ci_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci Low"
+          },
+          "ci_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci High"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          }
+        },
+        "type": "object",
+        "required": [
+          "round",
+          "stage",
+          "repeat",
+          "data_class",
+          "estimate",
+          "ci_low",
+          "ci_high",
+          "n"
+        ],
+        "title": "RoundValue"
+      },
+      "argus__research__correlation_models__RoundValue": {
+        "properties": {
+          "round": {
+            "type": "integer",
+            "title": "Round"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          }
+        },
+        "type": "object",
+        "required": [
+          "round",
+          "estimate",
+          "n"
+        ],
+        "title": "RoundValue"
       }
     },
     "securitySchemes": {

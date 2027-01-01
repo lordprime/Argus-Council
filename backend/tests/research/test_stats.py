@@ -223,3 +223,53 @@ def test_bad_inputs_are_refused():
         st.power_mcnemar(100, 0.3, 0.2, 0.05)
     with pytest.raises(ValueError, match="0 or 1"):
         st.net_value([0.5, 1], [1, 1])
+
+
+# ------------------------------------------------------------ agreement between rounds
+# Shrout and Fleiss, Psychological Bulletin 86 (1979), table 2: six targets, four judges.
+JUDGES = [[9, 2, 5, 8], [6, 1, 3, 2], [8, 4, 6, 8], [7, 1, 2, 6], [10, 5, 6, 9], [6, 2, 4, 7]]
+
+
+def test_intraclass_gives_the_example_of_shrout_and_fleiss():
+    found = st.intraclass(JUDGES)
+    assert [round(v, 2) for v in (found.one_way, found.absolute, found.consistency)] == [0.17, 0.29, 0.71]
+    # A shift of one judge is disagreement for the absolute form and none for the other.
+    moved = st.intraclass(np.add(JUDGES, [0, 0, 0, 100]))
+    assert moved.consistency == pytest.approx(found.consistency) and moved.absolute < 0.01
+    assert st.icc_absolute(JUDGES, 200, seed=1).icc == pytest.approx(found.absolute)
+
+
+def test_icc_finds_a_known_value_and_its_interval_covers_it():
+    """Scripted data: unit effects with variance 2, rounds 0.5, noise 1.5, so ICC(2,1) is 0.5."""
+    rng, near, covered = np.random.default_rng(20270102), [], 0
+    for seed in range(40):
+        rounds = math.sqrt(0.5) * rng.standard_normal(30)
+        x = (
+            math.sqrt(2) * rng.standard_normal((300, 1))
+            + rounds
+            + math.sqrt(1.5) * rng.standard_normal((300, 30))
+        )
+        near.append(st.intraclass(x).absolute)
+        # The interval is over units. Without round effects it has to cover the value it is for.
+        y = rng.standard_normal((150, 1)) + rng.standard_normal((150, 4))
+        found = st.icc_absolute(y, 500, seed)
+        covered += found.low <= 0.5 <= found.high
+    assert np.mean(near) == pytest.approx(0.5, abs=0.02)
+    assert covered >= 34  # 95% of 40, less what chance takes
+
+
+def test_icc_is_the_same_every_time_and_refuses_what_has_no_answer():
+    x = np.random.default_rng(3).integers(0, 2, size=(50, 3)).astype(float)
+    assert st.icc_absolute(x, 1000, 5) == st.icc_absolute(x, 1000, 5) != st.icc_absolute(x, 1000, 6)
+    found = st.icc_absolute(x, 1000, 5)
+    assert found.low <= found.icc <= found.high and (found.units, found.rounds) == (50, 3)
+    perfect = st.icc_absolute([[0, 0]] * 11 + [[1, 1]], 1000, 1)
+    assert perfect.icc == pytest.approx(1) and perfect.undefined > 0  # draws without the one that differs
+    for bad, text in (
+        (np.ones((12, 3)), "every value is the same"),
+        (np.ones((12, 1)), "two rounds"),
+        ([[1, 2]], "two units"),
+        ([[1, np.nan], [2, 3]], "finite"),
+    ):
+        with pytest.raises(ValueError, match=text):
+            st.icc_absolute(bad)

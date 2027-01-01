@@ -4,14 +4,15 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 
 import { Async, DataTable, Panel, Val } from "@/components/lab/parts";
+import { RoundsPanel } from "@/components/lab/RoundsPanel";
 import { StageMonitor, StagePicker, usePickedStage } from "@/components/lab/StageMonitor";
 import { StartStage } from "@/components/lab/StartStage";
 import { StudyPage } from "@/components/lab/StudyPage";
 import { TrialMatrix } from "@/components/lab/TrialMatrix";
 import { TrialPanel } from "@/components/lab/TrialPanel";
 import { Button, Card, EmptyState, FilterBar, SelectField, StatusPill } from "@/components/ui";
-import { count, modelName, money, runningStage, STATE_WORD, unitLabel } from "@/features/lab/logic";
-import { trialQuery, useMatrix, useTrials } from "@/features/lab/queries";
+import { count, isLiveSeries, modelName, money, runningStage, STATE_WORD, unitLabel } from "@/features/lab/logic";
+import { trialQuery, useCanWriteLab, useMatrix, useSeries, useTrials } from "@/features/lab/queries";
 import type { Matrix, StageInfo, Study, TrialRow } from "@/features/lab/types";
 import { errorMessage } from "@/lib/api";
 import { toast } from "@/stores/toast";
@@ -114,6 +115,10 @@ function TrialsTab({ study }: { study: Study }) {
   const navigate = useNavigate();
   const detail = useRef<HTMLDivElement>(null);
   const running = runningStage(study);
+  const canWrite = useCanWriteLab();
+  const series = useSeries(study.id).data ?? [];
+  // Between two rounds no stage runs for a moment, and nothing else can start then either.
+  const busy = Boolean(running) || series.some(isLiveSeries);
 
   /** A trial with a run opens as that run. One without (scripted, waiting, void) is described in place. */
   const openTrial = async (trialId: string) => {
@@ -134,7 +139,7 @@ function TrialsTab({ study }: { study: Study }) {
   if (!stage) {
     return (
       <>
-        <StartStage study={study} />
+        {canWrite && <StartStage study={study} />}
         <Card as="div">
           <EmptyState icon={TableProperties} title="No trials yet" body="Start with the scripted stage. It runs the whole design with known behaviour, so mistakes in the design show up before they cost anything." />
         </Card>
@@ -145,12 +150,13 @@ function TrialsTab({ study }: { study: Study }) {
     <>
       <StagePicker study={study} stage={stage} onPick={pick} />
       <StageMonitor stage={stage} />
+      <RoundsPanel study={study} series={series} />
       {stage.blinded && stage.state === "running" && (
         <p className="text-sm text-fg-muted">Estimates open when the stage is complete. Until then this page shows progress, cost and failures.</p>
       )}
       <MatrixCard key={`${stage.stage}.${stage.repeat}`} study={study} stage={stage} onOpen={(id) => void openTrial(id)} />
       {open && <div ref={detail} tabIndex={-1} className="scroll-mt-16 rounded-lg"><TrialPanel trialId={open} onClose={() => setOpen(null)} /></div>}
-      {!running && <StartStage study={study} />}
+      {!busy && canWrite && <StartStage study={study} series={series} />}
       <TrialTable study={study} stage={stage} onOpen={(id) => void openTrial(id)} />
     </>
   );

@@ -32,10 +32,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from argus.core.config import Settings, get_settings
 from argus.core.errors import ArgusError
 from argus.db.base import Base
-from argus.research import bundle_text, results, stages
+from argus.research import bundle_text, correlation_text, correlations, results, stages
 from argus.research import bundle_verify as verify
+from argus.research.assign import with_units
 from argus.research.blobs import sha256_text
 from argus.research.bundle_clean import WITHHELD, Cleaner, GatedText, dumps
+from argus.research.bundle_text import csv_cell
+from argus.research.datasets import DatasetError
 from argus.research.datasets.registry import ENTRIES
 from argus.research.manifest import Manifest, canonical
 from argus.research.packs.base import UnknownPack, load_pack
@@ -62,21 +65,26 @@ BLOBS = 25  # prompts or outputs read at a time: one can be a megabyte
 ROW_GROUP = 5_000
 _HERE = Path(__file__).parent
 _EPOCH = (1980, 1, 1, 0, 0, 0)  # the zip's dates say nothing, so that equal content is equal bytes
-_KIND_ORDER = {"primary": 0, "secondary": 1, "exploratory": 2, "descriptive": 3}
+_KIND_ORDER = {
+    **{"primary": 0, "secondary": 1, "by_dataset": 2, "heterogeneity": 3},
+    **{"exploratory": 4, "descriptive": 5},
+}
 
 _TRIALS = (
-    "order_index trial_id unit world arm provider model model_key replicate seed data_seed data_class "
-    "state failure attempts cost_usd usage output_sha256 finished_at row_hash redacted"
+    "order_index trial_id unit world dataset stratum arm provider model model_key replicate seed data_seed "
+    "data_class state failure attempts cost_usd usage output_sha256 finished_at row_hash redacted"
 ).split()
 _ATTEMPTS = (
     "order_index number worker commit outcome category error cost_usd usage served_models detail "
     "output_sha256 started_at finished_at redacted"
 ).split()
 _SCORES = (
-    "order_index unit world arm model_key replicate data_class failure attempt metric value oracle "
-    "oracle_version detail scored_at in_row_hash redacted"
+    "order_index unit world dataset stratum arm model_key replicate data_class failure attempt metric value "
+    "oracle oracle_version detail scored_at in_row_hash redacted"
 ).split()
-_OUTCOMES = "order_index unit world arm model_key replicate data_class outcome type value failed".split()
+_OUTCOMES = (
+    "order_index unit world dataset stratum arm model_key replicate data_class outcome type value failed"
+).split()
 _RESULTS = (
     "kind contrast label model_key estimate ci_low ci_high p_value p_adjusted n data_class method void "
     "trial_set_hash code_version"
@@ -96,23 +104,6 @@ class BundleTooLarge(ArgusError):
 
 
 # ---------------------------------------------------------------- files
-def csv_cell(value: Any) -> str:
-    """One cell. A text that a spreadsheet would run as a formula gets an apostrophe in front, and so
-    does one that starts with an apostrophe, so ``verify.cell`` can take it off again. Numbers stay
-    numbers: a negative one is no formula."""
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int | float):
-        return repr(value)
-    if value[:1] in ("=", "+", "-", "@", "\t", "\r", "\n", "'"):
-        value = "'" + value
-    if any(c in value for c in ',"\r\n'):
-        return '"' + value.replace('"', '""') + '"'
-    return str(value)
-
-
 class _Limit:
     """The bytes an export may take, on disk and as a finished file."""
 
@@ -131,10 +122,11 @@ class _Limit:
 class _Rows:
     """One table as CSV and Parquet, written as the rows come."""
 
-    def __init__(self, folder: Path, name: str, columns: Sequence[str]) -> None:
+    def __init__(self, folder: Path, name: str, columns: Sequence[str], numbers: Iterable[str] = ()) -> None:
         self.columns, self.path = columns, folder / name
         self.count = 0
-        self._schema = pa.schema([(c, _TYPES.get(c, pa.string())) for c in columns])
+        types = {**_TYPES, **dict.fromkeys(numbers, pa.float64())}
+        self._schema = pa.schema([(c, types.get(c, pa.string())) for c in columns])
         self._csv = self.path.with_suffix(".csv").open("w", encoding="utf-8", newline="")
         self._csv.write(",".join(columns) + "\n")
         self._parquet = pq.ParquetWriter(self.path.with_suffix(".parquet"), self._schema)
@@ -229,10 +221,14 @@ class _Datasets:
     open_items: set[str] = field(default_factory=set)
     passages: GatedText = field(default_factory=GatedText)
 
-    def is_gated(self, unit: str) -> bool:
-        """Did the trial use a gated item? Yes unless its item is known to be an open one: a wrong
-        no would publish what the dataset's terms forbid."""
-        return bool(self.gated_names) and not (_names_in(unit) & self.open_items)
+    def is_gated(self, unit: str, dataset: str = "", scripted: bool = False) -> bool:
+        """Did the trial use a gated item? Yes unless its benchmark or its item is known to be an open
+        one: a wrong no would publish what the dataset's terms forbid."""
+        if not self.gated_names:
+            return False
+        if dataset in ENTRIES:  # a scripted trial names a benchmark and uses none of its items
+            return not scripted and dataset in self.gated_names
+        return not (_names_in(unit) & self.open_items)
 
 
 def _names_in(unit: str) -> set[str]:
@@ -243,9 +239,11 @@ def _names_in(unit: str) -> set[str]:
 
 async def _datasets(db: AsyncSession, manifest_text: str) -> _Datasets:
     out = _Datasets()
+    # A size rule can say "drop", which is also the name of a benchmark.
+    manifest_text = manifest_text.replace('"over_limit":"drop"', "")
     stored = (await db.execute(select(LabDataset).order_by(LabDataset.name, LabDataset.revision))).scalars()
     named = {name for name in ENTRIES if name in manifest_text}
-    gated = {name for name, e in ENTRIES.items() if e.gated}
+    gated = {name for name, e in ENTRIES.items() if e.withheld}
     for row in stored:
         if row.name in manifest_text:
             named.add(row.name)
@@ -290,6 +288,7 @@ class _Export:
         self.canonical = text
         self.manifest = Manifest.model_validate(self.protocol.manifest)
         self.datasets = await _datasets(self.db, text)
+        self.items_used = await asyncio.to_thread(self._items_used)
         seen = (
             select(LabAttempt.worker_id)
             .join(LabTrial, LabTrial.id == LabAttempt.trial_id)
@@ -305,6 +304,17 @@ class _Export:
         total = sum(counts[s] for s in ("pending", "leased", "done", "void"))
         pending = max(self.stage.planned, total) - counts["done"] - counts["void"]
         self.blinded = results.is_blinded(self.stage, pending)
+
+    def _items_used(self) -> set[tuple[str, str]]:
+        """The benchmark items of this stage, where the pack's units name them in their parameters."""
+        stage: Any = self.stage.stage
+        try:
+            m = with_units(self.manifest, stage, self.stage.units)
+            units = load_pack(m.pack.name).units(stage, m)
+        except (DatasetError, UnknownPack):  # its message can name a folder of this machine
+            self.notes.append("The list of items may be short: a benchmark file was missing at the export.")
+            return set()
+        return {(u.params["dataset"], u.params["item"]) for u in units if "item" in u.params}
 
     # ------------------------------------------------------------ trials, attempts, scores
     async def _pages(self) -> AsyncIterator[tuple[list[Any], dict[Any, list[Any]], dict[Any, list[Any]]]]:
@@ -364,7 +374,8 @@ class _Export:
 
     def _write_page(self, out: list[_Rows], page: list[Any], attempts: Any, scores: Any) -> None:
         for trial in page:
-            gated = self.datasets.is_gated(trial["unit"])
+            scripted = trial["data_class"] == "scripted"
+            gated = self.datasets.is_gated(trial["unit"], trial["dataset"], scripted)
             row = self._trial(trial)
             out[0].add([row])
             out[1].add(self._attempt(trial, a, gated) for a in attempts[trial["id"]])
@@ -416,7 +427,7 @@ class _Export:
         elif gated:
             if set(a["detail"]) - {"prompts"}:
                 marks.append("detail")
-                a["detail"] = {"withheld": WITHHELD, "prompts": prompts}
+                a["detail"] = {"withheld": WITHHELD, "prompts": prompts, **_numbers(a["detail"])}
             if a["error"]:
                 marks.append("error")
                 a["error"] = WITHHELD
@@ -436,7 +447,10 @@ class _Export:
             s["detail"] = {"withheld": WITHHELD}
         row = self._fields(s, ("attempt", "metric", "value", "oracle", "oracle_version", "detail"), marks)
         ended, at = utc(t["finished_at"]), utc(s["created_at"])
-        same = ("order_index", "unit", "world", "arm", "model_key", "replicate", "data_class", "failure")
+        same = (
+            *("order_index", "unit", "world", "dataset", "stratum"),
+            *("arm", "model_key", "replicate", "data_class", "failure"),
+        )
         return {
             **{c: trial[c] for c in same},
             **row,
@@ -675,7 +689,7 @@ class _Export:
             for d, about in zip(self.datasets.rows, rows, strict=True):
                 items = select(LabItem).where(LabItem.dataset_id == d.id).order_by(LabItem.item_key)
                 async for item in await self.db.stream_scalars(items.execution_options(yield_per=200)):
-                    if item.item_key not in self.units:
+                    if item.item_key not in self.units and (d.name, item.item_key) not in self.items_used:
                         continue
                     write((dumps(self._item(d.name, item, bool(about["gated"]))) + "\n").encode())
 
@@ -688,25 +702,33 @@ class _Export:
     # ------------------------------------------------------------ results
     async def results(self, trials: list[dict[str, Any]]) -> list[dict[str, Any]]:
         st = self.stage
-        found = [
-            r
-            for r in await results.latest_results(self.db, self.study, st.stage, st.repeat)
-            if r.protocol_id == st.protocol_id
-        ]
+        found = await results.latest_results(
+            self.db, self.study, st.stage, st.repeat, protocol_id=st.protocol_id
+        )
+        related = await correlations.of_stage(self.db, st)
         if not found:
             self.notes.append(
                 f"No results are stored. Compute them with `argus-lab results {self.study.key} "
                 f"--stage {st.stage} --repeat {st.repeat}` and export again."
             )
+        hashes: dict[str, str] = {}
+
+        async def holds(r: LabResult) -> bool:
+            key = json.dumps(r.query, sort_keys=True)
+            if key not in hashes:
+                hashes[key] = await asyncio.to_thread(verify.set_hash, trials, r.query)
+            return hashes[key] == r.trial_set_hash
+
+        # Correlations were corrected as a family, so they stay or go as one.
+        broken = {r.detail["family_id"] for r in related if not await holds(r)}
         fresh, old = [], 0
-        for r in found:
-            if await asyncio.to_thread(verify.set_hash, trials, r.query) != r.trial_set_hash:
+        for r in [*found, *related]:
+            if r.detail.get("family_id") in broken or not await holds(r):
                 old += 1
                 continue
             row = {c.name: getattr(r, c.name) for c in _core(LabResult).c}
-            row = {
-                k: v for k, v in row.items() if k not in ("id", "study_id", "protocol_id", "stage", "repeat")
-            }
+            left = ("id", "study_id", "protocol_id", "stage", "repeat", "series_id")
+            row = {k: v for k, v in row.items() if k not in left}
             fresh.append(self.clean.value(row | {"created_at": _time(r.created_at)})[0])
         if old:
             self.notes.append(
@@ -718,16 +740,18 @@ class _Export:
         def place(r: dict[str, Any]) -> tuple[Any, ...]:
             q = r["query"]
             where = (order.get(q["metric"], -1), order.get(q["arms"][0], -1))
-            registered = r["kind"] in ("primary", "secondary", "exploratory")
-            return (_KIND_ORDER[r["kind"]], r["model_key"], () if registered else where, r["contrast"])
+            kind = "descriptive" if verify.is_rate(r) else r["kind"]
+            return (_KIND_ORDER[kind], r["model_key"], where if kind == "descriptive" else (), r["contrast"])
 
-        return sorted(fresh, key=lambda r: (*place(r), r["created_at"]))
+        rest = [r for r in fresh if r["kind"] == correlations.KIND]  # in the order they were stored
+        fresh = [r for r in fresh if r["kind"] != correlations.KIND]
+        return sorted(fresh, key=lambda r: (*place(r), r["created_at"])) + rest
 
     def outcomes(self, folder: Path, trials: list[dict[str, Any]]) -> _Rows:
         """The value of each done trial as the analysis takes it: one row per trial and outcome."""
         out = _Rows(folder, "outcomes", _OUTCOMES)
         declared = self.manifest.params.get("failure_scores") or {}
-        shared = "order_index unit world arm model_key replicate data_class".split()
+        shared = "order_index unit world dataset stratum arm model_key replicate data_class".split()
         out.add(
             {c: t[c] for c in shared}
             | {
@@ -741,6 +765,27 @@ class _Export:
             if t["state"] == "done" and outcome.world in (None, t["world"])
         )
         return out
+
+    def measures(self, folder: Path, trials: list[dict[str, Any]]) -> _Rows:
+        """Everything that was measured about each finished trial: one row per trial."""
+        measured = verify.Measured(trials, json.loads(self.canonical))
+        columns = [*correlation_text.DATA, *measured.names]
+        out = _Rows(folder, "measures", columns, measured.names)
+        here = correlation_text.round_name(self.stage.stage, self.stage.repeat)
+        out.add(
+            {c: t.get(c) for c in correlation_text.DATA}
+            | {"round": here}
+            | {name: values.get(name) for name in measured.names}
+            for t, values in zip(measured.done, measured.values, strict=True)
+        )
+        return out
+
+
+def _numbers(detail: dict[str, Any]) -> dict[str, Any]:
+    """The recorded measures of an attempt whose detail is withheld: numbers tell nothing of an item."""
+    said = detail.get("measures")
+    kept = {k: v for k, v in said.items() if verify.number(v) is not None} if isinstance(said, dict) else {}
+    return {"measures": kept} if kept else {}
 
 
 def _core(model: Any) -> Table:
@@ -773,6 +818,10 @@ async def _write(x: _Export, z: _Zip, tmp: Path) -> None:
         text = "The value of each done trial as the analysis uses it, failures included."
         await asyncio.to_thread(outcomes.close, bundle_text.caption(about, text))
         files.append("outcomes")
+        measures = await asyncio.to_thread(x.measures, tmp, trials)
+        text = "Every measure of each done trial: outcomes, other scores, cost, time and what was recorded."
+        await asyncio.to_thread(measures.close, bundle_text.caption(about, text))
+        files.append("measures")
         flat = _Rows(tmp, "results", _RESULTS)
         flat.add(
             r
@@ -797,9 +846,24 @@ async def _write(x: _Export, z: _Zip, tmp: Path) -> None:
         z.json("results.json", {"data_class": x.stage.data_class, "results": found})
         for suffix in (".csv", ".caption.txt"):
             z.file(f"tables/results{suffix}", tmp / f"results{suffix}")
-        for name, content in bundle_text.tables(about, found).items():
+        related = [r for r in found if r["kind"] == correlations.KIND]
+        others = [r for r in found if r["kind"] != correlations.KIND]
+        more = correlation_text.tex_tables(about, related)
+        for name, content in bundle_text.tables(about, others, more).items():
             z.text(f"tables/{name}", content)
         z.text("analysis/mixed_model.R", bundle_text.r_script(about, list(x.manifest.conditions)))
+        if related:
+            here = correlation_text.round_name(x.stage.stage, x.stage.repeat)
+            listed = correlation_text.table(
+                correlation_text.LIST, (correlation_text.flat(r, here) for r in related)
+            )
+            z.text("tables/correlations.csv", listed)
+            text = bundle_text.caption(about, f"Correlations between measures. {correlation_text.NOT_CAUSE}")
+            z.text("tables/correlations.caption.txt", text + "\n")
+            script = correlation_text.r_script(
+                x.stage.data_class, "data/measures.csv", "tables/correlations.csv"
+            )
+            z.text("analysis/correlations.R", script)
         z.text("recompute.py", (_HERE / "bundle_recompute.py").read_bytes())
     if x.datasets.gated_names:
         x.notes.append(
@@ -821,9 +885,11 @@ async def build(
     *,
     settings: Settings | None = None,
     max_bytes: int | None = None,
+    row: LabStage | None = None,
 ) -> Path:
     """Write the bundle of one stage and repeat to ``out`` and return its path. Reads the database
-    only. A folder as ``out`` gets a file named after the stage.
+    only. A folder as ``out`` gets a file named after the stage. ``row`` names the stage exactly, where
+    an edited protocol has started a newer one of the same name.
 
     A confirmatory stage with trials to run is exported without scores, texts and results, because
     each of them could tell how the conditions compare. ``max_bytes`` (default:
@@ -831,7 +897,7 @@ async def build(
     """
     settings = settings or get_settings()
     limit = _Limit(max_bytes or settings.export_max_bytes)
-    row = await results._stage_row(db, study, stage, repeat)
+    row = row or await results._stage_row(db, study, stage, repeat)
     protocol = await db.get_one(LabProtocol, row.protocol_id)
     name = f"{bundle_text.slug(study.key)}-{row.stage}-r{row.repeat}"
     out = out / f"{name}.zip" if await asyncio.to_thread(out.is_dir) else out

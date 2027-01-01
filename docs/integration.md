@@ -52,7 +52,7 @@ themselves, and the last active admin cannot be demoted or deactivated (`409`).
 Register an HTTPS endpoint with `POST /api/v1/webhooks` (`url`, `events`) to be notified of
 `run.started`, `run.completed`, `run.failed`, `run.halted`, `run.cancelled` and
 `approval.requested` (`GET /api/v1/webhooks/events` lists them). With [the Lab](concepts/lab.md)
-installed there are three more ([below](#the-lab)). The signing secret is shown once
+installed there are four more ([below](#the-lab)). The signing secret is shown once
 at creation; rotate it with `POST /webhooks/{id}/rotate-secret` and send a test with
 `POST /webhooks/{id}/test`.
 
@@ -170,10 +170,15 @@ own studies only.
 | `GET /research/studies/{id}/trials`, `/matrix`; `GET /research/trials/{id}` | Trials. Scores are `null` while a confirmatory stage is closed |
 | `GET /research/studies/{id}/results`, `POST .../results/compute`, `POST .../unblind` | Results, and opening them early, which is recorded as a deviation |
 | `GET /research/studies/{id}/export` | One stage as a zip |
+| `GET`, `PUT /research/studies/{id}/plan`; `POST .../plan/validate`; `GET /research/plan-examples` | The protocol as [one YAML file](concepts/lab-plan-file.md): read it, save it as the draft, or have it checked with the line of every problem |
+| `POST /research/datasets/{name}/fetch`, `GET /research/datasets/fetch` | Download an open benchmark to the server and check its checksum; how the downloads are going |
+| `GET`, `POST /research/studies/{id}/rounds`; `POST .../rounds/preview` | Start several rounds at once (**this spends money**, except `scripted`), list them, or see first what they would cost |
+| `POST /research/rounds/{id}/stop`, `/resume`, `/add`; `GET /research/rounds/{id}/results`, `/export` | Stop, continue or extend rounds; the numbers of each round side by side; all rounds as one zip |
+| `GET /research/studies/{id}/correlations`, `.../measures`, `.../points`; `POST .../correlations/compute` | Correlations between what was recorded, the measures there are, and the points behind one pair |
 
 A number that does not exist is `null`, never `0`. No route takes a result, a score or a data class.
 
-Webhooks and the inbox get `lab.stage.finished`, `lab.check.failed` and `lab.budget.reached`. They carry
+Webhooks and the inbox get `lab.stage.finished`, `lab.rounds.finished`, `lab.check.failed` and `lab.budget.reached`. They carry
 progress, cost and the data class, never an outcome.
 
 [MCP](protocols.md) clients get two more tools, `lab_status` and `lab_results`. Both only read: an agent

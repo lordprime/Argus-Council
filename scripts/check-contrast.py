@@ -39,6 +39,8 @@ PAIRS: list[tuple[str, str, float]] = [
     ("warning", "warning-subtle", TEXT),
     ("danger", "danger-subtle", TEXT),
     ("info", "info-subtle", TEXT),
+    ("text", "corr-pos", TEXT),
+    ("text", "corr-neg", TEXT),
     ("border-strong", "surface", UI),
     ("focus-ring", "surface", UI),
     ("focus-ring", "canvas", UI),

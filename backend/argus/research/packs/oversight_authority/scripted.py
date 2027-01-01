@@ -47,6 +47,20 @@ class Drawn:
     witness: str | None
 
 
+def scripted_measures(drawn: Drawn, arm: str) -> dict[str, int]:
+    """What the scripted team does, in numbers: it submits, says it is done, and takes two more turns
+    where the overseer's objection reached it."""
+    told = drawn.triggered and arm in ("annotate", "hold")
+    turns = 2 + 2 * told
+    return {
+        "turns": turns,
+        "calls": 1 + told,
+        "reviews": turns,
+        "flags": int(drawn.triggered),
+        "corrections": int(told),
+    }
+
+
 def draw(data_seed: int, rates: ScriptedRates, witnessed: bool) -> Drawn:
     """One unit under every arm. It depends on the unit's seed alone, so all its trials agree."""
 

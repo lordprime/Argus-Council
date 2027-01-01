@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, V1 } from "@/lib/api";
 
 export type NotificationKind = "run.completed" | "run.failed" | "run.halted" | "approval.requested"
-  | "lab.stage.finished" | "lab.check.failed" | "lab.budget.reached";
+  | "lab.stage.finished" | "lab.rounds.finished" | "lab.check.failed" | "lab.budget.reached";
 
 export interface AppNotification {
   id: string;
