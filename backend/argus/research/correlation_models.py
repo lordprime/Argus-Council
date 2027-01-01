@@ -74,6 +74,7 @@ class FamilyOut(BaseModel):
 
     id: str
     registered: bool
+    named: bool  # in the protocol, frozen or not
     correction: Correction
     size: int
     computed_at: datetime

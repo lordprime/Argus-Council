@@ -8,12 +8,29 @@ All notable changes to this project are documented here. The format follows
 (`overrides/main.html`), the tip on the docs home page (`docs/index.md`) and the `copyright` line in
 `mkdocs.yml`, and runs `scripts/gen-openapi.sh`.
 
-## [Unreleased]
+## [1.1.0] - 2027-01-01
 
-The Lab: registered experiments on councils, with results that can be traced to stored trials. It is
-optional and off by default. With its settings left alone Argus behaves as 1.0.0 does, which its first
-instrument check (C1) compares event by event. Migrations 0029 and 0030 apply on start; they only add
-columns and tables. No model result ships with it: a number exists only after somebody has run a stage.
+A research release. It adds the Lab: registered experiments on councils, with results that can be traced
+to stored trials. The Lab is optional and off by default. With its settings left alone Argus behaves as
+1.0.0 does, which the Lab's first instrument check (C1) compares event by event. Migrations 0029 to 0031
+apply on start; they only add columns and tables.
+
+**The Lab ships without results from real models.** The repository has the instrument, the protocols as
+drafts, and scripted teams with known behaviour. A number about a model exists only after you have run a
+stage with your own models and keys, and every number says which kind of data it came from.
+
+To switch it on, run `./scripts/deploy.sh --with lab`, or use `argus-lab` in `backend/` with nothing but a
+database. Start with `docs/concepts/lab-study-guide.md`, which goes from installing it to writing up the
+results, first with a scripted team and at no cost.
+
+Not in this release:
+
+- Results from language models, as said above, and frozen protocols: models and budgets are yours to name.
+- The plan's third study, on open and sealed critique. It waits for the results of the first two.
+- Checksums for MuSiQue-Ans, MMLU-Pro, HotpotQA, BoolQ and the two gated benchmarks, ReaLMistake and GPQA.
+  Until your protocol names one, loading them is refused. `argus-lab datasets fetch` prints it after the
+  download. Study 2's default protocol needs the first two; the example `study-2-many-datasets` needs none.
+- An analysis that pools rounds into one estimate. Rounds are shown side by side with their spread.
 
 ### Added
 
@@ -28,7 +45,25 @@ columns and tables. No model result ships with it: a number exists only after so
     stopped and several workers can share one. The most a trial may cost is held against the caps of
     the stage and the study before it starts. A failure of the model counts as a failure; a fault of the
     infrastructure is tried again and kept in the record.
-  - **`argus-lab`**: `run`, `status`, `check`, `freeze`, `results`, `score`, `export`, `datasets` and `worker`.
+  - **One plan file** (`docs/concepts/lab-plan-file.md`): a YAML file names the study, the benchmarks and how
+    many items of each, the rounds, the spending cap, what to record and what to correlate. `argus-lab plan`
+    checks it, points at the line of every problem, and says how many trials it makes and which difference
+    it could find. `argus-lab go plan.yaml` runs it: save, download, check, run the rounds, compute and
+    export. An interrupted `go` carries on where it stopped. It never freezes a protocol by itself.
+  - **Rounds.** One start runs the whole design up to 100 times, each round with items and seeds of its own,
+    under one cap for all of them and, if you like, one for each. Rounds can be stopped, continued and
+    added. In a confirmatory series the first round is the confirmatory one and the others are replications.
+    Rounds never make the sample larger: the Lab shows each of them, and how far the result moves.
+  - **Results by benchmark**: every comparison inside each benchmark, and a permutation test of whether the
+    effect differs between them.
+  - **Correlations** between what was recorded, such as cost, tokens, turns, objections and success: Pearson
+    or phi, Spearman, and repeated-measures correlation within items, each with a bootstrap interval, a
+    permutation p value and a correction over its family. The points can be items, benchmarks, rounds,
+    models or conditions. Only pairs that the frozen protocol names are registered. All others are
+    exploratory and say how many were looked at. They are computed from stored trials, so a new question
+    needs no new run.
+  - **`argus-lab`**: `plan`, `go`, `rounds`, `correlate`, `run`, `status`, `check`, `freeze`, `results`,
+    `score`, `export`, `datasets` and `worker`.
   - **Results** are computed from stored trials only: exact paired tests, Holm correction, bootstrap
     intervals at the level of the unit. A confirmatory stage stays closed until every trial has ended.
     Each row keeps the hash of its trials and its data class, so scripted output cannot pass as a model's.
@@ -38,14 +73,20 @@ columns and tables. No model result ships with it: a number exists only after so
   - **Study 1, team false discovery**, and **Study 1b, splitting work as an attack**, on generated data
     with scripted teams to compare models with; **Study 2, oversight authority**, which stops a run at an
     overseer's first objection and continues it several ways from the same prompt.
-  - **Benchmarks** pinned to a revision and a SHA-256: HumanEval+, MBPP+, MuSiQue-Ans, MMLU-Pro and
-    ReaLMistake (gated: you supply it). Correct answers never reach a prompt, and hidden tests run in the
+  - **24 benchmarks** (`docs/concepts/lab-datasets.md`), each pinned to a revision, 23 of them for Study 2: code
+    (HumanEval+, MBPP+), questions about a text, arithmetic whose shown working is checked, knowledge and
+    reasoning. `argus-lab datasets fetch` or a button on the Benchmarks page downloads the open ones and
+    compares each file with its SHA-256. The page also lists the benchmarks that were left out, and why.
+    ReaLMistake and GPQA are gated: you accept their terms and supply the file. Correct answers never reach a prompt, and hidden tests run in the
     sandbox. Two items that no answer can pass (HumanEval/32, Mbpp/255) are left out and listed.
   - **Lab pages** (`/lab`): studies, protocol, trial matrix, results beside what makes them trustworthy,
-    simulations, benchmarks and checks. **API** under `/api/v1/research` with the scope `lab:write`,
-    webhook and inbox events `lab.stage.finished`, `lab.check.failed` and `lab.budget.reached`, and two
+    rounds, correlations, the plan as a file, simulations, benchmarks and checks. **API** under `/api/v1/research` with the scope `lab:write`,
+    webhook and inbox events `lab.stage.finished`, `lab.rounds.finished`, `lab.check.failed` and
+    `lab.budget.reached`, and two
     read-only MCP tools, `lab_status` and `lab_results`.
-  - **Evidence bundle**: a stage as a zip with its own `verify.py`, which needs only Python.
+  - **Evidence bundle**: a stage, or all rounds of it, as a zip with its own `verify.py`, which needs only
+    Python. `recompute.py` and the R scripts compute the same numbers a second way, and the tables come as
+    CSV and LaTeX.
 - **`lab-worker`**, an optional container (compose profile `lab`) from the API image: 2 CPUs, 2 GB, one
   trial at a time (`ARGUS_LAB_CONCURRENCY`), no published port. With the Lab installed,
   `deploy.sh --smoke` also runs checks C1, C3 and C12 on scripted models. CI runs C1 to C5 on every pull
@@ -970,6 +1011,7 @@ brought up to date. Nothing changes in how Argus looks or behaves.
 - `notes_write` (and other list arguments) accept a comma-separated or JSON-encoded string, which
   models often send, instead of failing with "Input should be a valid list".
 
+[1.1.0]: https://github.com/lordprime/Argus-Council/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/lordprime/Argus-Council/compare/v0.1.6...v1.0.0
 [0.1.6]: https://github.com/lordprime/Argus-Council/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/lordprime/Argus-Council/compare/v0.1.4...v0.1.5

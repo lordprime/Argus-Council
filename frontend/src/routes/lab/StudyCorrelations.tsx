@@ -23,7 +23,7 @@ import { toast } from "@/stores/toast";
 function FamilyNote({ f }: { f: CorrelationFamily }) {
   return (
     <p className="max-w-prose text-sm">
-      <span className="mr-2 inline-flex align-middle"><Badge tone={f.registered ? "accent" : "neutral"}>{f.registered ? "registered" : "exploratory"}</Badge></span>
+      <span className="mr-2 inline-flex align-middle"><Badge tone={f.registered ? "accent" : "neutral"}>{f.registered ? "registered" : f.named ? "planned, not registered" : "exploratory"}</Badge></span>
       {f.text || `${f.registered ? "Named in the protocol before the freeze." : "Not registered in the protocol, so a lead and not a test."} ${f.correction === "none" ? "Not corrected." : `Corrected over ${plural(f.size, "correlation")}.`}`}
     </p>
   );
@@ -32,7 +32,7 @@ function FamilyNote({ f }: { f: CorrelationFamily }) {
 const pairName = (r: CorrelationRow) => `${r.x_label} with ${r.y_label}${r.split ? `, ${r.split.by} ${r.split.level}` : ""}`;
 
 function View({ study, res, series, measures, where }: { study: Study; res: Correlations; series?: Series; measures: Measure[]; where: string }) {
-  const views = correlationViews(res.rows);
+  const views = correlationViews(res.rows, res.families);
   const [key, setKey] = useState("");
   const [cell, setCell] = useState<[string, string] | null>(null);
   const [round, setRound] = useState(0);

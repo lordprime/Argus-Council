@@ -5,7 +5,7 @@ import { ApiError } from "@/lib/api";
 import { usd } from "@/lib/format";
 
 import type {
-  Basis, CorrelationMethod, CorrelationRow, DataClass, Dataset, FetchJob, Gate, PlanProblem, Reason, ResultRow, RoundsPreview, Series, StageInfo, StageName, Study, StudySummary,
+  Basis, CorrelationFamily, CorrelationMethod, CorrelationRow, DataClass, Dataset, FetchJob, Gate, PlanProblem, Reason, ResultRow, RoundsPreview, Series, StageInfo, StageName, Study, StudySummary,
   TaskKind, TrialRow, TrialState, Witness,
 } from "./types";
 
@@ -374,14 +374,15 @@ export interface CorrelationView { key: string; label: string; ranks: boolean; r
  * The rows that can stand in one matrix together: the same family, points, split and kind of method, so
  * that each pair has one cell. The method that fits a pair of kinds (Pearson, phi) counts as one.
  */
-export function correlationViews(rows: CorrelationRow[]): CorrelationView[] {
+export function correlationViews(rows: CorrelationRow[], families: CorrelationFamily[] = []): CorrelationView[] {
+  const named = new Set(families.filter((f) => f.named).map((f) => f.id));
   const views = new Map<string, CorrelationView>();
   for (const r of rows) {
     const ranks = r.method === "spearman";
     const key = [r.family_id, r.points, r.within, r.split?.by ?? "", r.split?.level ?? "", ranks].join("|");
     const v = views.get(key) ?? {
       key, ranks, rows: [],
-      label: [r.registered ? "Registered" : "Exploratory", r.within ? "within items" : `one point per ${BASIS_NOUN[r.points]}`, ...(r.split ? [`${r.split.by} ${r.split.level}`] : []), ...(ranks ? ["on ranks"] : [])].join(", "),
+      label: [r.registered ? "Registered" : named.has(r.family_id) ? "Planned, not registered" : "Exploratory", r.within ? "within items" : `one point per ${BASIS_NOUN[r.points]}`, ...(r.split ? [`${r.split.by} ${r.split.level}`] : []), ...(ranks ? ["on ranks"] : [])].join(", "),
     };
     v.rows.push(r);
     views.set(key, v);

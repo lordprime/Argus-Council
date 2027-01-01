@@ -325,8 +325,8 @@ const explored = (method: "pearson" | "spearman"): CorrelationRow[] => MEASURES.
 export const scriptedCorrelations = (over: Partial<Correlations> = {}): Correlations => ({
   stage: "scripted", repeat: 0, series_id: null, data_class: "scripted", blinded: false, stale: false,
   families: [
-    { id: "f2", registered: false, correction: "benjamini_hochberg", size: 30, computed_at: SCRIPTED_AT, text: "Exploratory: 30 correlations, asked for and not registered in the protocol. Corrected over all of them (Benjamini-Hochberg)." },
-    { id: "f1", registered: true, correction: "holm", size: 1, computed_at: SCRIPTED_AT, text: "Registered: named in the protocol before it was frozen. 1 correlation, corrected together (Holm)." },
+    { id: "f2", registered: false, named: false, correction: "benjamini_hochberg", size: 30, computed_at: SCRIPTED_AT, text: "Exploratory: 30 correlations, asked for and not registered in the protocol. Corrected over all of them (Benjamini-Hochberg)." },
+    { id: "f1", registered: true, named: true, correction: "holm", size: 1, computed_at: SCRIPTED_AT, text: "Registered: named in the protocol before it was frozen. 1 correlation, corrected together (Holm)." },
   ],
   rows: [...explored("pearson"), ...explored("spearman"), correlationRow({ id: "reg", family_id: "f1", registered: true })], ...over,
 });

@@ -21,8 +21,8 @@ const number = (v: number) => Number(v.toPrecision(3)).toLocaleString("en-US");
 const short = (s: string) => (s.length > 44 ? `${s.slice(0, 43)}…` : s);
 
 /** An axis for one measure. A yes or no measure gets room for its dots to spread, and names in place of numbers. */
-function axis(values: number[], levels?: string[]) {
-  const binary = onlyZeroOne(values);
+function axis(values: number[], measure?: Measure) {
+  const levels = measure?.levels, binary = onlyZeroOne(values) && measure?.kind !== "number"; // a count can be 0 or 1 by chance
   if (binary) {
     const [no = "no", yes = "yes"] = levels?.length === 2 ? levels : [];
     return { binary, step: 1, domain: [-0.35, 1.35] as [number, number], ticks: [0, 1], format: (v: number) => (v >= 0.5 ? yes : no) };
@@ -30,11 +30,12 @@ function axis(values: number[], levels?: string[]) {
   const lo = Math.min(0, ...values), hi = Math.max(0, ...values);
   const step = coarseStep(values) ?? 0;
   const domain: [number, number] = [lo < 0 ? -niceMax(-lo) : 0, hi > 0 ? niceMax(hi) : 1];
+  const ticks = [domain[0], (domain[0] + domain[1]) / 2, domain[1]];
   if (step) { // room for the dots at the ends to spread
     domain[0] = Math.min(domain[0], lo - step * 0.2);
     domain[1] = Math.max(domain[1], hi + step * 0.2);
   }
-  return { binary, step, domain, ticks: undefined, format: number };
+  return { binary, step, domain, ticks, format: number };
 }
 
 function Plot({ data: d, study, dataClass, basis, measures, where }: { data: CorrelationPoints; study: Study; dataClass: DataClass; basis: Basis; measures: Measure[]; where: string }) {
@@ -44,8 +45,8 @@ function Plot({ data: d, study, dataClass, basis, measures, where }: { data: Cor
   const many = groups.length > LOOKS.length; // more hues than this cannot be told apart, so one group stands out instead
   const chosen = many ? (groups.includes(wanted) ? wanted : groups[0]!) : "";
   const lookOf = (g: string) => (many ? (g === chosen ? LOOKS[0]! : OTHERS) : LOOKS[Math.max(0, groups.indexOf(g))]!);
-  const level = (name: string) => measures.find((m) => m.name === name)?.levels;
-  const ax = axis(raw.map((p) => p.x), level(d.x)), ay = axis(raw.map((p) => p.y), level(d.y));
+  const about = (name: string) => measures.find((m) => m.name === name);
+  const ax = axis(raw.map((p) => p.x), about(d.x)), ay = axis(raw.map((p) => p.y), about(d.y));
   const points: ScatterPoint[] = raw.map((p, i) => ({
     label: p.group ? `${p.label}, ${p.group}` : p.label, x: p.x + ax.step * jitter(i, 1), y: p.y + ay.step * jitter(i, 2), look: lookOf(p.group),
   }));

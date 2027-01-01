@@ -73,7 +73,7 @@ async def test_from_the_measures_to_the_export(site: Site):
     }
     assert (planned["data_class"], planned["repeat"], planned["series_id"]) == ("scripted", 0, None)
     (family,) = planned["families"]
-    assert set(family) == {"id", "registered", "correction", "size", "computed_at", "text"}
+    assert set(family) == {"id", "registered", "named", "correction", "size", "computed_at", "text"}
     assert (family["registered"], family["correction"], family["size"]) == (False, "holm", 2 * 3)
     assert "does not show cause" in family["text"]
     row = planned["rows"][0]

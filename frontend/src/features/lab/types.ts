@@ -358,7 +358,7 @@ export interface CorrelationRow {
   rounds: { round: number; estimate: number | null; n: number | null }[] | null;
   trial_set_hash: string;
 }
-export interface CorrelationFamily { id: string; registered: boolean; correction: "holm" | "benjamini_hochberg" | "none"; size: number; computed_at: string | null; text: string }
+export interface CorrelationFamily { id: string; registered: boolean; named: boolean; correction: "holm" | "benjamini_hochberg" | "none"; size: number; computed_at: string | null; text: string }
 export interface Correlations {
   stage: StageName;
   repeat: number | null;
